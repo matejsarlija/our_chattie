@@ -299,7 +299,7 @@ export default function AnalysisRunDetailPage() {
 
   return (
     <DashboardShell>
-      <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 sm:py-8">
+      <main className={isRunning ? "mx-auto max-w-[1400px] px-4 py-6 sm:px-6 sm:py-8" : "mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8"}>
         {/* Persistent Executive Header */}
         <header className="mb-5 border-b border-line pb-4 sm:mb-6 sm:pb-5">
           <div className="text-sm text-ink-muted">
@@ -387,7 +387,7 @@ export default function AnalysisRunDetailPage() {
             Analiza nije pronađena.
           </div>
         ) : (
-          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]">
+          <div className={isRunning ? "grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]" : ""}>
             {/* ══ LEFT: 5-TAB WORKSPACE ══ */}
             <div className="min-w-0" id="answer-column">
               <Tabs value={activeTab} onValueChange={handleTabChange}>
@@ -467,9 +467,11 @@ export default function AnalysisRunDetailPage() {
                     ) : null}
                   />
 
-                  <AnalysisCoverageBanner coverage={coverage} status={run.status} />
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    <AnalysisCoverageBanner coverage={coverage} status={run.status} />
 
-                  <AnalysisScopeCard scope={scope} />
+                    <AnalysisScopeCard scope={scope} />
+                  </div>
 
                   <AnalysisRiskList
                     conflicts={conflicts}
@@ -493,7 +495,38 @@ export default function AnalysisRunDetailPage() {
                       headerCounter={headerCounter}
                       counterKnown={counterKnown}
                     />
-                  ) : null}
+                  ) : (
+                    <details className="card p-4 print:hidden" data-testid="technical-trace-disclosure">
+                      <summary className="cursor-pointer text-sm font-medium text-ink">
+                        Trag obrade, telemetrija i trošak
+                      </summary>
+                      <div className="mt-4 space-y-3">
+                        <PipelinePhases
+                          stages={stages}
+                          isErrored={isErrored}
+                          runStatus={run?.status}
+                          coverage={coverage}
+                          scope={scope}
+                          retrieval={report?.meta?.retrieval}
+                        />
+
+                        <AnalysisReasoningTelemetry report={report} collapsible />
+
+                        <AnalysisUsageSummary
+                          usage={usage}
+                          isRunning={isRunning}
+                          onOpenTraces={id ? () => setTracesOpen(true) : null}
+                        />
+
+                        <RunEventTimeline
+                          timeline={timelineToRender}
+                          isRunning={isRunning}
+                          loading={eventsLoading}
+                          embedded
+                        />
+                      </div>
+                    </details>
+                  )}
                 </TabsContent>
 
                 <TabsContent value="parties" className="space-y-4">
@@ -629,36 +662,38 @@ export default function AnalysisRunDetailPage() {
               </Tabs>
             </div>
 
-            {/* ══ RIGHT: THE TRACE ══ */}
-            <aside aria-label="Trag obrade" className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:pr-1">
-              <div className="space-y-3">
-                <h2 className="eyebrow">Trag obrade</h2>
+            {/* ══ RIGHT: THE TRACE (only while running) ══ */}
+            {isRunning ? (
+              <aside aria-label="Trag obrade" className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:pr-1">
+                <div className="space-y-3">
+                  <h2 className="eyebrow">Trag obrade</h2>
 
-                <PipelinePhases
-                  stages={stages}
-                  isErrored={isErrored}
-                  runStatus={run?.status}
-                  coverage={coverage}
-                  scope={scope}
-                  retrieval={report?.meta?.retrieval}
-                />
+                  <PipelinePhases
+                    stages={stages}
+                    isErrored={isErrored}
+                    runStatus={run?.status}
+                    coverage={coverage}
+                    scope={scope}
+                    retrieval={report?.meta?.retrieval}
+                  />
 
-                <AnalysisReasoningTelemetry report={report} collapsible />
+                  <AnalysisReasoningTelemetry report={report} collapsible hideWhenEmpty />
 
-                <AnalysisUsageSummary
-                  usage={usage}
-                  isRunning={isRunning}
-                  onOpenTraces={id ? () => setTracesOpen(true) : null}
-                />
+                  <AnalysisUsageSummary
+                    usage={usage}
+                    isRunning={isRunning}
+                    onOpenTraces={id ? () => setTracesOpen(true) : null}
+                  />
 
-                <RunEventTimeline
-                  timeline={timelineToRender}
-                  isRunning={isRunning}
-                  loading={eventsLoading}
-                  embedded
-                />
-              </div>
-            </aside>
+                  <RunEventTimeline
+                    timeline={timelineToRender}
+                    isRunning={isRunning}
+                    loading={eventsLoading}
+                    embedded
+                  />
+                </div>
+              </aside>
+            ) : null}
           </div>
         )}
       </main>

@@ -205,36 +205,38 @@ export default function DashboardPage() {
 
             <div className="mt-4 flex items-center justify-between">
               <p className="text-sm tabular-nums text-ink-muted">{pageLabel}</p>
-              <div className="flex gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={prevPage}
-                  disabled={!hasPrev}
-                  aria-describedby="runs-prev-reason"
-                >
-                  Prethodna
-                </Button>
-                <span id="runs-prev-reason" className="sr-only">
-                  {hasPrev
-                    ? 'Idi na prethodnu stranicu rezultata.'
-                    : 'Ne postoji prethodna stranica. Ovo je prva stranica rezultata.'}
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={nextPage}
-                  disabled={!hasNext}
-                  aria-describedby="runs-next-reason"
-                >
-                  Sljedeća
-                </Button>
-                <span id="runs-next-reason" className="sr-only">
-                  {hasNext
-                    ? 'Idi na sljedeću stranicu rezultata.'
-                    : 'Ne postoji sljedeća stranica. Ovo je posljednja stranica rezultata.'}
-                </span>
-              </div>
+              {(hasPrev || hasNext) ? (
+                <div className="flex gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={prevPage}
+                    disabled={!hasPrev}
+                    aria-describedby="runs-prev-reason"
+                  >
+                    Prethodna
+                  </Button>
+                  <span id="runs-prev-reason" className="sr-only">
+                    {hasPrev
+                      ? 'Idi na prethodnu stranicu rezultata.'
+                      : 'Ne postoji prethodna stranica. Ovo je prva stranica rezultata.'}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={nextPage}
+                    disabled={!hasNext}
+                    aria-describedby="runs-next-reason"
+                  >
+                    Sljedeća
+                  </Button>
+                  <span id="runs-next-reason" className="sr-only">
+                    {hasNext
+                      ? 'Idi na sljedeću stranicu rezultata.'
+                      : 'Ne postoji sljedeća stranica. Ovo je posljednja stranica rezultata.'}
+                  </span>
+                </div>
+              ) : null}
             </div>
           </>
         ) : null}

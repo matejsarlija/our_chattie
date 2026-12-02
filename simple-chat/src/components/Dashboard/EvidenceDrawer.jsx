@@ -84,13 +84,6 @@ export default function EvidenceDrawer({
       size="lg"
     >
       <div className="space-y-4">
-        {pagesLabel ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="pill">{pagesLabel}</span>
-            {caseNumber ? <span className="pill font-mono">{caseNumber}</span> : null}
-          </div>
-        ) : null}
-
         {loading ? (
           <div className="space-y-2.5" aria-busy="true" aria-label="Učitavanje izvornog isječka">
             <div className="skeleton h-4 w-3/4" />

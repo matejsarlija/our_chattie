@@ -39,7 +39,7 @@ export default function AnalysisCaseBrief({
       {fallback ? <p className="mt-3 text-sm leading-relaxed text-ink-muted">{fallback}</p> : null}
       {text ? (
         <ErrorBoundary>
-          <article className="prose prose-sm mt-3 max-w-[72ch] leading-relaxed text-ink prose-headings:font-semibold prose-headings:text-ink prose-p:text-ink prose-li:text-ink">
+          <article className="prose prose-sm mt-3 max-w-[72ch] leading-relaxed text-ink prose-headings:font-semibold prose-headings:text-ink prose-p:text-ink prose-li:text-ink prose-code:before:content-none prose-code:after:content-none prose-code:rounded prose-code:bg-surface-muted prose-code:px-1 prose-code:py-0.5 prose-code:font-mono prose-code:font-normal prose-code:text-ink">
             <ReactMarkdown>{text}</ReactMarkdown>
           </article>
         </ErrorBoundary>

@@ -187,13 +187,13 @@ export default function BenchPage() {
         {error ? <Callout tone="danger" alert title="Greška">{error}</Callout> : null}
         {smokeGateMsg ? <Callout tone="info" title="gbench provjera">{smokeGateMsg}</Callout> : null}
 
-        <section aria-labelledby="bench-launch-heading" className="card p-5">
-          <p className="eyebrow">01 · Eksperiment</p>
-          <h2 id="bench-launch-heading" className="mt-1 mb-4 text-lg font-semibold text-ink">
-            Novo izvođenje (Dry-run / Live)
-          </h2>
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)]">
+          <section aria-labelledby="bench-launch-heading" className="card p-5">
+            <h2 id="bench-launch-heading" className="mb-4 text-lg font-semibold text-ink">
+              Novo izvođenje (Dry-run / Live)
+            </h2>
 
-          <form onSubmit={handleLaunch} className="space-y-4">
+            <form onSubmit={handleLaunch} className="space-y-4">
             <div className="grid gap-4 md:grid-cols-3">
               <div>
                 <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
@@ -275,7 +275,7 @@ export default function BenchPage() {
                   Odaberi smoke skup
                 </button>
               </div>
-              <div className="grid max-h-40 gap-1 overflow-y-auto rounded-md border border-line p-2 sm:grid-cols-2">
+              <div className="grid max-h-40 gap-1 overflow-y-auto rounded-md bg-surface-muted/60 p-2.5 sm:grid-cols-2">
                 {documents.map((doc) => {
                   const checkboxId = `bench-doc-${doc.docId}`;
                   return (
@@ -367,8 +367,49 @@ export default function BenchPage() {
                 </pre>
               ) : null}
             </div>
-          ) : null}
-        </section>
+            ) : null}
+          </section>
+
+          <section aria-labelledby="bench-runs-heading" className="card p-5">
+            <h2 id="bench-runs-heading" className="mb-3 text-lg font-semibold text-ink">
+              Povijest Bench izvođenja
+            </h2>
+            {runs.length === 0 ? (
+              <p className="text-sm text-ink-muted">Nema zabilježenih Bench izvođenja.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-line text-xs text-ink-muted">
+                      <th className="py-2 pr-3">Run ID</th>
+                      <th className="py-2 pr-3">Opseg</th>
+                      <th className="py-2 pr-3">Tip</th>
+                      <th className="py-2 pr-3">Trošak</th>
+                      <th className="py-2 text-right">Detalji</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {runs.map((r) => (
+                      <tr key={r.runId} className="border-b border-line">
+                        <td className="py-2 pr-3 font-mono text-xs text-ink">{r.runId}</td>
+                        <td className="py-2 pr-3 text-xs text-ink-muted">{r.scope}</td>
+                        <td className="py-2 pr-3 text-xs text-ink">{r.dryRun ? 'Dry-run' : 'Live'}</td>
+                        <td className="py-2 pr-3 font-mono text-xs tabular-nums text-ink">
+                          ${Number(r.actualCost || r.estimatedCost || 0).toFixed(4)}
+                        </td>
+                        <td className="py-2 text-right">
+                          <Link to={`/dashboard/bench/runs/${encodeURIComponent(r.runId)}`} className="text-xs text-accent hover:underline">
+                            Otvori
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
 
         <BenchCandidatesPanel
           candidates={candidates}
@@ -377,125 +418,88 @@ export default function BenchPage() {
           selectedModel={selectedModel}
         />
 
-        <section aria-labelledby="bench-runs-heading" className="card p-5">
-          <p className="eyebrow">03 · Povijest</p>
-          <h2 id="bench-runs-heading" className="mt-1 mb-3 text-lg font-semibold text-ink">
-            Povijest Bench izvođenja
-          </h2>
-          {runs.length === 0 ? (
-            <p className="text-sm text-ink-muted">Nema zabilježenih Bench izvođenja.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-line text-xs text-ink-muted">
-                    <th className="py-2 pr-3">Run ID</th>
-                    <th className="py-2 pr-3">Opseg</th>
-                    <th className="py-2 pr-3">Tip</th>
-                    <th className="py-2 pr-3">Trošak</th>
-                    <th className="py-2 text-right">Detalji</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {runs.map((r) => (
-                    <tr key={r.runId} className="border-b border-line">
-                      <td className="py-2 pr-3 font-mono text-xs text-ink">{r.runId}</td>
-                      <td className="py-2 pr-3 text-xs text-ink-muted">{r.scope}</td>
-                      <td className="py-2 pr-3 text-xs text-ink">{r.dryRun ? 'Dry-run' : 'Live'}</td>
-                      <td className="py-2 pr-3 font-mono text-xs tabular-nums text-ink">
-                        ${Number(r.actualCost || r.estimatedCost || 0).toFixed(4)}
-                      </td>
-                      <td className="py-2 text-right">
-                        <Link to={`/dashboard/bench/runs/${encodeURIComponent(r.runId)}`} className="text-xs text-accent hover:underline">
-                          Otvori
-                        </Link>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        <details className="card p-4" aria-labelledby="routing-overrides-heading">
+          <summary className="cursor-pointer text-sm font-medium text-ink">
+            Napredno rutiranje modela
+          </summary>
+          <div className="mt-4 space-y-4">
+            <div>
+              <h2 id="routing-overrides-heading" className="text-base font-semibold text-ink">
+                Prilagodba modela po fazi
+              </h2>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                Strukturirano preusmjeravanje modela po fazi za Bench eksperimente.
+              </p>
             </div>
-          )}
-        </section>
 
-        <section aria-labelledby="routing-overrides-heading" className="card p-5 space-y-4">
-          <div>
-            <p className="eyebrow">04 · Rutiranje modela</p>
-            <h2 id="routing-overrides-heading" className="mt-1 text-lg font-semibold text-ink">
-              activeTaskRoutingOverrides (Engineering)
-            </h2>
-            <p className="mt-0.5 text-xs text-ink-muted">
-              Strukturirano preusmjeravanje modela po fazi za Bench eksperimente.
-            </p>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {ROUTING_STAGES.map(({ key, label }) => {
-              const currentVal = stageOverrides?.[key] || '';
-              return (
-                <div key={key}>
-                  <label htmlFor={`routing-${key}`} className="mb-1 block text-xs font-medium text-ink-muted">
-                    {label}
-                  </label>
-                  <select
-                    id={`routing-${key}`}
-                    value={currentVal}
-                    onChange={(e) => handleStageOverrideChange(key, e.target.value)}
-                    className="w-full rounded-md border border-line-control bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent"
-                  >
-                    <option value="">Zadano (produkcija)</option>
-                    {modelOptions.map((m) => (
-                      <option key={m.modelId} value={m.modelId}>{m.modelId}</option>
-                    ))}
-                    {currentVal && !modelOptions.some((m) => m.modelId === currentVal) ? (
-                      <option value={currentVal}>{currentVal}</option>
-                    ) : null}
-                  </select>
-                </div>
-              );
-            })}
-          </div>
-
-          <details className="rounded-md border border-line bg-surface-muted/40 p-3">
-            <summary className="cursor-pointer text-xs font-medium text-ink">
-              Napredni JSON
-            </summary>
-            <div className="mt-2">
-              <textarea
-                aria-label="activeTaskRoutingOverrides JSON"
-                rows={4}
-                value={overrideInput}
-                onChange={(e) => handleOverrideJsonChange(e.target.value)}
-                aria-invalid={Boolean(overrideError)}
-                className="w-full rounded-md border border-line-control bg-surface p-2 font-mono text-xs text-ink focus:border-accent"
-              />
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {ROUTING_STAGES.map(({ key, label }) => {
+                const currentVal = stageOverrides?.[key] || '';
+                return (
+                  <div key={key}>
+                    <label htmlFor={`routing-${key}`} className="mb-1 block text-xs font-medium text-ink-muted">
+                      {label}
+                    </label>
+                    <select
+                      id={`routing-${key}`}
+                      value={currentVal}
+                      onChange={(e) => handleStageOverrideChange(key, e.target.value)}
+                      className="w-full rounded-md border border-line-control bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-accent"
+                    >
+                      <option value="">Zadano (produkcija)</option>
+                      {modelOptions.map((m) => (
+                        <option key={m.modelId} value={m.modelId}>{m.modelId}</option>
+                      ))}
+                      {currentVal && !modelOptions.some((m) => m.modelId === currentVal) ? (
+                        <option value={currentVal}>{currentVal}</option>
+                      ) : null}
+                    </select>
+                  </div>
+                );
+              })}
             </div>
-          </details>
 
-          {overrideError ? (
-            <p role="alert" className="text-xs text-danger">
-              {overrideError}
-            </p>
-          ) : null}
+            <details className="rounded-md bg-surface-muted/40 p-3">
+              <summary className="cursor-pointer text-xs font-medium text-ink">
+                Napredni JSON
+              </summary>
+              <div className="mt-2">
+                <textarea
+                  aria-label="activeTaskRoutingOverrides JSON"
+                  rows={4}
+                  value={overrideInput}
+                  onChange={(e) => handleOverrideJsonChange(e.target.value)}
+                  aria-invalid={Boolean(overrideError)}
+                  className="w-full rounded-md border border-line-control bg-surface p-2 font-mono text-xs text-ink focus:border-accent"
+                />
+              </div>
+            </details>
 
-          {overrideSaved ? (
-            <p role="status" className="text-xs text-success">
-              Routing overrides su spremljeni.
-            </p>
-          ) : null}
+            {overrideError ? (
+              <p role="alert" className="text-xs text-danger">
+                {overrideError}
+              </p>
+            ) : null}
 
-          <div className="flex items-center gap-3">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleSaveOverrides}
-              disabled={Boolean(overrideError)}
-            >
-              Spremi routing overrides
-            </Button>
+            {overrideSaved ? (
+              <p role="status" className="text-xs text-success">
+                Routing overrides su spremljeni.
+              </p>
+            ) : null}
+
+            <div className="flex items-center gap-3">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={handleSaveOverrides}
+                disabled={Boolean(overrideError)}
+              >
+                Spremi routing overrides
+              </Button>
+            </div>
           </div>
-        </section>
+        </details>
       </main>
     </DashboardShell>
   );

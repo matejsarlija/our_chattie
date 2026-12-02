@@ -30,8 +30,7 @@ export default function BenchCandidatesPanel({
     <section aria-labelledby="bench-candidates-heading" className="card p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="eyebrow">02 · Anomalije iz produkcije</p>
-          <h2 id="bench-candidates-heading" className="mt-1 text-lg font-semibold text-ink">
+          <h2 id="bench-candidates-heading" className="text-lg font-semibold text-ink">
             Kandidati iz produkcije (bench_candidates)
           </h2>
           <p className="text-xs text-ink-muted">
@@ -87,7 +86,7 @@ export default function BenchCandidatesPanel({
                     </Button>
                     <Button
                       type="button"
-                      variant="primary"
+                      variant="secondary"
                       size="sm"
                       disabled={busyId === c.id}
                       onClick={() => handleMicroBench(c.id, false)}

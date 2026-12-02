@@ -120,14 +120,14 @@ export default function AnalysisRiskList({
         </span>
       </div>
 
-      <ol className="mt-4 space-y-2">
+      <ol className="mt-3 divide-y divide-line">
         {visible.map((wrapped) => {
           const ids = sourceIds(wrapped.item);
           const documents = ids.map((id) => sourceDocumentsById.get(id)).filter(Boolean);
           return (
             <li
               key={`risk-${wrapped.list}-${wrapped.index}`}
-              className="rounded-md border-l-2 border-line-control bg-surface-muted p-3"
+              className="py-3 first:pt-1 last:pb-0"
             >
               <div className="flex items-baseline justify-between gap-3 flex-wrap">
                 <span className="eyebrow">{wrapped.list === 'conflict' ? 'Konflikt' : 'Otvoreno pitanje'}</span>

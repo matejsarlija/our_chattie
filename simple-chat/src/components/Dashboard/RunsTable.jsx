@@ -32,14 +32,13 @@ function formatCostUsd(costUsd) {
   return `$${costUsd.toFixed(2)}`;
 }
 
-function QueryMarker({ type }) {
-  const label = QUERY_TYPE_LABEL[type];
-  if (!label) return null;
-  return (
-    <span className="rounded border border-line px-1.5 py-0.5 text-xs font-medium whitespace-nowrap text-ink-muted">
-      {label}
-    </span>
-  );
+const STATUS_NOTE_LABELS = {
+  'provider-credits-exhausted': 'Nedovoljno AI kredita',
+};
+
+function formatStatusNote(note) {
+  if (!note) return null;
+  return STATUS_NOTE_LABELS[note] || note;
 }
 
 /**
@@ -95,9 +94,16 @@ export default function RunsTable({ runs, onOpenRun }) {
             const isRunning = run.status === 'running';
             const isCanceled = run.status === 'canceled' || run.status === 'cancelled';
             const isErrored = run.status === 'error' || run.status === 'failed' || run.status === 'interrupted';
-            const statusNote = (isErrored || run.status === 'partial')
+            const rawStatusNote = (isErrored || run.status === 'partial')
               ? (run.error || summary?.partialReason || null)
               : null;
+            const statusNote = formatStatusNote(rawStatusNote);
+            const queryTypeLabel = QUERY_TYPE_LABEL[summary?.queryType || run.query_type] || null;
+            const metaParts = [
+              queryTypeLabel ? { key: 'type', text: queryTypeLabel } : null,
+              oib ? { key: 'oib', text: oib, mono: true } : null,
+              scanDepth ? { key: 'depth', text: scanDepth } : null,
+            ].filter(Boolean);
 
             return (
               <tr
@@ -117,20 +123,21 @@ export default function RunsTable({ runs, onOpenRun }) {
                         {[party, court].filter(Boolean).join(' · ')}
                       </span>
                     ) : null}
-                    <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
-                      <QueryMarker type={summary?.queryType || run.query_type} />
-                      {oib ? <span className="font-mono text-[11px]">{oib}</span> : null}
-                      {scanDepth ? (
-                        <span className="rounded border border-line bg-surface-muted px-1.5 py-0.5 text-[11px] text-ink-muted">
-                          {scanDepth}
-                        </span>
-                      ) : null}
-                    </span>
+                    {metaParts.length > 0 ? (
+                      <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                        {metaParts.map((part, idx) => (
+                          <span key={part.key} className="inline-flex items-center gap-1.5">
+                            {idx > 0 ? <span aria-hidden="true">·</span> : null}
+                            <span className={part.mono ? 'font-mono' : undefined}>{part.text}</span>
+                          </span>
+                        ))}
+                      </span>
+                    ) : null}
                   </Link>
                 </td>
 
                 <td className="px-4 py-3.5 align-top">
-                  <CoverageCell coverage={summary?.coverage} status={run.status} />
+                  <CoverageCell coverage={summary?.coverage} status={run.status} hideStatusWhenCovered />
                 </td>
 
                 <td className="px-4 py-3.5 align-top">
@@ -149,7 +156,7 @@ export default function RunsTable({ runs, onOpenRun }) {
                   ) : null}
                 </td>
 
-                <td className="px-4 py-3.5 align-top">
+                <td className="px-4 py-3.5 align-top text-right">
                   <AmountCell amounts={summary?.amounts} running={isRunning} />
                 </td>
               </tr>

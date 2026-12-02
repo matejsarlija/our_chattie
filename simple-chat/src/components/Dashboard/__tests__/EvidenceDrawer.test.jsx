@@ -95,7 +95,7 @@ describe('EvidenceDrawer', () => {
     );
 
     expect(screen.getByText('Rjesenje.pdf')).toBeInTheDocument();
-    expect(screen.getByText('str. 4–5')).toBeInTheDocument();
+    expect(screen.getByText(/str\. 4–5/)).toBeInTheDocument();
     const mark = screen.getByText('tražbina od 10.000,00 EUR');
     expect(mark.tagName).toBe('MARK');
     expect(mark.className).toContain('bg-warning-surface');

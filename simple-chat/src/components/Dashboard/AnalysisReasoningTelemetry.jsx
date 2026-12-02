@@ -54,7 +54,7 @@ function MatchDetail({ match }) {
  * Query rows expand to their persisted top-K matches (score, reasons, snippet,
  * source file).
  */
-export default function AnalysisReasoningTelemetry({ report, collapsible = false }) {
+export default function AnalysisReasoningTelemetry({ report, collapsible = false, hideWhenEmpty = false }) {
   const retrieval = report?.meta?.retrieval || null;
   const [filter, setFilter] = useState(null);
   const [expanded, setExpanded] = useState(() => new Set());
@@ -110,6 +110,7 @@ export default function AnalysisReasoningTelemetry({ report, collapsible = false
 
 
   if (!hasAnything) {
+    if (hideWhenEmpty) return null;
     return (
       <section className="card p-5">
         <h2 className="mb-2 text-sm font-semibold text-ink">Telemetrija zaključivanja</h2>

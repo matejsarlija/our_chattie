@@ -16,7 +16,7 @@ import { formatCoverage, formatGrounding, formatRatio } from './format';
  *   - figures absent, run unfinished → an explicit "not finished" line
  *   - no run result at all → a dash
  */
-export default function CoverageCell({ coverage, status }) {
+export default function CoverageCell({ coverage, status, hideStatusWhenCovered = false }) {
   const pair = formatCoverage(coverage);
   const grounding = formatGrounding(coverage);
   const ratio = formatRatio(coverage?.coverageRatio);
@@ -70,7 +70,7 @@ export default function CoverageCell({ coverage, status }) {
           {grounding} navoda
         </span>
       ) : null}
-      {status && ['partial', 'interrupted', 'canceled', 'cancelled', 'queued'].includes(status) ? (
+      {!hideStatusWhenCovered && status && ['partial', 'interrupted', 'canceled', 'cancelled', 'queued'].includes(status) ? (
         <span className={`mt-1 block text-xs ${statusToneClass[resolveRunStatus(status).tone] || 'text-ink-muted'}`}>
           <span aria-hidden="true">{resolveRunStatus(status).glyph} </span>
           {resolveRunStatus(status).label}

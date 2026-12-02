@@ -235,7 +235,7 @@ export default function AnalysisEntitiesExplorer({
                 : 'Nema stranaka za odabranu ulogu.'}
             </p>
           ) : (
-            <ul className="mt-3 max-h-96 space-y-2 overflow-y-auto pr-1" data-testid="canonical-parties-list">
+            <ul className="mt-3 max-h-96 divide-y divide-line overflow-y-auto" data-testid="canonical-parties-list">
               {filteredParties.map((party) => {
                 const isSelected = Boolean(party.canonicalPartyId && filters.partyId === party.canonicalPartyId);
                 const aliasCount = Array.isArray(party.aliases) ? party.aliases.length : 0;
@@ -247,10 +247,10 @@ export default function AnalysisEntitiesExplorer({
                       type="button"
                       onClick={() => handleSelectParty(party.canonicalPartyId, party.name)}
                       aria-pressed={isSelected}
-                      className={`w-full rounded-lg border p-3 text-left transition-colors ${
+                      className={`w-full rounded-md px-2.5 py-2.5 text-left transition-colors ${
                         isSelected
-                          ? 'border-accent bg-info-surface'
-                          : 'border-line bg-surface hover:bg-surface-muted'
+                          ? 'bg-info-surface'
+                          : 'bg-surface hover:bg-surface-muted'
                       }`}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -262,15 +262,14 @@ export default function AnalysisEntitiesExplorer({
                             </p>
                           ) : null}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 text-xs tabular-nums text-ink-muted">
                           {aliasCount > 1 ? (
-                            <span className="rounded-full border border-line bg-surface-muted px-2 py-0.5 text-xs tabular-nums text-ink-muted">
-                              {aliasCount} naziva
-                            </span>
+                            <>
+                              <span>{aliasCount} naziva</span>
+                              <span aria-hidden="true">·</span>
+                            </>
                           ) : null}
-                          <span className="rounded-full border border-line bg-surface-muted px-2 py-0.5 text-xs tabular-nums text-ink-muted">
-                            {docCount} dok.
-                          </span>
+                          <span>{docCount} dok.</span>
                         </div>
                       </div>
                       {Array.isArray(party.roles) && party.roles.length > 0 ? (
@@ -347,7 +346,7 @@ export default function AnalysisEntitiesExplorer({
                             </span>
                           ) : null}
                         </td>
-                        <td className="px-3 py-2 text-xs text-ink-muted">
+                        <td className="px-3 py-2 text-xs whitespace-nowrap text-ink-muted">
                           {creditor.isplatniRed || '—'}
                         </td>
                         <td className="px-3 py-2 text-right font-mono tabular-nums text-ink">
