@@ -13,6 +13,7 @@ const {
 const { getSharedWorkerPool } = require('./workerPool');
 const { canUseAdminFastPath } = require('./adminFastPath');
 const { classifyDocRole } = require('../utils/docRoles');
+const { classifyDocLane, ROUTER_VERSION } = require('./docRouter');
 const { buildStageCounterEvent } = require('../../http/analysisStage');
 const { computeDocId } = require('../utils/docId');
 
@@ -35,6 +36,11 @@ function buildPreflightDocumentRecord(file, index, overrides = {}) {
         entryTitle: file?.entryTitle ?? null,
         entryDisplayId: file?.entryDisplayId ?? null,
         docRole,
+        docLane: overrides.docLane || classifyDocLane({
+            entryTitle: file?.entryTitle || '',
+            fileName,
+            page1Text: overrides.page1Text || '',
+        }),
         contentHash: overrides.contentHash || null,
         docClass: overrides.docClass || 'empty_or_corrupt',
         pageCount: overrides.pageCount ?? 0,
@@ -43,6 +49,7 @@ function buildPreflightDocumentRecord(file, index, overrides = {}) {
         blankPages: overrides.blankPages || [],
         pageAnalyses: overrides.pageAnalyses || [],
         pageRanges: overrides.pageRanges || [],
+        pageSpans: overrides.pageSpans || [],
         text: overrides.text || '',
         method: overrides.method || null,
         tableDense: Boolean(overrides.tableDense),
@@ -143,16 +150,33 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
         }
 
         const hasOcrCache = Boolean(sqliteStore?.hasOcrTranscript?.(contentHash));
-        const hasCheckpointCache = Boolean(sqliteStore?.hasSegmentCheckpointForContentHash?.(contentHash, {
-            promptHash: require('./prompts').PROMPT_HASH_V5,
-            schemaVersion: require('../reasoning/schema/extractionSchema').EXTRACTION_SCHEMA_VERSION,
-        }));
-        const fromCache = hasOcrCache || hasCheckpointCache;
 
         if (magic.kind === 'pdf') {
             const pdfBytes = new Uint8Array(bytes);
             bytes = null;
-            const inspected = await workerPool.run('inspectPdf', { bytes: pdfBytes }, { signal });
+            const inspected = await workerPool.run('inspectPdf', {
+                bytes: pdfBytes,
+                documentHints: {
+                    entryTitle: file?.entryTitle || '',
+                    fileName: file?.text || file?.fileName || path.basename(filePath),
+                },
+            }, { signal });
+            const pageOneRange = inspected.pageRanges?.find((range) => range.pageNumber === 1);
+            const page1Text = pageOneRange
+                ? inspected.text.slice(pageOneRange.startIndex, pageOneRange.endIndex)
+                : '';
+            const docLane = classifyDocLane({
+                entryTitle: file?.entryTitle || '',
+                fileName: file?.text || file?.fileName || path.basename(filePath),
+                page1Text,
+            });
+            const hasCheckpointCache = Boolean(sqliteStore?.hasSegmentCheckpointForContentHash?.(contentHash, {
+                promptHash: require('./prompts').PROMPT_HASH_V5,
+                schemaVersion: require('../reasoning/schema/extractionSchema').EXTRACTION_SCHEMA_VERSION,
+                docLane,
+                routerVersion: ROUTER_VERSION,
+            }));
+            const fromCache = hasOcrCache || hasCheckpointCache;
             const docRole = classifyDocRole({
                 caseInfo: { title: file?.entryTitle || file?.text || path.basename(filePath) },
                 documentLinks: [{ text: file?.text || file?.fileName || path.basename(filePath) }],
@@ -160,6 +184,7 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
             const adminFastPathEligible = inspected.docClass === 'digital_text'
                 && canUseAdminFastPath({ text: inspected.text, docRole, docClass: inspected.docClass, file });
             return buildPreflightDocumentRecord(file, index, {
+                docLane,
                 docId,
                 contentHash,
                 docClass: inspected.docClass,
@@ -174,6 +199,7 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
                 tableDense: inspected.tableDense,
                 fromCache,
                 adminFastPathEligible,
+                pageSpans: inspected.pageSpans || [],
                 reasonCode: inspected.reasonCode || null,
                 error: inspected.error || null,
             });
@@ -197,6 +223,17 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
             caseInfo: { title: file?.entryTitle || file?.text || path.basename(filePath) },
             documentLinks: [{ text: file?.text || file?.fileName || path.basename(filePath) }],
         });
+        const docLane = classifyDocLane({
+            entryTitle: file?.entryTitle || '',
+            fileName: file?.text || file?.fileName || path.basename(filePath),
+            page1Text: extracted.text,
+        });
+        const hasCheckpointCache = Boolean(sqliteStore?.hasSegmentCheckpointForContentHash?.(contentHash, {
+            promptHash: require('./prompts').PROMPT_HASH_V5,
+            schemaVersion: require('../reasoning/schema/extractionSchema').EXTRACTION_SCHEMA_VERSION,
+            docLane,
+            routerVersion: ROUTER_VERSION,
+        }));
         const adminFastPathEligible = canUseAdminFastPath({
             text: extracted.text,
             docRole,
@@ -204,6 +241,7 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
             file,
         });
         return buildPreflightDocumentRecord(file, index, {
+            docLane,
             docId,
             contentHash,
             docClass: 'digital_text',

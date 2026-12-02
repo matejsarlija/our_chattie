@@ -1,4 +1,4 @@
-const { buildSynthesisInput } = require('../../court-analysis/reasoning/synthesis/synthesisInputBuilder');
+const { buildSynthesisInput, buildCreditorDigest } = require('../../court-analysis/reasoning/synthesis/synthesisInputBuilder');
 
 const mockNormalize = jest.fn();
 
@@ -129,5 +129,20 @@ describe('synthesisInputBuilder budget tiers (Phase 0.5)', () => {
         expect(input.claims.find((c) => c.id === 'money-flow-1').digest).toBeUndefined();
         expect(input.claims.find((c) => c.id === 'money-flow-2').digest).toBe(true);
         expect(input.claims.find((c) => c.id === 'property-flow-1').digest).toBe(true);
+    });
+    test('creditor digest excludes total and subtotal amount entries', () => {
+        const digest = buildCreditorDigest({
+            flows: {
+                entries: [
+                    { description: 'Creditor row', recipientName: 'Creditor', value: 100, amountRole: 'line_item' },
+                    { description: 'UKUPNO', recipientName: null, value: 100, amountRole: 'total' },
+                ],
+            },
+        });
+
+        expect(digest.byIsplatniRed).toEqual([
+            { isplatniRed: 'neklasificirano', count: 1, totalEur: 100 },
+        ]);
+        expect(digest.topCreditors).toHaveLength(1);
     });
 });

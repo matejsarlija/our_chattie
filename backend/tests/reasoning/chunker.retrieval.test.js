@@ -48,6 +48,25 @@ describe('buildRetrievalChunks', () => {
         expect(JSON.stringify(buildRetrievalChunks(text, { docId: 'd' })))
             .toBe(JSON.stringify(buildRetrievalChunks(text, { docId: 'd' })));
     });
+    test('keeps table row sections intact and never merges separate table blocks', () => {
+        const firstSection = `[[TABLE I]] headers\n${Array.from({ length: 16 }, (_, index) => `row-${index + 1} | creditor | OIB: 66124057408`).join('\n')}`;
+        const secondSection = `[[TABLE II]] other headers\n${Array.from({ length: 15 }, (_, index) => `decision-${index + 1} | status`).join('\n')}`;
+        const text = `${'Narrative evidence '.repeat(20)}\n\n${firstSection}\n\n${secondSection}`;
+        const firstStart = text.indexOf(firstSection);
+        const secondStart = text.indexOf(secondSection);
+        const chunks = buildRetrievalChunks(text, {
+            docId: 'tables',
+            tableSections: [
+                { tableNumber: 'I', rowCount: 16, startIndex: firstStart, endIndex: firstStart + firstSection.length },
+                { tableNumber: 'II', rowCount: 15, startIndex: secondStart, endIndex: secondStart + secondSection.length },
+            ],
+        });
+        const tableChunks = chunks.filter((chunk) => chunk.metadata.tableNumber);
+        expect(tableChunks.map((chunk) => chunk.metadata.tableNumber)).toEqual(['I', 'II']);
+        expect(tableChunks[0].text).toBe(firstSection);
+        expect(tableChunks[1].text).toBe(secondSection);
+        expect(tableChunks.every((chunk) => chunk.text === text.slice(chunk.metadata.startIndex, chunk.metadata.endIndex))).toBe(true);
+    });
 });
 
 describe('RETRIEVAL_MIN_CHUNK_CHARS contract', () => {

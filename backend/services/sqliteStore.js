@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS segment_checkpoints (
   model_id TEXT NOT NULL,
   prompt_hash TEXT NOT NULL,
   schema_version INTEGER NOT NULL,
+  doc_lane TEXT NOT NULL DEFAULT 'unclassified_llm',
+  router_version TEXT NOT NULL DEFAULT 'legacy',
   parsed_json TEXT NOT NULL,
   input_tokens INTEGER,
   output_tokens INTEGER,
@@ -544,6 +546,17 @@ function createSqliteStore(options = {}) {
   importLegacyJson();
   importLegacyChangeDetection();
 
+  if (db.pragma('user_version', { simple: true }) < 3) {
+    const checkpointColumns = new Set(db.pragma('table_info(segment_checkpoints)').map((column) => column.name));
+    if (!checkpointColumns.has('doc_lane')) {
+      db.exec("ALTER TABLE segment_checkpoints ADD COLUMN doc_lane TEXT NOT NULL DEFAULT 'unclassified_llm'");
+    }
+    if (!checkpointColumns.has('router_version')) {
+      db.exec("ALTER TABLE segment_checkpoints ADD COLUMN router_version TEXT NOT NULL DEFAULT 'legacy'");
+    }
+    db.pragma('user_version = 3');
+  }
+
   const store = {
     dataDir,
     dbPath,
@@ -986,11 +999,16 @@ function createSqliteStore(options = {}) {
           nowIso(),
         );
     },
-    hasSegmentCheckpointForContentHash(contentHash, { promptHash, schemaVersion } = {}) {
-      if (!contentHash || !promptHash || !schemaVersion) return false;
+    hasSegmentCheckpointForContentHash(contentHash, {
+      promptHash,
+      schemaVersion,
+      docLane = 'unclassified_llm',
+      routerVersion = 'legacy',
+    } = {}) {
+      if (!contentHash || !promptHash || !schemaVersion || !docLane || !routerVersion) return false;
       return Boolean(db.prepare(
-        'SELECT 1 FROM segment_checkpoints WHERE content_hash = ? AND prompt_hash = ? AND schema_version = ? LIMIT 1',
-      ).get(contentHash, promptHash, schemaVersion));
+        'SELECT 1 FROM segment_checkpoints WHERE content_hash = ? AND prompt_hash = ? AND schema_version = ? AND doc_lane = ? AND router_version = ? LIMIT 1',
+      ).get(contentHash, promptHash, schemaVersion, docLane, routerVersion));
     },
     getSegmentCheckpoint(checkpointKey) {
       if (!checkpointKey) return null;
@@ -1003,6 +1021,8 @@ function createSqliteStore(options = {}) {
         modelId: row.model_id,
         promptHash: row.prompt_hash,
         schemaVersion: row.schema_version,
+        docLane: row.doc_lane,
+        routerVersion: row.router_version,
         parsed: parseJson(row.parsed_json, null),
         inputTokens: row.input_tokens,
         outputTokens: row.output_tokens,
@@ -1019,6 +1039,8 @@ function createSqliteStore(options = {}) {
       modelId,
       promptHash,
       schemaVersion,
+      docLane = 'unclassified_llm',
+      routerVersion = 'legacy',
       parsed,
       inputTokens = null,
       outputTokens = null,
@@ -1029,9 +1051,11 @@ function createSqliteStore(options = {}) {
       if (!checkpointKey || !contentHash || !segmentId || !parsed) return false;
       db.prepare(`INSERT INTO segment_checkpoints (
         checkpoint_key, content_hash, segment_id, model_id, prompt_hash, schema_version,
-        parsed_json, input_tokens, output_tokens, reasoning_tokens, cost_usd, latency_ms, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        doc_lane, router_version, parsed_json, input_tokens, output_tokens, reasoning_tokens, cost_usd, latency_ms, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(checkpoint_key) DO UPDATE SET
+        doc_lane = excluded.doc_lane,
+        router_version = excluded.router_version,
         parsed_json = excluded.parsed_json,
         input_tokens = excluded.input_tokens,
         output_tokens = excluded.output_tokens,
@@ -1046,6 +1070,8 @@ function createSqliteStore(options = {}) {
           String(modelId || 'z-ai/glm-5.3-flash'),
           String(promptHash || 'v5'),
           Number(schemaVersion || 5),
+          String(docLane || 'unclassified_llm'),
+          String(routerVersion || 'legacy'),
           stringify(parsed),
           inputTokens,
           outputTokens,

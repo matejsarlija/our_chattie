@@ -6,6 +6,7 @@ const mammoth = require('mammoth');
 const WordExtractor = require('word-extractor');
 const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.js');
 const { createCanvas } = require('canvas');
+const { classifyDocLane, DOC_LANES } = require('./docRouter');
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = require.resolve('pdfjs-dist/legacy/build/pdf.worker.js');
 
@@ -237,7 +238,46 @@ function toPureUint8Array(bytes) {
     return new Uint8Array(bytes || 0);
 }
 
-async function inspectPdfBuffer(bytes) {
+function buildViewportPage(items, viewport) {
+    const spans = [];
+    for (const item of items) {
+        if (typeof item?.str !== 'string' || !item.str.trim()) continue;
+        const transform = pdfjsLib.Util.transform(viewport.transform, item.transform);
+        spans.push({
+            text: item.str.trim(),
+            x: transform[4],
+            y: transform[5],
+            width: item.width,
+            height: item.height,
+        });
+    }
+    spans.sort((a, b) => a.y - b.y || a.x - b.x);
+    const lines = [];
+    for (const span of spans) {
+        let line = lines.at(-1);
+        if (!line || Math.abs(line.y - span.y) > 2.2) {
+            line = { y: span.y, spans: [] };
+            lines.push(line);
+        }
+        line.spans.push(span);
+        line.y = line.spans.reduce((sum, item) => sum + item.y, 0) / line.spans.length;
+    }
+    let text = '';
+    const positionedSpans = [];
+    lines.forEach((line, lineIndex) => {
+        line.spans.sort((a, b) => a.x - b.x);
+        line.spans.forEach((span, spanIndex) => {
+            if (spanIndex > 0) text += ' ';
+            const startIndex = text.length;
+            text += span.text;
+            positionedSpans.push({ ...span, startIndex, endIndex: text.length });
+        });
+        if (lineIndex < lines.length - 1) text += '\n';
+    });
+    return { text, spans: positionedSpans };
+}
+
+async function inspectPdfBuffer(bytes, documentHints = {}) {
     const data = toPureUint8Array(bytes);
     let doc = null;
     try {
@@ -252,20 +292,39 @@ async function inspectPdfBuffer(bytes) {
         const digitalPages = [];
         const ocrPages = [];
         const blankPages = [];
+        const pageSpans = [];
         let geometryTableRows = 0;
+        let docLane = classifyDocLane(documentHints);
+        let captureSpans = docLane === DOC_LANES.CREDITOR_SCHEDULE;
 
         for (let pageNumber = 1; pageNumber <= numPages; pageNumber += 1) {
             const page = await doc.getPage(pageNumber);
             const content = await page.getTextContent();
             const items = Array.isArray(content?.items) ? content.items : [];
-            const pageText = items
+            const rawText = items
                 .filter((item) => typeof item?.str === 'string')
                 .map((item) => `${item.str}${item.hasEOL ? '\n' : ' '}`)
                 .join('')
                 .trim();
+            let pageText = rawText;
+            if (pageNumber === 1 && !captureSpans) {
+                docLane = classifyDocLane({ ...documentHints, page1Text: pageText });
+                captureSpans = docLane === DOC_LANES.CREDITOR_SCHEDULE;
+            }
+            if (captureSpans) {
+                const viewport = page.getViewport({ scale: 1 });
+                const layout = buildViewportPage(items, viewport);
+                pageText = layout.text;
+                pageSpans.push({
+                    pageNumber,
+                    rotation: page.rotate || 0,
+                    width: viewport.width,
+                    height: viewport.height,
+                    spans: layout.spans,
+                });
+            }
 
             geometryTableRows += countMultiColumnGeometryRows(items);
-
             const preNonWs = pageText.replace(/\s+/g, '').length;
             let imageOpsCount = 0;
             if (preNonWs < 20) {
@@ -320,6 +379,8 @@ async function inspectPdfBuffer(bytes) {
             text: digitalText,
             digitalText,
             pageRanges,
+            pageSpans,
+            docLane,
             tableDense,
             reasonCode: docClass === 'empty_or_corrupt' ? EXTRACTION_ERROR_CODES.EMPTY_DOCUMENT : null,
             error: docClass === 'empty_or_corrupt' ? EXTRACTION_ERROR_CODES.EMPTY_DOCUMENT : null,
@@ -338,6 +399,7 @@ async function inspectPdfBuffer(bytes) {
             text: '',
             digitalText: '',
             pageRanges: [],
+            pageSpans: [],
             tableDense: false,
             reasonCode: isEncrypted ? EXTRACTION_ERROR_CODES.PDF_ENCRYPTED : EXTRACTION_ERROR_CODES.PDF_CORRUPT,
             error: EXTRACTION_ERROR_CODES.PDF_PARSE_FAILED,

@@ -4,6 +4,7 @@
 // Hand-rolled deterministic validators — no new dependencies, no model calls.
 
 'use strict';
+const { validateOib } = require('../../utils/oibValidator');
 
 const EXTRACTION_SCHEMA_VERSION = 5;
 
@@ -344,7 +345,9 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
         const description = asStringOrNull(raw.description) || creditor;
         if (!description) continue;
 
-        const oib = asOibOrNull(raw.oib ?? raw.recipientOib);
+        const oibResult = validateOib(raw.oib ?? raw.recipientOib);
+        const oib = oibResult.oib;
+        const oibInvalid = raw.oibInvalid || oibResult.oibInvalid;
         const quote = asStringOrNull(raw.quote);
         const role = asStringOrNull(raw.role) || 'vjerovnik';
         const rbr = asStringOrNull(raw.rbr ?? raw.claimRegistryNumber);
@@ -376,8 +379,7 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
                 currency: primaryCurrency,
                 date,
                 direction,
-                amountRole: 'line_item',
-                eventType: 'prijava',
+                amountRole: raw.rowKind === 'total' || raw.rowKind === 'subtotal' || raw.amountRole === 'total' ? 'total' : 'line_item',
                 legalEffect: null,
                 references: [],
                 relationshipBasis: null,
@@ -385,6 +387,7 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
                 payerOib: null,
                 recipientName: creditor,
                 recipientOib: oib,
+                oibInvalid: oibInvalid || null,
                 amountEur: estEur,
                 amountHrk: estHrk,
                 isplatniRed,
@@ -409,6 +412,7 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
                 payerName: null,
                 payerOib: null,
                 recipientName: creditor,
+                oibInvalid: oibInvalid || null,
                 recipientOib: oib,
                 amountEur: contestedEur,
                 amountHrk: null,
@@ -434,6 +438,7 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
                 legalEffect: 'implements',
                 references: [],
                 relationshipBasis: null,
+                oibInvalid: oibInvalid || null,
                 payerName: null,
                 payerOib: null,
                 recipientName: creditor,

@@ -129,22 +129,61 @@ function buildRetrievalChunks(text, options = {}) {
 
     const docId = options.docId || 'unknown-doc';
     const limit = Number.isFinite(options.limit) ? Math.max(1, Math.floor(options.limit)) : Infinity;
+    const tableSections = Array.isArray(options.tableSections)
+        ? options.tableSections.filter((section) => Number.isFinite(section?.startIndex)
+            && Number.isFinite(section?.endIndex) && section.startIndex < section.endIndex)
+            .slice().sort((a, b) => a.startIndex - b.startIndex)
+        : [];
+    const chunks = [];
+    const appendNarrative = (startIndex, endIndex) => {
+        if (startIndex >= endIndex) return;
+        const part = text.slice(startIndex, endIndex);
+        for (const chunk of splitTextIntoChunks(part, {
+            chunkSize: options.chunkSize,
+            chunkOverlap: options.chunkOverlap,
+            docId,
+        })) {
+            chunks.push({
+                ...chunk,
+                id: computeChunkId(docId, chunks.length),
+                metadata: {
+                    ...chunk.metadata,
+                    startIndex: chunk.metadata.startIndex + startIndex,
+                    endIndex: chunk.metadata.endIndex + startIndex,
+                },
+            });
+        }
+    };
 
-    const allChunks = splitTextIntoChunks(text, {
-        chunkSize: options.chunkSize,
-        chunkOverlap: options.chunkOverlap,
-        docId
-    });
+    let cursor = 0;
+    for (const section of tableSections) {
+        const startIndex = Math.max(cursor, section.startIndex);
+        const endIndex = Math.min(text.length, section.endIndex);
+        appendNarrative(cursor, startIndex);
+        if (startIndex < endIndex) {
+            chunks.push({
+                id: computeChunkId(docId, chunks.length),
+                text: text.slice(startIndex, endIndex),
+                metadata: {
+                    docId,
+                    startIndex,
+                    endIndex,
+                    tableNumber: section.tableNumber,
+                    rowCount: section.rowCount,
+                },
+            });
+            cursor = endIndex;
+        }
+    }
+    appendNarrative(cursor, text.length);
 
-    const eligible = allChunks.filter((chunk) => chunk.text.length >= RETRIEVAL_MIN_CHUNK_CHARS);
+    const eligible = chunks.filter((chunk) => chunk.text.length >= RETRIEVAL_MIN_CHUNK_CHARS);
     if (eligible.length <= limit) return eligible;
     if (limit === 1) return [eligible[Math.floor((eligible.length - 1) / 2)]];
 
     const step = (eligible.length - 1) / (limit - 1);
     const sampled = [];
-    for (let i = 0; i < limit; i++) {
-        sampled.push(eligible[Math.round(i * step)]);
-    }
+    for (let i = 0; i < limit; i++) sampled.push(eligible[Math.round(i * step)]);
     return sampled;
 }
 

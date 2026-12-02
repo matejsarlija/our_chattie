@@ -19,7 +19,7 @@ function resolvePoolSize(requestedSize) {
 
 async function executeTaskLocally(type, payload) {
     if (type === 'inspectPdf') {
-        return inspectPdfBuffer(payload.bytes);
+        return inspectPdfBuffer(payload.bytes, payload.documentHints || {});
     }
     if (type === 'renderPdfPages') {
         return renderPdfPagesToJpegBuffers(payload.bytes, payload.pageNumbers);

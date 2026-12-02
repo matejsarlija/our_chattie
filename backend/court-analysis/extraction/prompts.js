@@ -57,10 +57,11 @@ const EXTRACTION_SIGNATURE_V5 = Object.freeze({
     fieldSpecs: FIELD_SPECS,
 });
 
-function buildDynamicUserContent(knownParties, segmentText, { segmentIndex = 0, totalSegments = 1 } = {}) {
+function buildDynamicUserContent(knownParties, segmentText, { segmentIndex = 0, totalSegments = 1, tableHeaderContext = '' } = {}) {
     const contextHeader = `Known case participants (context only — never copy OIBs into documentParties unless explicitly printed in the document text):\n${knownParties || 'None supplied.'}`;
     const segLabel = totalSegments > 1 ? ` (Segment ${segmentIndex + 1}/${totalSegments})` : '';
-    return `${contextHeader}\n\nProvide ONLY the json object and nothing else. Text${segLabel}:\n\n${String(segmentText || '')}`;
+    const tableContext = tableHeaderContext ? `\n\nDetected table headers (context only; do not treat as source text):\n${tableHeaderContext}` : '';
+    return `${contextHeader}${tableContext}\n\nProvide ONLY the json object and nothing else. Text${segLabel}:\n\n${String(segmentText || '')}`;
 }
 
 function buildAnalysisMessages(knownParties, segmentText, options = {}) {

@@ -306,18 +306,18 @@ describe('validateExtraction', () => {
                 {
                     rbr: '98',
                     creditor: 'HEP d.d.',
-                    oib: '12345678901',
+                    oib: '66124057408',
                     isplatniRed: 'viši isplatni red II',
                     establishedEur: '1.200.000,00',
                     establishedHrk: '9.041.400,00',
                     paidEur: '100.000,50',
-                    quote: '98. HEP d.d. OIB 12345678901 utvrđeno 1.200.000,00 EUR / namireno 100.000,50 EUR',
+                    quote: '98. HEP d.d. OIB 66124057408 utvrđeno 1.200.000,00 EUR / namireno 100.000,50 EUR',
                 },
             ],
         });
         expect(validated.valid).toBe(true);
         expect(validated.value.documentParties).toEqual([
-            expect.objectContaining({ name: 'HEP d.d.', oib: '12345678901' }),
+            expect.objectContaining({ name: 'HEP d.d.', oib: '66124057408' }),
         ]);
         expect(validated.value.amounts).toHaveLength(2);
         expect(validated.value.amounts[0]).toMatchObject({
@@ -336,6 +336,24 @@ describe('validateExtraction', () => {
         });
         expect(hasUsableExtraction({ decisionOutcome: 'rejected' })).toBe(true);
         expect(hasReceivableAssignmentCue('Ugovorom o ustupu prenosi se potraživanje.')).toBe(true);
+    });
+
+    test('retains invalid OIB digits without dropping a creditor amount row', () => {
+        const validated = validateExtraction({
+            tableRows: [{
+                creditor: 'ADRIA d.o.o.',
+                oib: '8697489827',
+                establishedEur: '125,50',
+                quote: 'ADRIA d.o.o. OIB: 8697489827 | utvrđeno EUR: 125,50',
+            }],
+        });
+        expect(validated.value.documentParties).toEqual([]);
+        expect(validated.value.amounts[0]).toMatchObject({
+            description: 'ADRIA d.o.o.',
+            recipientOib: null,
+            oibInvalid: '8697489827',
+            amount: 125.5,
+        });
     });
 });
 

@@ -5,9 +5,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { createSqliteStore } = require('../services/sqliteStore');
 const { createCreditExhaustedLatch } = require('../llm/creditLatch');
+const { PROMPT_HASH_V5 } = require('../court-analysis/extraction/prompts');
+const { EXTRACTION_SCHEMA_VERSION } = require('../court-analysis/reasoning/schema/extractionSchema');
+const { DOC_LANES, ROUTER_VERSION } = require('../court-analysis/extraction/docRouter');
 const {
     analyzeClusterDocuments,
     checkTotalVsPartsClosure,
+    buildCheckpointKey,
 } = require('../court-analysis/extraction/documentAnalyzer');
 
 describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_candidates', () => {
@@ -207,5 +211,84 @@ describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_c
         expect(result.stageTimings).toEqual(expect.objectContaining({
             preflightMs: expect.any(Number),
         }));
+    });
+    test('checkpoint keys and warm-preflight checks include the active doc lane and router version', () => {
+        const checkpoint = {
+            contentHash: 'content-hash',
+            segmentId: 'segment-1',
+            modelId: 'z-ai/glm-5.3-flash',
+            docLane: DOC_LANES.CREDITOR_SCHEDULE,
+            routerVersion: ROUTER_VERSION,
+        };
+        const key = buildCheckpointKey(checkpoint);
+        expect(buildCheckpointKey({ ...checkpoint, docLane: DOC_LANES.ADMIN_NOTICE })).not.toBe(key);
+        expect(buildCheckpointKey({ ...checkpoint, routerVersion: 'doc-router-v2' })).not.toBe(key);
+
+        sqliteStore.putSegmentCheckpoint({
+            checkpointKey: key,
+            contentHash: checkpoint.contentHash,
+            segmentId: checkpoint.segmentId,
+            modelId: checkpoint.modelId,
+            promptHash: PROMPT_HASH_V5,
+            schemaVersion: EXTRACTION_SCHEMA_VERSION,
+            docLane: checkpoint.docLane,
+            routerVersion: checkpoint.routerVersion,
+            parsed: { value: {} },
+        });
+        const activeScope = {
+            promptHash: PROMPT_HASH_V5,
+            schemaVersion: EXTRACTION_SCHEMA_VERSION,
+            docLane: checkpoint.docLane,
+            routerVersion: checkpoint.routerVersion,
+        };
+        expect(sqliteStore.hasSegmentCheckpointForContentHash(checkpoint.contentHash, activeScope)).toBe(true);
+        expect(sqliteStore.hasSegmentCheckpointForContentHash(checkpoint.contentHash, {
+            ...activeScope,
+            docLane: DOC_LANES.ADMIN_NOTICE,
+        })).toBe(false);
+        expect(sqliteStore.hasSegmentCheckpointForContentHash(checkpoint.contentHash, {
+            ...activeScope,
+            routerVersion: 'doc-router-v2',
+        })).toBe(false);
+    });
+    test('extracts table rows deterministically while sending only remaining prose to the LLM', async () => {
+        const fixture = path.join(__dirname, 'fixtures', 'real-documents', '66124057408', 'entries', '19-ST-22013', 'Diobeni popis.pdf');
+        if (!fs.existsSync(fixture)) return;
+        const invokeTask = jest.fn(async () => ({
+            content: JSON.stringify({ summary: 'Sažetak proznog dijela.' }),
+            usage_metadata: { input_tokens: 80, output_tokens: 20, total_tokens: 100 },
+            response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.001 } },
+        }));
+        const result = await analyzeClusterDocuments({
+            files: [{
+                filePath: fixture,
+                text: 'Diobeni popis.pdf',
+                entryTitle: 'Diobeni popis',
+                sourceEntryIndex: 0,
+            }],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+
+        const promptTexts = invokeTask.mock.calls.map(([, messages]) => String(messages));
+        const amounts = result.individualAnalyses[0].aiResult.amounts;
+        expect(promptTexts.length).toBeGreaterThan(0);
+        expect(promptTexts.every((prompt) => !prompt.includes('Vodovod doo') && !prompt.includes('89406825003'))).toBe(true);
+        expect(amounts.filter((entry) => entry.amountRole === 'line_item')).toHaveLength(201);
+        expect(amounts.some((entry) => entry.description.startsWith('UKUPNO') && entry.amountRole === 'total')).toBe(true);
+        const analyzed = result.individualAnalyses[0];
+        const facts = [
+            ...(analyzed.aiResult.documentParties || []),
+            ...amounts,
+            ...(analyzed.aiResult.propertyFlow || []),
+            ...(analyzed.aiResult.proceduralEvents || []),
+        ];
+        expect(facts.every((fact) => fact.grounded === true)).toBe(true);
+        for (const fact of facts) {
+            const chunk = analyzed.retrievalChunks.find((candidate) => candidate.id === fact.sourceChunkId);
+            expect(chunk).toBeDefined();
+            expect(chunk.text.slice(fact.sourceStartIndex, fact.sourceEndIndex)).toBe(fact.quote);
+        }
     });
 });

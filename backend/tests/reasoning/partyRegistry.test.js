@@ -52,4 +52,30 @@ describe('partyRegistry', () => {
         expect(b2.roles).toEqual(expect.arrayContaining(['vjerovnik', 'tuženik']));
         expect(b2.documentCount).toBe(2);
     });
+
+    test('fuzzy-merges an OIB-less short name only to its unique OIB-backed expansion', () => {
+        const registry = buildCanonicalParties([{
+            id: 'ina',
+            docId: 'ina-doc',
+            documentParties: [
+                { name: 'INA - Industrija nafte d.d.', oib: '66124057408', role: 'vjerovnik' },
+                { name: 'INA dd', oib: null, role: 'vjerovnik' },
+            ],
+        }]);
+        expect(registry.resolve('INA dd')).toBe('oib:66124057408');
+        expect(registry.parties).toHaveLength(1);
+        expect(registry.parties[0].aliases).toEqual(expect.arrayContaining(['INA dd', 'INA - Industrija nafte d.d.']));
+    });
+
+    test('does not fuzzy-merge a short alias when it could refer to distinct OIBs', () => {
+        const registry = buildCanonicalParties([{
+            documentParties: [
+                { name: 'INA - Industrija nafte d.d.', oib: '66124057408' },
+                { name: 'INA Logistika d.d.', oib: '89406825003' },
+                { name: 'INA d.d.', oib: null },
+            ],
+        }]);
+        expect(registry.resolve('INA d.d.')).toBe('name:ina');
+        expect(registry.parties.filter((party) => party.oib)).toHaveLength(2);
+    });
 });

@@ -135,7 +135,7 @@ function buildCreditorDigest(pkg) {
         : [];
 
     for (const entry of flows) {
-        if (!entry) continue;
+        if (!entry || entry.amountRole === 'total') continue;
         const val = Number.isFinite(entry.valueEur) ? entry.valueEur : (Number.isFinite(entry.value) ? entry.value : null);
         const rank = entry.isplatniRed || 'neklasificirano';
         if (!byRank.has(rank)) byRank.set(rank, { isplatniRed: rank, count: 0, totalEur: 0 });

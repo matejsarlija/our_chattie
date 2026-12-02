@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { computeDocId } = require('../utils/docId');
+const { classifyDocLane, DOC_LANES, ROUTER_VERSION } = require('./docRouter');
 const logger = require('../../services/logger');
 const { buildRetrievalChunks } = require('../reasoning/retrieval/chunker');
 const { resolveFactRetrievalChunkIds } = require('../reasoning/retrieval/factChunkResolver');
@@ -32,6 +33,7 @@ const {
     pageNumbersForRange,
 } = require('./pdfText');
 const { preflightClusterDocuments } = require('./pdfPreflight');
+const { parsePdfTableBlocks } = require('./pdfTableParser');
 const { canUseAdminFastPath, extractAdminNoticeFastPath } = require('./adminFastPath');
 const { transcribeDocumentViaStageT, extractTextViaOCR } = require('./ocrRouter');
 const { mergeAnalysisChunkResults } = require('./chunkMerge');
@@ -87,9 +89,9 @@ function computeStableDocId(file, contentHash = null) {
     return computeDocId(contentHash, file);
 }
 
-function buildCheckpointKey({ contentHash, segmentId, modelId }) {
+function buildCheckpointKey({ contentHash, segmentId, modelId, docLane = DOC_LANES.UNCLASSIFIED_LLM, routerVersion = ROUTER_VERSION }) {
     return crypto.createHash('sha256')
-        .update([contentHash, segmentId, modelId, PROMPT_HASH_V5, EXTRACTION_SCHEMA_VERSION].join('|'))
+        .update([contentHash, segmentId, modelId, PROMPT_HASH_V5, EXTRACTION_SCHEMA_VERSION, docLane, routerVersion].join('|'))
         .digest('hex');
 }
 
@@ -344,6 +346,23 @@ async function mapWithConcurrency(items, concurrency, worker, options = {}) {
     return results;
 }
 
+function maskTextRangesPreservingOffsets(text, ranges = []) {
+    const source = String(text || '');
+    const sorted = [...ranges].filter((range) => (
+        Number.isFinite(range?.startIndex) && Number.isFinite(range?.endIndex) && range.endIndex > range.startIndex
+    )).sort((a, b) => a.startIndex - b.startIndex);
+    const parts = [];
+    let cursor = 0;
+    for (const range of sorted) {
+        const start = Math.max(cursor, Math.min(source.length, range.startIndex));
+        const end = Math.max(start, Math.min(source.length, range.endIndex));
+        if (start > cursor) parts.push(source.slice(cursor, start));
+        if (end > start) parts.push(source.slice(start, end).replace(/[^\n]/g, ' '));
+        cursor = end;
+    }
+    if (cursor < source.length) parts.push(source.slice(cursor));
+    return parts.join('');
+}
 async function analyzeClusterDocuments(input = {}) {
     const {
         files = [],
@@ -554,9 +573,9 @@ async function analyzeClusterDocuments(input = {}) {
         };
     };
 
-    const analyzeOneSegmentWithBisect = async ({ segment, segIndex, totalSegs, knownParties, file, docHash }) => {
+    const analyzeOneSegmentWithBisect = async ({ segment, segIndex, totalSegs, knownParties, file, docHash, docLane, tableHeaderContext = '' }) => {
         const checkpointKey = (sqliteStore?.getSegmentCheckpoint && docHash)
-            ? buildCheckpointKey({ contentHash: docHash, segmentId: segment.id, modelId: analysisModelId })
+            ? buildCheckpointKey({ contentHash: docHash, segmentId: segment.id, modelId: analysisModelId, docLane, routerVersion: ROUTER_VERSION })
             : null;
         const cachedSegment = checkpointKey ? sqliteStore.getSegmentCheckpoint(checkpointKey) : null;
         if (cachedSegment?.parsed) {
@@ -578,7 +597,7 @@ async function analyzeClusterDocuments(input = {}) {
             segmentLength: segment.text.length,
             isTableDense,
         });
-        const messages = buildAnalysisMessages(knownParties, segment.text, { segmentIndex: segIndex, totalSegments: totalSegs });
+        const messages = buildAnalysisMessages(knownParties, segment.text, { segmentIndex: segIndex, totalSegments: totalSegs, tableHeaderContext });
         const startedAt = Date.now();
         const response = await invokeModel({
             taskType: isTableDense ? 'ExtractTableChunk' : 'ExtractProseChunk',
@@ -598,12 +617,14 @@ async function analyzeClusterDocuments(input = {}) {
                 let anyRepaired = false;
                 for (const child of bisectedChildren) {
                     const childOut = await analyzeOneSegmentWithBisect({
+                        docLane,
                         segment: child,
                         segIndex,
                         totalSegs,
                         knownParties,
                         file,
                         docHash,
+                        tableHeaderContext,
                     });
                     subResults.push(...childOut.results);
                     if (childOut.repaired) anyRepaired = true;
@@ -622,6 +643,8 @@ async function analyzeClusterDocuments(input = {}) {
                     segmentId: segment.id,
                     modelId: analysisModelId,
                     promptHash: PROMPT_HASH_V5,
+                    docLane,
+                    routerVersion: ROUTER_VERSION,
                     schemaVersion: EXTRACTION_SCHEMA_VERSION,
                     parsed: {
                         ...segResult,
@@ -723,10 +746,17 @@ async function analyzeClusterDocuments(input = {}) {
         let contentHash = preflightDoc?.contentHash || null;
         let docId = computeStableDocId(file, contentHash);
         let retrievalChunks = null;
+        let tableParse = null;
         let extraction = null;
         let text = '';
+        let sourceText = '';
+        let sourcePageRanges = [];
         let analysisChunks = null;
         let docClass = preflightDoc?.docClass || null;
+        let docLane = preflightDoc?.docLane || classifyDocLane({
+            entryTitle: file?.entryTitle || '',
+            fileName: file?.text || file?.fileName || path.basename(file?.filePath || ''),
+        });
         let ocrEngine = null;
         let fromCache = false;
         let adminFastPath = false;
@@ -776,6 +806,7 @@ async function analyzeClusterDocuments(input = {}) {
                         method: 'pdf-text',
                         pages: preflightDoc.pageCount,
                         pageRanges: preflightDoc.pageRanges || [],
+                        pageSpans: preflightDoc.pageSpans || [],
                         truncated: false,
                         error: null,
                     };
@@ -856,7 +887,29 @@ async function analyzeClusterDocuments(input = {}) {
                 }
             }
 
+            sourceText = text;
+            sourcePageRanges = Array.isArray(extraction?.pageRanges)
+                ? extraction.pageRanges
+                : pageRangesFromMarkedText(sourceText);
             pageCount = pageCount || extraction?.pages || null;
+            docLane = preflightDoc?.docLane || classifyDocLane({
+                entryTitle: file?.entryTitle || '',
+                fileName: file?.text || file?.fileName || path.basename(file?.filePath || ''),
+                page1Text: text.slice(0, 4000),
+            });
+            if (docLane === DOC_LANES.CREDITOR_SCHEDULE
+                && Array.isArray(extraction?.pageSpans)
+                && extraction.pageSpans.length > 0) {
+                tableParse = parsePdfTableBlocks({
+                    text,
+                    pageRanges: extraction.pageRanges || [],
+                    pageSpans: extraction.pageSpans,
+                });
+            if (tableParse) {
+                text = tableParse.normalizedText;
+                extraction = { ...extraction, text, pageRanges: tableParse.pageRanges };
+            }
+            }
             logger.agent.log(`[Extractor] ${path.basename(file.filePath)}: ${summarizeExtraction(extraction)}`);
 
             if (!contentHash) {
@@ -892,10 +945,11 @@ async function analyzeClusterDocuments(input = {}) {
                 };
             }
 
-            const retrievalPageRanges = Array.isArray(extraction.pageRanges)
-                ? extraction.pageRanges
-                : pageRangesFromMarkedText(text);
-            retrievalChunks = buildRetrievalChunks(text, { docId }).map((chunk) => ({
+            const retrievalPageRanges = tableParse?.pageRanges || sourcePageRanges;
+            retrievalChunks = buildRetrievalChunks(text, {
+                docId,
+                tableSections: tableParse?.retrievalSections || [],
+            }).map((chunk) => ({
                 ...chunk,
                 metadata: {
                     ...chunk.metadata,
@@ -941,30 +995,41 @@ async function analyzeClusterDocuments(input = {}) {
             }
 
             const baseKnownParties = buildKnownPartiesText(caseInfo);
-            const analysisInput = buildAdaptiveSegments(text, {
+            const analysisText = tableParse
+                ? maskTextRangesPreservingOffsets(sourceText, tableParse.structuredRanges)
+                : text;
+            const analysisInput = buildAdaptiveSegments(analysisText, {
                 docId,
-                pageRanges: retrievalPageRanges,
+                pageRanges: sourcePageRanges,
                 pageCount: pageCount || 1,
-                isTableDense: preflightDoc?.isTableDense ?? null,
+                isTableDense: preflightDoc?.tableDense ?? null,
             });
-
+            const analysisSegments = analysisInput.segments
+                .filter((segment) => segment.text.trim())
+                .map((segment) => {
+                    const contexts = (tableParse?.fallbackBlocks || [])
+                        .filter((block) => segment.pageNumbers.some((pageNumber) => block.pages.includes(pageNumber)))
+                        .map((block) => block.headerContext)
+                        .filter(Boolean);
+                    return { ...segment, tableHeaderContext: [...new Set(contexts)].join('\n') };
+                });
             const chunkResults = [];
             const chunkFailures = [];
             let anyBisected = false;
             let anyRepaired = false;
             let segmentsFromCheckpoint = 0;
-            analysisChunks = { total: analysisInput.segments.length, completed: 0, failed: 0 };
+            analysisChunks = { total: analysisSegments.length, completed: 0, failed: 0 };
 
-            if (analysisInput.usedChunking) {
+            if (analysisInput.usedChunking && analysisSegments.length > 1) {
                 progressCallback?.({
                     step: 'chunking',
-                    message: `Čitam svih ${analysisInput.segments.length} odlomaka dokumenta ${file.text}.`,
+                    message: `Čitam svih ${analysisSegments.length} odlomaka dokumenta ${file.text}.`,
                 });
             }
 
             // Evaluate Segment 1 first to enrich knownParties with Page-1 party roster for segments 2..N
             let effectiveKnownParties = baseKnownParties;
-            for (const [segmentIndex, segment] of analysisInput.segments.entries()) {
+            for (const [segmentIndex, segment] of analysisSegments.entries()) {
                 throwIfSignalAborted(signal);
                 const pageLabel = segment.pageNumbers.length > 0
                     ? `, stranice ${segment.pageNumbers[0]}-${segment.pageNumbers.at(-1)}`
@@ -972,7 +1037,7 @@ async function analyzeClusterDocuments(input = {}) {
                 progressCallback?.({
                     step: 'analyzing',
                     kind: 'chunk',
-                    message: `Analiziram odlomak ${segmentIndex + 1}/${analysisInput.segments.length}${pageLabel} dokumenta ${file.text}.`,
+                    message: `Analiziram odlomak ${segmentIndex + 1}/${analysisSegments.length}${pageLabel} dokumenta ${file.text}.`,
                 });
                 try {
                     const segOut = await analyzeOneSegmentWithBisect({
@@ -982,13 +1047,15 @@ async function analyzeClusterDocuments(input = {}) {
                         knownParties: effectiveKnownParties,
                         file,
                         docHash: contentHash,
+                        docLane,
+                        tableHeaderContext: segment.tableHeaderContext,
                     });
                     chunkResults.push(...segOut.results);
                     analysisChunks.completed += 1;
                     if (segOut.fromCheckpoint) segmentsFromCheckpoint += 1;
                     if (segOut.bisected) anyBisected = true;
                     if (segOut.repaired) anyRepaired = true;
-                    if (segmentIndex === 0 && analysisInput.segments.length > 1 && segOut.results[0]) {
+                    if (segmentIndex === 0 && analysisSegments.length > 1 && segOut.results[0]) {
                         effectiveKnownParties = appendSegment1Parties(baseKnownParties, segOut.results[0]);
                     }
                 } catch (segmentError) {
@@ -1004,7 +1071,7 @@ async function analyzeClusterDocuments(input = {}) {
 
             analysisChunks.failed = chunkFailures.length;
             analysisChunks.failedChunkIds = chunkFailures.map(({ segment }) => segment.id);
-            if (chunkResults.length === 0) {
+            if (chunkResults.length === 0 && !tableParse?.tableRows?.length) {
                 const failureDetails = chunkFailures
                     .map(({ segment, error }) => `Chunk ${segment.id}: ${error?.message || String(error)}`)
                     .join('; ');
@@ -1013,28 +1080,38 @@ async function analyzeClusterDocuments(input = {}) {
                     reasonCode = EXTRACTION_ERROR_CODES.PROVIDER_CREDITS_EXHAUSTED;
                 }
                 throw Object.assign(
-                    new Error(`All ${analysisInput.segments.length} analysis chunks failed for ${file.text}. ${failureDetails}`, { cause: primaryErr }),
+                    new Error(`All ${analysisSegments.length} analysis chunks failed for ${file.text}. ${failureDetails}`, { cause: primaryErr }),
                     reasonCode ? { reasonCode } : {},
                 );
             }
 
-            if (segmentsFromCheckpoint === analysisInput.segments.length) {
+            if (analysisSegments.length > 0 && segmentsFromCheckpoint === analysisSegments.length) {
                 fromCache = true;
             }
 
-            const merged = mergeAnalysisChunkResults(chunkResults, text);
+            const merged = mergeAnalysisChunkResults(chunkResults, analysisText);
+            const deterministic = tableParse ? validateExtraction({
+                tableRows: tableParse.tableRows,
+                propertyFlow: tableParse.propertyFlow || [],
+                proceduralEvents: tableParse.proceduralEvents || [],
+            }) : { value: { documentParties: [], amounts: [], propertyFlow: [], proceduralEvents: [] }, gaps: [] };
             const { gaps, assignmentCueGaps, ...mergedValues } = merged;
             const chunkFailureGaps = chunkFailures.map(({ segment, error }) => ({
                 field: 'document',
                 code: 'analysis_chunk_failed',
                 detail: `Chunk ${segment.id} failed: ${error.message}`,
             }));
+            const deterministicGaps = deterministic.gaps || [];
 
             const aiResult = {
                 ...mergedValues,
+                documentParties: [...(mergedValues.documentParties || []), ...(deterministic.value.documentParties || [])],
+                amounts: [...(mergedValues.amounts || []), ...(deterministic.value.amounts || [])],
+                propertyFlow: [...(mergedValues.propertyFlow || []), ...(deterministic.value.propertyFlow || [])],
+                proceduralEvents: [...(mergedValues.proceduralEvents || []), ...(deterministic.value.proceduralEvents || [])],
                 parties: caseInfo.participants || [],
             };
-            resolveFactRetrievalChunkIds(aiResult, retrievalChunks, text, analysisInput.segments);
+            resolveFactRetrievalChunkIds(aiResult, retrievalChunks, text, tableParse ? [] : analysisSegments);
             try {
                 applyGroundingToAnalysis(aiResult, text);
             } catch (groundingErr) {
@@ -1046,7 +1123,7 @@ async function analyzeClusterDocuments(input = {}) {
             }
 
             const closureGaps = checkTotalVsPartsClosure(aiResult);
-            const allGaps = [...gaps, ...assignmentCueGaps, ...chunkFailureGaps, ...closureGaps];
+            const allGaps = [...gaps, ...assignmentCueGaps, ...chunkFailureGaps, ...closureGaps, ...deterministicGaps];
             if (allGaps.length > 0) {
                 aiResult._extractionGaps = allGaps;
             }
@@ -1188,6 +1265,7 @@ module.exports = {
     analyzeClusterDocuments,
     computeStableDocId,
     checkTotalVsPartsClosure,
+    buildCheckpointKey,
     summarizeExtractionMetadata,
     buildSourceDocumentRecord,
     buildAnalysisCoverage,

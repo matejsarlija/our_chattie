@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "id": "kerum-wave1-table-ruling-v1",
+  "fixtures": {
+    "diobeni": {
+      "path": "tests/fixtures/real-documents/66124057408/entries/19-ST-22013/Diobeni popis.pdf",
+      "lineItemCount": 201,
+      "totalRowCount": 1,
+      "tableBlocks": { "I": 201 }
+    },
+    "finalAccount": {
+      "path": "tests/fixtures/real-documents/66124057408/entries/19-ST-22013/Završni račun.pdf",
+      "parsedRowCounts": { "I": 26, "II": 23, "III": 210, "IV": 38 },
+      "candidateRowCounts": { "I": 26, "II": 23, "III": 210, "IV": 38 }
+    }
+  },
+  "scoredRows": [
+    {
+      "document": "diobeni",
+      "tableNumber": "I",
+      "rowNumber": "1",
+      "fields": {
+        "creditor": "Vodovod doo",
+        "oib": "89406825003",
+        "oibInvalid": null,
+        "amountHrk": 569.45,
+        "amountEur": 75.58
+      }
+    },
+    {
+      "document": "diobeni",
+      "tableNumber": "I",
+      "rowNumber": "198",
+      "fields": {
+        "creditor": "Tenant doo",
+        "oib": null,
+        "oibInvalid": "8697489827",
+        "amountHrk": 5900178.12,
+        "amountEur": 783088.21
+      }
+    },
+    {
+      "document": "diobeni",
+      "tableNumber": "I",
+      "rowNumber": "200",
+      "fields": {
+        "creditor": "Distentus doo",
+        "oib": null,
+        "oibInvalid": "5094285397",
+        "amountHrk": 14902354.04,
+        "amountEur": 1977882.28
+      }
+    },
+    {
+      "document": "finalAccount",
+      "tableNumber": "I",
+      "rowNumber": "1",
+      "fields": {
+        "creditor": "Zgrada u Gružu i parkiralište",
+        "propertyValueEur": 159267.37
+      }
+    },
+    {
+      "document": "finalAccount",
+      "tableNumber": "I",
+      "rowNumber": "2",
+      "fields": {
+        "creditor": "Apartmanska zgrada i dvorište u Okrugu Donjem, S.Radića 18",
+        "propertyValueEur": 1010053.75
+      }
+    },
+    {
+      "document": "finalAccount",
+      "tableNumber": "II",
+      "rowNumber": "1",
+      "fields": { "outcome": "rejected" }
+    },
+    {
+      "document": "finalAccount",
+      "tableNumber": "II",
+      "rowNumber": "2",
+      "fields": { "outcome": "modified" }
+    }
+  ],
+  "invalidOibRows": [
+    {
+      "document": "diobeni",
+      "tableNumber": "I",
+      "rowNumber": "198",
+      "rawDigits": "8697489827"
+    },
+    {
+      "document": "diobeni",
+      "tableNumber": "I",
+      "rowNumber": "200",
+      "rawDigits": "5094285397"
+    }
+  ],
+  "flatTextBaseline": {
+    "currencyAssumption": "EUR",
+    "description": "row creditor name",
+    "method": "Treat every numeric-looking table cell as an independent EUR line item; discard column headers and cell roles."
+  }
+}
