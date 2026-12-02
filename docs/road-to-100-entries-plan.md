@@ -1,5 +1,7 @@
 # Road to 100 Court Entries — Master Architecture, Hardening & Consolidation Plan
 
+> **Superseded (2026-11-28):** historical record. Durable learnings are consolidated in [engineering-learnings.md](engineering-learnings.md); current rules live in AGENTS.md.
+
 **Status:** Active Architecture Blueprint — Epics 0–3 Landed & Verified (Next: `[R100-021]` live smoke + Epics 4–5)  
 **Date:** 2026-11-26  
 **Target Scope:** Reliably process **100 court entries (`Uravnoteženo`)** with all attached documents (and full-docket **`Sve`**), migrate persistence to **`better-sqlite3` (+ FTS5 + `llm_traces`)**, standardize **100% on OpenRouter (`OPENROUTER_API_KEY` only — zero Google/LangChain SDKs)** across **`z-ai/glm-5.3-flash`**, **`or-mistral-ocr`**, **`google/gemma-4-31b-it`**, and **`google/gemini-2.5-flash`**, offload PDF/ZIP/raster CPU work to **`node:worker_threads`**, adopt an **RLM Symbolic Case Environment** for Stage-2 synthesis, integrate **`Bench`** directly into the app at `/dashboard/bench` (with a closed Production → Bench anomaly loop), and cleanly **sunset Analysis Lab**.

@@ -1,5 +1,7 @@
 # Road to 100 Court Entries — Engineering Ticket Breakdown (`[R100-001]`–`[R100-030]`)
 
+> **Superseded (2026-11-28):** historical record. Durable learnings are consolidated in [engineering-learnings.md](engineering-learnings.md); current rules live in AGENTS.md.
+
 **Status:** Epics 0–3 (`[R100-001]`–`[R100-020]`) Complete & Verified · Next: `[R100-021]` → Epic 4 (`[R100-022]`–`[R100-026]`) → Epic 5 (`[R100-027]`–`[R100-030]`)  
 **Date:** 2026-11-26  
 **Authoritative Master Plan:** [road-to-100-entries-plan.md](file:///home/oxioxi/proj/our_chattie/docs/road-to-100-entries-plan.md)  
