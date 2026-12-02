@@ -6,13 +6,17 @@ const MAX_ARTIFACT_CONFLICTS = 25;
 const MAX_ARTIFACT_QUESTIONS = 15;
 const MAX_ARTIFACT_VALUE_CHANGES = 15;
 const MAX_ARTIFACT_PARTIES = 60;
+const MAX_ARTIFACT_ENTRIES = 60;
+const MAX_ARTIFACT_DOCUMENT_LINKS = 60;
+const MAX_ARTIFACT_COVERAGE_FILES = 25;
+const MAX_ARTIFACT_SOURCE_DOCUMENTS = 60;
 
 function boundStr(value, maxChars) {
     if (typeof value !== 'string') return value ?? null;
     return value.length <= maxChars ? value : `${value.slice(0, maxChars).trimEnd()}…`;
 }
 
-function mapProcessedCase(processedCase) {
+function mapProcessedCase(processedCase, { omitAnalysis = false } = {}) {
     return {
         caseResult: {
             title: processedCase?.caseResult?.title,
@@ -26,25 +30,27 @@ function mapProcessedCase(processedCase) {
         files: Array.isArray(processedCase?.files)
             ? processedCase.files.map((file) => ({ url: file.url, text: file.text }))
             : [],
-        analysis: {
-            individualAnalyses: Array.isArray(processedCase?.analysis?.individualAnalyses)
-                ? processedCase.analysis.individualAnalyses.map((item) => ({
-                    fileName: item.text,
-                    error: item.error,
-                    ...(item.docId !== undefined ? { docId: item.docId } : {}),
-                    ...(item.docClass !== undefined ? { docClass: item.docClass } : {}),
-                    ...(item.ocrEngine !== undefined ? { ocrEngine: item.ocrEngine } : {}),
-                    ...(item.fromCache !== undefined ? { fromCache: Boolean(item.fromCache) } : {}),
-                    ...(item.adminFastPath !== undefined ? { adminFastPath: Boolean(item.adminFastPath) } : {}),
-                    ...(item.pageCount !== undefined ? { pageCount: item.pageCount } : {}),
-                    ...(Array.isArray(item.skippedPageRanges) && item.skippedPageRanges.length > 0
-                        ? { skippedPageRanges: item.skippedPageRanges }
-                        : {}),
-                    ...(item.reasonCode !== undefined ? { reasonCode: item.reasonCode } : {}),
-                }))
-                : [],
-            coverage: processedCase?.analysis?.coverage || null
-        },
+        ...(omitAnalysis ? {} : {
+            analysis: {
+                individualAnalyses: Array.isArray(processedCase?.analysis?.individualAnalyses)
+                    ? processedCase.analysis.individualAnalyses.map((item) => ({
+                        fileName: item.text,
+                        error: item.error,
+                        ...(item.docId !== undefined ? { docId: item.docId } : {}),
+                        ...(item.docClass !== undefined ? { docClass: item.docClass } : {}),
+                        ...(item.ocrEngine !== undefined ? { ocrEngine: item.ocrEngine } : {}),
+                        ...(item.fromCache !== undefined ? { fromCache: Boolean(item.fromCache) } : {}),
+                        ...(item.adminFastPath !== undefined ? { adminFastPath: Boolean(item.adminFastPath) } : {}),
+                        ...(item.pageCount !== undefined ? { pageCount: item.pageCount } : {}),
+                        ...(Array.isArray(item.skippedPageRanges) && item.skippedPageRanges.length > 0
+                            ? { skippedPageRanges: item.skippedPageRanges }
+                            : {}),
+                        ...(item.reasonCode !== undefined ? { reasonCode: item.reasonCode } : {}),
+                    }))
+                    : [],
+                coverage: processedCase?.analysis?.coverage || null,
+            },
+        }),
         groupMetadata: processedCase?.groupMetadata || null
     };
 }
@@ -195,6 +201,42 @@ function slimRetrievalForArtifact(retrieval) {
     };
 }
 
+function mapCoverageForArtifact(coverage) {
+    if (!coverage || typeof coverage !== 'object') return coverage ?? null;
+    const partialFiles = Array.isArray(coverage.partialFiles) ? coverage.partialFiles : [];
+    const failedFiles = Array.isArray(coverage.failedFiles) ? coverage.failedFiles : [];
+    const gaps = Array.isArray(coverage.gaps) ? coverage.gaps : [];
+    return {
+        ...coverage,
+        partialFilesTotal: partialFiles.length,
+        failedFilesTotal: failedFiles.length,
+        gapsTotal: gaps.length,
+        partialFiles: partialFiles.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map((file) => ({
+            fileName: boundStr(file?.fileName, 160),
+            docId: file?.docId ?? null,
+            reasonCode: file?.reasonCode ?? null,
+            truncated: file?.truncated === true,
+            degraded: file?.degraded === true,
+        })),
+        failedFiles: failedFiles.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map((file) => ({
+            fileName: boundStr(file?.fileName, 160),
+            docId: file?.docId ?? null,
+            code: file?.code ?? file?.reasonCode ?? null,
+        })),
+        gaps: gaps.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map((gap) => boundStr(gap, 200)),
+    };
+}
+
+function mapCreditorDigest(digest) {
+    if (!digest || typeof digest !== 'object') return digest ?? null;
+    return {
+        ...digest,
+        topCreditors: Array.isArray(digest.topCreditors) ? digest.topCreditors.slice(0, 25) : [],
+        byIsplatniRed: Array.isArray(digest.byIsplatniRed) ? digest.byIsplatniRed.slice(0, 10) : [],
+        cessionChains: Array.isArray(digest.cessionChains) ? digest.cessionChains.slice(0, 20) : [],
+    };
+}
+
 function mapClusterEvidencePackage(pkg) {
     if (!pkg || typeof pkg !== 'object') return pkg || null;
     const {
@@ -208,6 +250,9 @@ function mapClusterEvidencePackage(pkg) {
         entries,
         canonicalParties,
         documentLinks,
+        sourceDocuments,
+        coverage,
+        creditorDigest,
         ...rest
     } = pkg;
     const mapped = { ...rest };
@@ -237,22 +282,47 @@ function mapClusterEvidencePackage(pkg) {
             : citationGraph;
     }
     if (Array.isArray(entries)) {
-        mapped.entries = entries.length > 20
-            ? entries.map((e) => ({
+        if (entries.length > MAX_ARTIFACT_ENTRIES) mapped.entryCount = entries.length;
+        mapped.entries = entries.length > MAX_ARTIFACT_ENTRIES
+            ? entries.slice(0, MAX_ARTIFACT_ENTRIES).map((e) => ({
                 index: e.index ?? null,
                 caseNumber: e.caseNumber ?? null,
-                title: e.title ?? null,
+                title: boundStr(e.title, 180),
                 date: e.date ?? null,
                 detailLink: e.detailLink ?? null,
                 documentCount: e.documentCount ?? null,
             }))
-            : entries;
+            : entries.length > 20 ? entries.map((e) => ({
+                index: e.index ?? null,
+                caseNumber: e.caseNumber ?? null,
+                title: boundStr(e.title, 180),
+                date: e.date ?? null,
+                detailLink: e.detailLink ?? null,
+                documentCount: e.documentCount ?? null,
+            })) : entries;
     }
     if (Array.isArray(documentLinks)) {
-        mapped.documentLinks = documentLinks.length > 20
-            ? documentLinks.map((dl) => ({ id: dl.id ?? null, url: dl.url ?? null, text: dl.text ?? null }))
-            : documentLinks;
+        if (documentLinks.length > MAX_ARTIFACT_DOCUMENT_LINKS) mapped.documentLinksCount = documentLinks.length;
+        mapped.documentLinks = documentLinks.length <= 20
+            ? documentLinks
+            : documentLinks.slice(0, MAX_ARTIFACT_DOCUMENT_LINKS)
+                .map((dl) => ({ id: dl.id ?? null, url: dl.url ?? null, text: boundStr(dl.text, 180) }));
     }
+    if (Array.isArray(sourceDocuments)) {
+        if (sourceDocuments.length > MAX_ARTIFACT_SOURCE_DOCUMENTS) mapped.sourceDocumentsCount = sourceDocuments.length;
+        mapped.sourceDocuments = sourceDocuments.slice(0, MAX_ARTIFACT_SOURCE_DOCUMENTS)
+            .map((doc) => ({
+                docId: doc.docId ?? null,
+                fileName: boundStr(doc.fileName, 180),
+                sourceEntryIndex: doc.sourceEntryIndex ?? null,
+                entryDisplayId: doc.entryDisplayId ?? null,
+                entryDate: doc.entryDate ?? null,
+                pageCount: doc.pageCount ?? null,
+                docClass: doc.docClass ?? null,
+                reasonCode: doc.reasonCode ?? null,
+            }));
+    }
+    if (coverage !== undefined) mapped.coverage = mapCoverageForArtifact(coverage);
     if (Array.isArray(canonicalParties)) {
         mapped.canonicalParties = canonicalParties.slice(0, MAX_ARTIFACT_PARTIES);
     }
@@ -315,10 +385,11 @@ function mapReportForArtifact(report) {
 
 function buildCourtAnalysisPayload(finalResult) {
     const sanitizedComparativeAnalysis = sanitizeMarkdown(finalResult?.comparativeAnalysis || '');
-
-    return {
+    const evidencePackage = finalResult?.clusterEvidencePackage || null;
+    const omitProcessedAnalysis = Array.isArray(evidencePackage?.sourceDocuments) || Boolean(evidencePackage?.coverage);
+    const mapped = {
         processedCases: Array.isArray(finalResult?.processedCases)
-            ? finalResult.processedCases.map(mapProcessedCase)
+            ? finalResult.processedCases.map((item) => mapProcessedCase(item, { omitAnalysis: omitProcessedAnalysis }))
             : [],
         comparativeAnalysis: sanitizedComparativeAnalysis,
         discoverySummary: finalResult?.discoverySummary || null,
@@ -326,11 +397,16 @@ function buildCourtAnalysisPayload(finalResult) {
         secondaryClusters: Array.isArray(finalResult?.secondaryClusters)
             ? finalResult.secondaryClusters
             : [],
-        clusterEvidencePackage: mapClusterEvidencePackage(finalResult?.clusterEvidencePackage),
+        clusterEvidencePackage: mapClusterEvidencePackage(evidencePackage),
         report: mapReportForArtifact(finalResult?.report),
         reportError: finalResult?.reportError || null,
-        usage: finalResult?.usage || null
+        usage: finalResult?.usage || null,
     };
+    const canonicalParties = finalResult?.canonicalParties || evidencePackage?.canonicalParties;
+    if (Array.isArray(canonicalParties)) mapped.canonicalParties = canonicalParties.slice(0, MAX_ARTIFACT_PARTIES);
+    const creditorDigest = finalResult?.creditorDigest || evidencePackage?.creditorDigest || finalResult?.report?.meta?.creditorDigest;
+    if (creditorDigest) mapped.creditorDigest = mapCreditorDigest(creditorDigest);
+    return mapped;
 }
 
 module.exports = {

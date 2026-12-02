@@ -4,8 +4,10 @@ require('dotenv').config();
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { computeDocId } = require('../utils/docId');
 const logger = require('../../services/logger');
 const { buildRetrievalChunks } = require('../reasoning/retrieval/chunker');
+const { resolveFactRetrievalChunkIds } = require('../reasoning/retrieval/factChunkResolver');
 const { applyGroundingToAnalysis } = require('../reasoning/ledger/grounding');
 const {
     validateExtraction,
@@ -82,12 +84,7 @@ function isUsingMockLlm() {
 }
 
 function computeStableDocId(file, contentHash = null) {
-    const base = contentHash || file?.filePath || path.basename(file?.text || 'analysis-doc');
-    const linkId = file?.sourceDocumentLinkId || file?.documentLinkId || '';
-    const entryIndex = file?.sourceEntryIndex ?? file?.entryIndex ?? '';
-    return crypto.createHash('sha256')
-        .update([base, linkId, entryIndex].join('\0'))
-        .digest('hex');
+    return computeDocId(contentHash, file);
 }
 
 function buildCheckpointKey({ contentHash, segmentId, modelId }) {
@@ -739,28 +736,31 @@ async function analyzeClusterDocuments(input = {}) {
 
         try {
             // Check intra-run duplicate PDF identified by Stage T0
-            if (preflightDoc?.duplicateOfHash && completedByHash.has(preflightDoc.duplicateOfHash)) {
-                const canonical = completedByHash.get(preflightDoc.duplicateOfHash);
-                batchCounters.done += 1;
-                fromCache = true;
-                emitFileEvent(file, 'ok', { docId, durationMs: Date.now() - startedAt, retried, fromCache: true });
-                return {
-                    ...file,
-                    docId,
-                    contentHash,
-                    docClass: canonical.docClass,
-                    ocrEngine: canonical.ocrEngine,
-                    pageCount: canonical.pageCount,
-                    fromCache: true,
-                    adminFastPath: canonical.adminFastPath,
-                    skippedPageRanges: canonical.skippedPageRanges || [],
-                    aiResult: canonical.aiResult,
-                    extraction: canonical.extraction,
-                    truncated: canonical.truncated,
-                    degraded: canonical.degraded,
-                    analysisChunks: canonical.analysisChunks,
-                    ...(canonical.retrievalChunks ? { retrievalChunks: canonical.retrievalChunks } : {}),
-                };
+            if (preflightDoc?.isDuplicate && preflightDoc?.dedupedOfDocId) {
+                const canonical = completedByDocId.get(preflightDoc.dedupedOfDocId)
+                    || (contentHash ? completedByHash.get(contentHash) : null);
+                if (canonical) {
+                    batchCounters.done += 1;
+                    fromCache = true;
+                    emitFileEvent(file, 'ok', { docId, durationMs: Date.now() - startedAt, retried, fromCache: true });
+                    return {
+                        ...file,
+                        docId,
+                        contentHash,
+                        docClass: canonical.docClass,
+                        ocrEngine: canonical.ocrEngine,
+                        pageCount: canonical.pageCount,
+                        fromCache: true,
+                        adminFastPath: canonical.adminFastPath,
+                        skippedPageRanges: canonical.skippedPageRanges || [],
+                        aiResult: canonical.aiResult,
+                        extraction: canonical.extraction,
+                        truncated: canonical.truncated,
+                        degraded: canonical.degraded,
+                        analysisChunks: canonical.analysisChunks,
+                        ...(canonical.retrievalChunks ? { retrievalChunks: canonical.retrievalChunks } : {}),
+                    };
+                }
             }
 
             if (preflightDoc) {
@@ -792,6 +792,7 @@ async function analyzeClusterDocuments(input = {}) {
                         tracker: usageTracker,
                         onUsage,
                         signal,
+                        creditLatch,
                     });
                     timingCounters.ocrMs += Date.now() - ocrStartedAt;
                     if (ocrRes.fromCache) timingCounters.ocrCacheHits += 1;
@@ -822,7 +823,7 @@ async function analyzeClusterDocuments(input = {}) {
                     const ocrResult = await extractTextViaOCR(
                         file.filePath,
                         progressCallback,
-                        { tracker: usageTracker, onUsage, sqliteStore, runId, signal },
+                        { tracker: usageTracker, onUsage, sqliteStore, runId, signal, creditLatch },
                     );
                     timingCounters.ocrMs += Date.now() - ocrStartedAt;
                     if (ocrResult.fromCache) timingCounters.ocrCacheHits += 1;
@@ -912,6 +913,7 @@ async function analyzeClusterDocuments(input = {}) {
             if (fastPathEligible) {
                 const fastAiResult = extractAdminNoticeFastPath({ text, file, caseInfo });
                 fastAiResult.parties = caseInfo.participants || [];
+                resolveFactRetrievalChunkIds(fastAiResult, retrievalChunks, text);
                 applyGroundingToAnalysis(fastAiResult, text);
                 adminFastPath = true;
                 analysisChunks = { total: 1, completed: 1, failed: 0 };
@@ -940,7 +942,7 @@ async function analyzeClusterDocuments(input = {}) {
 
             const baseKnownParties = buildKnownPartiesText(caseInfo);
             const analysisInput = buildAdaptiveSegments(text, {
-                docId: path.basename(file?.filePath || file?.text || 'analysis-doc'),
+                docId,
                 pageRanges: retrievalPageRanges,
                 pageCount: pageCount || 1,
                 isTableDense: preflightDoc?.isTableDense ?? null,
@@ -1032,6 +1034,7 @@ async function analyzeClusterDocuments(input = {}) {
                 ...mergedValues,
                 parties: caseInfo.participants || [],
             };
+            resolveFactRetrievalChunkIds(aiResult, retrievalChunks, text, analysisInput.segments);
             try {
                 applyGroundingToAnalysis(aiResult, text);
             } catch (groundingErr) {

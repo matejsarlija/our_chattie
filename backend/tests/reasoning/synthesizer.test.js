@@ -506,7 +506,7 @@ describe('Synthesizer', () => {
         expect(promptText).toContain('[C1]');
         expect(promptText).toContain('at most 12 key findings');
         expect(promptText).toContain('at most 8 concise open questions');
-        expect(promptText).toContain('at most 8 concise next steps');
+        expect(promptText).not.toContain('next steps');
         expect(report.claims).toEqual([]);
         expect(report.findings).toHaveLength(12);
         expect(report.findings[0].text.length).toBeLessThanOrEqual(1201);
@@ -514,13 +514,12 @@ describe('Synthesizer', () => {
         expect(report.findings[0].citations).toHaveLength(4);
         expect(report.findings[0].citations[0]).toMatchObject({ source: 'claim-0', text: 'Činjenica 0' });
         expect(report.openQuestions).toHaveLength(8);
-        expect(report.nextSteps).toHaveLength(8);
+        expect(report.nextSteps).toEqual([]);
         expect(report.narrative.length).toBeLessThanOrEqual(1501);
         expect(report.meta.synthesisOutputBounds).toMatchObject({
             modelFindingsOmitted: 8,
             fallbackClaimsOmitted: 0,
             openQuestionsOmitted: 12,
-            nextStepsOmitted: 12,
         });
     });
 

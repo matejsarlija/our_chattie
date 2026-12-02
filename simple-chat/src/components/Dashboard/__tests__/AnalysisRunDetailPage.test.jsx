@@ -1311,7 +1311,7 @@ describe('AnalysisRunDetailPage report retry', () => {
     render(<AnalysisRunDetailPage />);
 
     expect(screen.getByText('Prikazan je deterministički sažetak ($0)')).toBeInTheDocument();
-    expect(screen.getByText('OpenRouter krediti su privremeno iscrpljeni (HTTP 402).')).toBeInTheDocument();
+    expect(screen.getByText('Kredit OpenRoutera je iscrpljen. Nadopunite kredit pa odaberite „Izradi potpuni AI izvještaj”.')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Izradi potpuni AI izvještaj' }));
     await waitFor(() => {

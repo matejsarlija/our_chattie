@@ -986,9 +986,11 @@ function createSqliteStore(options = {}) {
           nowIso(),
         );
     },
-    hasSegmentCheckpointForContentHash(contentHash) {
-      if (!contentHash) return false;
-      return Boolean(db.prepare('SELECT 1 FROM segment_checkpoints WHERE content_hash = ? LIMIT 1').get(contentHash));
+    hasSegmentCheckpointForContentHash(contentHash, { promptHash, schemaVersion } = {}) {
+      if (!contentHash || !promptHash || !schemaVersion) return false;
+      return Boolean(db.prepare(
+        'SELECT 1 FROM segment_checkpoints WHERE content_hash = ? AND prompt_hash = ? AND schema_version = ? LIMIT 1',
+      ).get(contentHash, promptHash, schemaVersion));
     },
     getSegmentCheckpoint(checkpointKey) {
       if (!checkpointKey) return null;

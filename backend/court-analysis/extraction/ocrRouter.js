@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { PDFDocument } = require('pdf-lib');
 const logger = require('../../services/logger');
+const { isCreditExhaustedError } = require('../../llm/creditLatch');
 const { createOpenRouterClient } = require('../../llm/openrouterClient');
 const { trackUsageInvoke } = require('../../llm/usage');
 const { withGeminiRetry, withGeminiTimeout } = require('../../llm/retry');
@@ -376,7 +377,9 @@ async function runMistralOcrWindow({
     sqliteStore = null,
     runId = null,
     docHash = null,
+    creditLatch = null,
 }) {
+    creditLatch?.assertNotTripped();
     const plugins = [{ id: 'file-parser', pdf: { engine: 'mistral-ocr' } }];
     const client = invokeClient
         ? { invoke: invokeClient }
@@ -389,6 +392,7 @@ async function runMistralOcrWindow({
             runId,
             docHash,
             taskType: 'TranscribePage',
+            promptHash: `ocr_mistral_v${OCR_PROMPT_VERSION}`,
         });
     const message = {
         role: 'user',
@@ -436,7 +440,9 @@ async function runRasterOcrForPages({
     sqliteStore = null,
     runId = null,
     docHash = null,
+    creditLatch = null,
 }) {
+    creditLatch?.assertNotTripped();
     if (!pageNumbers.length) return { pageMap: new Map(), error: null, recitationBlocked: false };
 
     let renderedPages;
@@ -460,6 +466,7 @@ async function runRasterOcrForPages({
             runId,
             docHash,
             taskType: 'TranscribePage',
+            promptHash: `ocr_raster_v${OCR_PROMPT_VERSION}`,
         });
 
     const pageMap = new Map();
@@ -562,7 +569,9 @@ async function transcribeDocumentViaStageT({
     clients = {},
     docsDone = 0,
     docsTotal = 1,
+    creditLatch = null,
 } = {}) {
+    creditLatch?.assertNotTripped();
     throwIfSignalAborted(signal);
     const fileName = preflightDoc?.fileName || path.basename(filePath || 'document.pdf');
     const resolvedPath = filePath || preflightDoc?.filePath;
@@ -703,6 +712,7 @@ async function transcribeDocumentViaStageT({
                     sqliteStore,
                     runId,
                     docHash: contentHash,
+                    creditLatch,
                 });
                 const covered = [];
                 for (const pageNo of unresolved) {
@@ -722,6 +732,10 @@ async function transcribeDocumentViaStageT({
             } catch (err) {
                 if (signal?.aborted) throw err;
                 firstFailure = firstFailure || err;
+                if (isCreditExhaustedError(err)) {
+                    creditLatch?.guard(err);
+                    throw err;
+                }
                 logger.agent.warn(`[Stage T] Mistral OCR failed on ${fileName} pages [${window.pageNumbers.join(',')}]: ${err.message}`);
             }
         }
@@ -743,6 +757,7 @@ async function transcribeDocumentViaStageT({
                 sqliteStore,
                 runId,
                 docHash: contentHash,
+                creditLatch,
             });
             if (gemmaRes.pageMap.size > 0) {
                 enginesUsed.add('gemma-raster');
@@ -754,7 +769,13 @@ async function transcribeDocumentViaStageT({
                 unresolved = unresolved.filter((p) => !gemmaRes.pageMap.has(p));
                 emitOcrProgress();
             }
-            if (gemmaRes.error) firstFailure = firstFailure || gemmaRes.error;
+            if (gemmaRes.error) {
+                firstFailure = firstFailure || gemmaRes.error;
+                if (isCreditExhaustedError(gemmaRes.error)) {
+                    creditLatch?.guard(gemmaRes.error);
+                    throw gemmaRes.error;
+                }
+            }
         }
 
         // Tier 3: google/gemini-2.5-flash final vision raster escalation
@@ -774,6 +795,7 @@ async function transcribeDocumentViaStageT({
                 sqliteStore,
                 runId,
                 docHash: contentHash,
+                creditLatch,
             });
             if (geminiRes.pageMap.size > 0) {
                 enginesUsed.add('gemini-raster');
@@ -849,6 +871,7 @@ async function transcribeDocumentViaStageT({
 async function extractTextViaOCR(filePath, progressCallback, options = {}) {
     const signal = options.signal || null;
     throwIfSignalAborted(signal);
+    options.creditLatch?.assertNotTripped();
     const fileName = path.basename(filePath || 'document.pdf');
     if (!filePath || !fs.existsSync(filePath)) {
         return buildExtractionResult({
@@ -916,6 +939,7 @@ async function extractTextViaOCR(filePath, progressCallback, options = {}) {
                     runId,
                     docHash: contentHash,
                     taskType: 'TranscribePage',
+                    promptHash: `ocr_legacy_v${OCR_PROMPT_VERSION}`,
                 });
 
             if (pendingPages.length > 1) {
@@ -952,6 +976,10 @@ async function extractTextViaOCR(filePath, progressCallback, options = {}) {
                 } catch (err) {
                     if (signal?.aborted) throw err;
                     firstFailure = firstFailure || err;
+                    if (isCreditExhaustedError(err)) {
+                        options.creditLatch?.guard(err);
+                        throw err;
+                    }
                 }
             }
 
@@ -989,6 +1017,10 @@ async function extractTextViaOCR(filePath, progressCallback, options = {}) {
                 } catch (err) {
                     if (signal?.aborted) throw err;
                     firstFailure = firstFailure || err;
+                    if (isCreditExhaustedError(err)) {
+                        options.creditLatch?.guard(err);
+                        throw err;
+                    }
                     break;
                 }
             }

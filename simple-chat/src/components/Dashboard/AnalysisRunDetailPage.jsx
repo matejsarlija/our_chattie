@@ -75,7 +75,7 @@ const getAnalysisCoverage = (parsedResult, run) => {
     processedCases.find(
       (processedCase) => processedCase?.groupMetadata?.selectedForReasoning,
     ) || processedCases[0];
-  return selected?.analysis?.coverage || null;
+  return selected?.analysis?.coverage || parsedResult?.clusterEvidencePackage?.coverage || null;
 };
 
 const getSecondaryClusters = (parsedResult, run) => {
@@ -184,6 +184,8 @@ export default function AnalysisRunDetailPage() {
   );
   const reportNarrative = typeof report?.narrative === 'string' ? report.narrative : '';
   const nextSteps = Array.isArray(report?.nextSteps) ? report.nextSteps : [];
+  const fallbackReason = String(report?.fallbackReason || run?.partial_reason || '');
+  const providerCreditsExhausted = /provider-credits-exhausted|402|kredit/i.test(fallbackReason);
   const usage = useMemo(
     () => run?.token_usage || parsedResult?.usage || null,
     [run?.token_usage, parsedResult?.usage],
@@ -433,7 +435,9 @@ export default function AnalysisRunDetailPage() {
                       )}
                     >
                       <p>
-                        {report?.fallbackReason || run?.partial_reason || 'AI sinteza nije provedena; prikazani su deterministički izdvojeni podaci iz spisa.'}
+                        {providerCreditsExhausted
+                          ? 'Kredit OpenRoutera je iscrpljen. Nadopunite kredit pa odaberite „Izradi potpuni AI izvještaj”.'
+                          : report?.fallbackReason || run?.partial_reason || 'AI sinteza nije provedena; prikazani su deterministički izdvojeni podaci iz spisa.'}
                       </p>
                     </Callout>
                   ) : null}

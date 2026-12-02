@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 
+const logger = require('../services/logger');
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 const DEFAULT_TOTAL_TIMEOUT_MS = 240_000;
@@ -273,13 +274,17 @@ function createOpenRouterClient({
             }
 
             const startedAt = Date.now();
-            let tracePayload = {
+            const activePlugins = invokeOpts.plugins || plugins || [];
+            const actualModelOverride = activePlugins.some((plugin) => plugin?.pdf?.engine === 'mistral-ocr')
+                ? 'or-mistral-ocr'
+                : null;
+            const tracePayload = {
                 id: crypto.randomUUID(),
                 runId,
                 taskType: taskType || invokeOpts.taskType || null,
                 docHash: docHash || invokeOpts.docHash || null,
                 segmentId: segmentId || invokeOpts.segmentId || null,
-                promptHash: promptHash || invokeOpts.promptHash || null,
+                promptHash: promptHash || invokeOpts.promptHash || crypto.createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
                 userPrompt: userPrompt || (typeof input === 'string' ? input : null),
                 requestParams: {
                     model,
@@ -323,7 +328,7 @@ function createOpenRouterClient({
                         : null;
                     const detail = body?.error?.message || body?.message || response.statusText || 'request failed';
                     const err = createProviderError(response.status, detail, body, response.headers);
-                    tracePayload.actualModel = body?.model || model;
+                    tracePayload.actualModel = actualModelOverride || body?.model || model;
                     tracePayload.actualProvider = err.actualProvider;
                     tracePayload.errorMessage = err.message;
                     tracePayload.rawResponse = body ? JSON.stringify(body) : null;
@@ -385,7 +390,7 @@ function createOpenRouterClient({
                     };
                 }
 
-                tracePayload.actualModel = normalized.response_metadata.model;
+                tracePayload.actualModel = actualModelOverride || normalized.response_metadata.model;
                 tracePayload.actualProvider = normalized.response_metadata.provider;
                 tracePayload.finishReason = normalized.response_metadata.finish_reason;
                 tracePayload.rawResponse = typeof normalized.content === 'string'
@@ -414,10 +419,14 @@ function createOpenRouterClient({
                 if (traceStore?.insertLlmTrace) {
                     try {
                         traceStore.insertLlmTrace(tracePayload);
-                    } catch {
-                        // Telemetry persistence must never mask or crash model calls.
-                    }
+                    } catch (traceError) {
+                        logger.warn('openrouterClient.trace', 'Failed to persist LLM trace', {
+                            runId,
+                            taskType: tracePayload.taskType,
+                            error: traceError?.message || String(traceError),
+                        });
                 }
+            }
             }
         },
     };

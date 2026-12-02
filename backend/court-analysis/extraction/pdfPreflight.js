@@ -14,21 +14,10 @@ const { getSharedWorkerPool } = require('./workerPool');
 const { canUseAdminFastPath } = require('./adminFastPath');
 const { classifyDocRole } = require('../utils/docRoles');
 const { buildStageCounterEvent } = require('../../http/analysisStage');
+const { computeDocId } = require('../utils/docId');
 
 const PREFLIGHT_MISTRAL_USD_PER_PAGE = 0.002;
 const PREFLIGHT_AVG_EXTRACTION_USD_PER_DOC = 0.0025;
-
-function computeDocId(contentHash, file, fallbackIndex = 0) {
-    return crypto.createHash('sha256')
-        .update([
-            contentHash || file?.filePath || path.basename(file?.text || 'analysis-doc'),
-            file?.sourceDocumentLinkId || file?.documentLinkId || '',
-            file?.sourceEntryIndex ?? file?.entryIndex ?? fallbackIndex,
-        ].join('\0'))
-        .digest('hex')
-        .slice(0, 24);
-}
-
 function buildPreflightDocumentRecord(file, index, overrides = {}) {
     const fileName = file?.text || file?.fileName || path.basename(file?.filePath || 'nepoznata datoteka');
     const docRole = classifyDocRole({
@@ -37,7 +26,7 @@ function buildPreflightDocumentRecord(file, index, overrides = {}) {
     });
     return {
         index,
-        docId: overrides.docId || computeDocId(overrides.contentHash || null, file, index),
+        docId: overrides.docId || computeDocId(overrides.contentHash || null, file),
         filePath: file?.filePath || null,
         fileName,
         sourceEntryIndex: file?.sourceEntryIndex ?? file?.entryIndex ?? null,
@@ -139,7 +128,7 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
     try {
         bytes = fs.readFileSync(filePath);
         const contentHash = crypto.createHash('sha256').update(bytes).digest('hex');
-        const docId = computeDocId(contentHash, file, index);
+        const docId = computeDocId(contentHash, file);
         const magic = sniffFileMagic(bytes, filePath);
 
         if (!magic.valid) {
@@ -154,7 +143,10 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
         }
 
         const hasOcrCache = Boolean(sqliteStore?.hasOcrTranscript?.(contentHash));
-        const hasCheckpointCache = Boolean(sqliteStore?.hasSegmentCheckpointForContentHash?.(contentHash));
+        const hasCheckpointCache = Boolean(sqliteStore?.hasSegmentCheckpointForContentHash?.(contentHash, {
+            promptHash: require('./prompts').PROMPT_HASH_V5,
+            schemaVersion: require('../reasoning/schema/extractionSchema').EXTRACTION_SCHEMA_VERSION,
+        }));
         const fromCache = hasOcrCache || hasCheckpointCache;
 
         if (magic.kind === 'pdf') {
@@ -300,7 +292,7 @@ async function preflightClusterDocuments({
                 record = {
                     ...canonical,
                     index,
-                    docId: computeDocId(contentHash, file, index),
+                    docId: computeDocId(contentHash, file),
                     filePath: file?.filePath || canonical.filePath,
                     fileName: file?.text || file?.fileName || path.basename(file?.filePath || 'nepoznata datoteka'),
                     sourceEntryIndex: file?.sourceEntryIndex ?? file?.entryIndex ?? null,

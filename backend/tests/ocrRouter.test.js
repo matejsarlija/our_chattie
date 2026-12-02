@@ -262,4 +262,32 @@ describe('Stage T ocrRouter', () => {
             else process.env.OCR_HARD_MAX_PAGES = previousHardMax;
         }
     });
+    test('trips the credit latch and does not cascade after HTTP 402 from Mistral OCR', async () => {
+        const pdfPath = path.join(tmpDir, 'credit-limited.pdf');
+        fs.writeFileSync(pdfPath, await createBlankPdfBuffer(2));
+        const error = Object.assign(new Error('Insufficient credits'), { status: 402 });
+        const mistralOcr = jest.fn().mockRejectedValue(error);
+        const gemmaRaster = jest.fn();
+        const geminiRaster = jest.fn();
+        const { createCreditExhaustedLatch } = require('../llm/creditLatch');
+        const creditLatch = createCreditExhaustedLatch();
+
+        await expect(transcribeDocumentViaStageT({
+            preflightDoc: {
+                filePath: pdfPath,
+                fileName: 'credit-limited.pdf',
+                docClass: 'scanned_full',
+                pageCount: 2,
+                ocrPages: [1, 2],
+                pageAnalyses: [],
+            },
+            sqliteStore,
+            creditLatch,
+            clients: { mistralOcr, gemmaRaster, geminiRaster },
+        })).rejects.toMatchObject({ status: 402 });
+
+        expect(creditLatch.isTripped()).toBe(true);
+        expect(gemmaRaster).not.toHaveBeenCalled();
+        expect(geminiRaster).not.toHaveBeenCalled();
+    });
 });

@@ -99,16 +99,7 @@ function buildFallbackReport(evidencePackage, { fallbackReason = 'synthesis-fail
         citations: (event.evidence || []).map((e) => ({ source: e.sourceId, text: e.text })),
     }));
 
-    const nextSteps = [];
-    if (fallbackReason === 'provider-credits-exhausted') {
-        nextSteps.push('Nadopunite OpenRouter kredit i kliknite "Ponovno izradi izvještaj" za potpunu AI sintezu.');
-    } else {
-        nextSteps.push('Pokrenite ponovnu izradu stručnog izvještaja za potpunu AI sintezu.');
-    }
-    if (conflicts.length > 0) {
-        nextSteps.push('Provjerite identificirana aritmetička i imovinska odstupanja u izvornim dokumentima.');
-    }
-
+    
     return {
         schemaVersion: SCHEMA_VERSION,
         generationMode: 'deterministic_fallback',
@@ -117,7 +108,7 @@ function buildFallbackReport(evidencePackage, { fallbackReason = 'synthesis-fail
         claims: [],
         findings,
         openQuestions: openQuestions.slice(0, 8),
-        nextSteps: nextSteps.slice(0, 8),
+        nextSteps: [],
         conflicts,
         timeline,
         meta: {

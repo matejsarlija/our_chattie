@@ -5,7 +5,11 @@ jest.mock('../../llm/openrouterClient.js', () => ({
     createOpenRouterClient: () => ({ invoke: mockInvoke })
 }));
 
-const { verifyReport } = require('../../court-analysis/reasoning/synthesis/verifier');
+const {
+    verifyReport,
+    tryDeterministicVerify,
+    buildEvidencePool,
+} = require('../../court-analysis/reasoning/synthesis/verifier');
 
 // Mock retry helper
 jest.mock("../../llm/retry", () => ({
@@ -480,5 +484,33 @@ describe('Verifier evidence diet', () => {
 
         expect(mockInvoke).toHaveBeenCalledTimes(1);
         expect(result.findings[0].confidence).toBe('high');
+    });
+    test('normalizes Croatian prose dates during deterministic verification', () => {
+        const result = tryDeterministicVerify(
+            { text: 'Kerum predaja izvještaja sudski postupak 2. prosinca 2020.', citations: [] },
+            {
+                factLedger: [{
+                    date: '2020-12-02',
+                    description: 'predaja izvještaja sudski postupak',
+                    grounded: true,
+                    parties: { recipientName: 'Kerum' },
+                }],
+                flows: { entries: [] },
+            },
+        );
+        expect(result?.verificationStatus).toBe('verified_deterministic');
+    });
+
+    test('makes creditor, procedural outcome, and conflict pipe tables available to the verifier', () => {
+        const pool = buildEvidencePool({
+            timeline: [],
+            claims: [],
+            creditorDigest: { topCreditors: [{ creditor: 'Vjerovnik', totalEur: 123, claimCount: 2 }] },
+            proceduralOutcomes: { milestoneEvents: [{ date: '2020-12-02', eventType: 'odluka', description: 'Rješenje' }] },
+            reconciliation: { conflicts: [{ kind: 'arithmetic', finding: 'Ukupno', reason: 'Razlika' }] },
+        });
+        expect(pool.pipeTableLines.join('\\n')).toEqual(expect.stringContaining('Vjerovnik'));
+        expect(pool.pipeTableLines.join('\\n')).toEqual(expect.stringContaining('Rješenje'));
+        expect(pool.pipeTableLines.join('\\n')).toEqual(expect.stringContaining('Razlika'));
     });
 });

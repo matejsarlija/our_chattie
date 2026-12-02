@@ -70,6 +70,21 @@ function normalizeNumString(num) {
     return [...new Set([fixed, intOnly, hrFormatted, enFormatted, String(num)])];
 }
 
+const CROATIAN_MONTHS = new Map([
+    ['siječnja', 1], ['veljače', 2], ['ožujka', 3], ['travnja', 4],
+    ['svibnja', 5], ['lipnja', 6], ['srpnja', 7], ['kolovoza', 8],
+    ['rujna', 9], ['listopada', 10], ['studenoga', 11], ['prosinca', 12],
+]);
+
+function normalizeCroatianDates(value) {
+    return String(value || '').replace(/\b(\d{1,2})\.\s*(siječnja|veljače|ožujka|travnja|svibnja|lipnja|srpnja|kolovoza|rujna|listopada|studenoga|prosinca)\s+(\d{4})\.?/giu, (_match, day, month, year) => {
+        const monthNumber = CROATIAN_MONTHS.get(month.toLocaleLowerCase('hr'));
+        return monthNumber
+            ? `${year}-${String(monthNumber).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+            : _match;
+    });
+}
+
 function tryDeterministicVerify(finding, evidencePackage) {
     const text = String(finding?.text || '');
     if (!text) return null;
@@ -107,7 +122,10 @@ function tryDeterministicVerify(finding, evidencePackage) {
         }
 
         // Grounded date/party/procedural single-fact match
-        const dateMatches = typeof row.date === 'string' && row.date.length >= 8 && text.includes(row.date);
+        const normalizedFindingDates = normalizeCroatianDates(text);
+        const dateMatches = typeof row.date === 'string'
+            && row.date.length >= 8
+            && normalizedFindingDates.includes(normalizeCroatianDates(row.date));
         const refMatches = typeof row.filingReference === 'string' && row.filingReference.length >= 4 && normFinding.includes(row.filingReference.toLowerCase());
         const descTokens = [...matchTokens(row.description || '')];
         const descOverlap = descTokens.filter((t) => findingTokens.has(t)).length;
@@ -119,6 +137,33 @@ function tryDeterministicVerify(finding, evidencePackage) {
         }
     }
     return null;
+}
+
+function buildPipeTableLines(evidencePackage) {
+    const safeCell = (value) => String(value ?? '-').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+    const creditorDigest = evidencePackage?.creditorDigest || evidencePackage?.meta?.creditorDigest;
+    const proceduralOutcomes = evidencePackage?.proceduralOutcomes || evidencePackage?.meta?.proceduralOutcomes;
+    const conflicts = evidencePackage?.reconciliation?.conflicts || evidencePackage?.meta?.reconciliation?.conflicts || [];
+    const lines = [];
+    if (creditorDigest?.topCreditors?.length) {
+        lines.push('TOP CREDITORS DIGEST:', '| Vjerovnik | Isplatni red | Ukupno EUR | Stavki |', '|---|---|---|---|');
+        for (const creditor of creditorDigest.topCreditors.slice(0, 15)) {
+            lines.push(`| ${safeCell(creditor.creditor)} | ${safeCell(creditor.isplatniRed)} | ${safeCell(creditor.totalEur)} | ${safeCell(creditor.claimCount)} |`);
+        }
+    }
+    if (proceduralOutcomes?.milestoneEvents?.length) {
+        lines.push('PROCEDURAL OUTCOMES:', '| Datum | Tip | Instanca | Ishod | Opis |', '|---|---|---|---|---|');
+        for (const event of proceduralOutcomes.milestoneEvents.slice(0, 15)) {
+            lines.push(`| ${safeCell(event.date)} | ${safeCell(event.eventType)} | ${safeCell(event.instance)} | ${safeCell(event.outcome)} | ${safeCell(String(event.description || '').slice(0, 120))} |`);
+        }
+    }
+    if (Array.isArray(conflicts) && conflicts.length) {
+        lines.push('RECONCILIATION CONFLICTS:', '| Vrsta | Nalaz | Razlog |', '|---|---|---|');
+        for (const conflict of conflicts.slice(0, 15)) {
+            lines.push(`| ${safeCell(conflict.kind || 'arithmetic')} | ${safeCell(conflict.finding)} | ${safeCell(conflict.reason)} |`);
+        }
+    }
+    return lines;
 }
 
 function buildEvidencePool(evidencePackage) {
@@ -160,7 +205,7 @@ function buildEvidencePool(evidencePackage) {
         }
     }
 
-    return { timelineLines, claims, documentFrequency };
+    return { timelineLines, pipeTableLines: buildPipeTableLines(evidencePackage), claims, documentFrequency };
 }
 
 function selectEvidenceForBatch(pool, findings, budget = VERIFIER_EVIDENCE_CHAR_BUDGET) {
@@ -200,6 +245,9 @@ function selectEvidenceForBatch(pool, findings, budget = VERIFIER_EVIDENCE_CHAR_
         }
     }
 
+    for (const line of pool.pipeTableLines) {
+        if (!push(line)) break;
+    }
     for (const line of pool.timelineLines) {
         if (!push(line)) break;
     }

@@ -34,7 +34,11 @@ const stageCurrency = (stage) => (
 );
 function sourceProvenance(stage) {
   const pages = Array.isArray(stage?.sourcePages) ? stage.sourcePages.join(', ') : stage?.sourcePages;
-  return [pages ? `str. ${pages}` : null, stage?.sourceChunkId ? `dio ${stage.sourceChunkId}` : null]
+  const chunkId = stage?.sourceChunkId;
+  const chunkLabel = chunkId
+    ? `dio ${String(chunkId).length > 32 ? `…${String(chunkId).slice(-8)}` : String(chunkId)}`
+    : null;
+  return [pages ? `str. ${pages}` : null, chunkLabel]
     .filter(Boolean)
     .join(' · ');
 }

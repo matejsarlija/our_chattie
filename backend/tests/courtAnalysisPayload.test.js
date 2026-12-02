@@ -386,4 +386,61 @@ describe('buildCourtAnalysisPayload', () => {
         expect(payload.clusterEvidencePackage.flows.truncated).toBe(true);
         expect(payload.clusterEvidencePackage.reconciliation.totalConflicts).toBe(382);
     });
+    test('caps catalog payload arrays, keeps full counts, and exposes top-level digest data', () => {
+        const coverage = {
+            analyzed: 100,
+            failed: 63,
+            partial: 40,
+            total: 163,
+            partialFiles: Array.from({ length: 40 }, (_, i) => ({ fileName: `partial-${i}.pdf`, degraded: true })),
+            failedFiles: Array.from({ length: 63 }, (_, i) => ({ fileName: `failed-${i}.pdf`, code: 'failed' })),
+            gaps: Array.from({ length: 40 }, (_, i) => `Gap ${i}`),
+        };
+        const creditorDigest = {
+            topCreditors: Array.from({ length: 30 }, (_, i) => ({ creditor: `Party ${i}`, totalEur: i, claimCount: 1 })),
+        };
+        const payload = buildCourtAnalysisPayload({
+            processedCases: [{
+                analysis: {
+                    individualAnalyses: Array.from({ length: 163 }, (_, i) => ({
+                        text: `doc-${i}.pdf`,
+                        aiResult: { raw: 'x'.repeat(5000) },
+                    })),
+                    coverage,
+                },
+            }],
+            clusterEvidencePackage: {
+                coverage,
+                sourceDocuments: Array.from({ length: 163 }, (_, i) => ({ docId: `doc-${i}`, fileName: `doc-${i}.pdf` })),
+                entries: Array.from({ length: 382 }, (_, i) => ({ index: i, title: `Entry ${i}`, participants: [{ name: 'repeated'.repeat(100) }] })),
+                documentLinks: Array.from({ length: 163 }, (_, i) => ({ id: `link-${i}`, url: `https://example.test/${i}`, text: `link-${i}` })),
+                canonicalParties: Array.from({ length: 65 }, (_, i) => ({ canonicalPartyId: `party-${i}`, name: `Party ${i}` })),
+                factLedger: Array.from({ length: 9272 }, (_, i) => ({ id: `fact-${i}` })),
+            },
+            report: { meta: { creditorDigest } },
+        });
+
+        expect(Buffer.byteLength(JSON.stringify(payload))).toBeLessThan(500 * 1024);
+        expect(payload.processedCases[0]).not.toHaveProperty('analysis');
+        expect(payload.clusterEvidencePackage.entryCount).toBe(382);
+        expect(payload.clusterEvidencePackage.entries).toHaveLength(60);
+        expect(payload.clusterEvidencePackage.documentLinksCount).toBe(163);
+        expect(payload.clusterEvidencePackage.documentLinks).toHaveLength(60);
+        expect(payload.clusterEvidencePackage.sourceDocumentsCount).toBe(163);
+        expect(payload.clusterEvidencePackage.sourceDocuments).toHaveLength(60);
+        expect(payload.clusterEvidencePackage.coverage).toMatchObject({
+            analyzed: 100,
+            failed: 63,
+            partial: 40,
+            total: 163,
+            partialFilesTotal: 40,
+            failedFilesTotal: 63,
+            gapsTotal: 40,
+        });
+        expect(payload.clusterEvidencePackage.coverage.partialFiles).toHaveLength(25);
+        expect(payload.clusterEvidencePackage.coverage.failedFiles).toHaveLength(25);
+        expect(payload.canonicalParties).toHaveLength(60);
+        expect(payload.creditorDigest.topCreditors).toHaveLength(25);
+        expect(payload.clusterEvidencePackage.factLedgerCount).toBe(9272);
+    });
 });

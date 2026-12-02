@@ -20,7 +20,6 @@ const {
 const gemini = createOpenRouterRoleClient("synthesis");
 const MAX_REPORT_FINDINGS = 12;
 const MAX_REPORT_QUESTIONS = 8;
-const MAX_REPORT_NEXT_STEPS = 8;
 const MAX_REPORT_NARRATIVE_CHARS = 1500;
 const MAX_REPORT_FINDING_CHARS = 1200;
 
@@ -155,9 +154,8 @@ async function synthesizeReport(evidencePackage, options = {}) {
         '1. Write one concise Croatian narrative (at most 1,500 characters).',
         '2. List at most 12 key findings based on the claims. Each claim block has a stable reference [C1], [C2], ... Cite only the references that support the finding, at most 4 per finding. Never copy claim or citation text into the citations list.',
         '3. Identify at most 8 concise open questions if information is missing or ambiguous.',
-        '4. Suggest at most 8 concise next steps grounded in the evidence; do not invent procedural actions.',
-        'Keep each finding, question, and next step short. Do not repeat the same fact across findings.',
-        'Return strictly a JSON object with keys: "narrative", "findings" ([{ "text", "confidence": "high|medium|low", "citations": ["C1"] }]), "openQuestions" ([string]), "nextSteps" ([string]).',
+        'Keep each finding and question short. Do not repeat the same fact across findings.',
+        'Return strictly a JSON object with keys: "narrative", "findings" ([{ "text", "confidence": "high|medium|low", "citations": ["C1"] }]), and "openQuestions" ([string]).',
         'Use only claim references from the list below in "citations"; do not invent references.',
     ].join('\n');
 
@@ -245,12 +243,7 @@ ${coverageInstruction}`;
         const openQuestions = spreadItems(rawQuestions, MAX_REPORT_QUESTIONS)
             .map((question) => boundedText(question, 400));
         const questionsOmitted = rawQuestions.length - openQuestions.length;
-        const rawNextSteps = Array.isArray(parsed.nextSteps)
-            ? parsed.nextSteps.filter((step) => typeof step === 'string')
-            : [];
-        const nextSteps = spreadItems(rawNextSteps, MAX_REPORT_NEXT_STEPS)
-            .map((step) => boundedText(step, 400));
-        const nextStepsOmitted = rawNextSteps.length - nextSteps.length;
+        const nextSteps = [];
         if ((poorDocumentCoverage || partialDocumentCoverage) && !openQuestions.includes(coverageOpenQuestion(meta.coverage))) {
             openQuestions.push(coverageOpenQuestion(meta.coverage));
         }
@@ -293,7 +286,6 @@ ${coverageInstruction}`;
                     modelFindingsOmitted: findingsOmitted,
                     fallbackClaimsOmitted: findings.length > 0 ? 0 : Math.max(0, claims.length - fallbackClaims.length),
                     openQuestionsOmitted: questionsOmitted,
-                    nextStepsOmitted,
                 },
                 generatedAt: new Date().toISOString()
             }
