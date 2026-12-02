@@ -67,6 +67,15 @@ describe('buildRetrievalChunks', () => {
         expect(tableChunks[1].text).toBe(secondSection);
         expect(tableChunks.every((chunk) => chunk.text === text.slice(chunk.metadata.startIndex, chunk.metadata.endIndex))).toBe(true);
     });
+    test('keeps concise ruling dispositions separate from reasons', () => {
+        const disposition = '[IZREKA]\nOdbija se prijedlog za otvaranje stečajnog postupka nad dužnikom.';
+        const reasons = `[OBRAZLOŽENJE]\n${'Sud je utvrdio odlučne činjenice i pregledao priložene dokaze. '.repeat(5)}`;
+        const text = `${disposition}\n${reasons}`;
+        const chunks = buildRetrievalChunks(text, { docId: 'ruling' });
+        expect(chunks.some((chunk) => chunk.metadata.sectionKind === 'izreka')).toBe(true);
+        expect(chunks.some((chunk) => chunk.metadata.sectionKind === 'obrazlozenje')).toBe(true);
+        expect(chunks.find((chunk) => chunk.metadata.sectionKind === 'izreka').text).not.toContain('[OBRAZLOŽENJE]');
+    });
 });
 
 describe('RETRIEVAL_MIN_CHUNK_CHARS contract', () => {

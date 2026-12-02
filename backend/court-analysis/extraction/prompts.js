@@ -57,11 +57,31 @@ const EXTRACTION_SIGNATURE_V5 = Object.freeze({
     fieldSpecs: FIELD_SPECS,
 });
 
-function buildDynamicUserContent(knownParties, segmentText, { segmentIndex = 0, totalSegments = 1, tableHeaderContext = '' } = {}) {
+function buildDynamicUserContent(knownParties, segmentText, options = {}) {
+    const {
+        segmentIndex = 0,
+        totalSegments = 1,
+        tableHeaderContext = '',
+        docLane = '',
+        fileName = '',
+        tableBlockType = '',
+        columnContext = '',
+        sectionHint = '',
+    } = options;
     const contextHeader = `Known case participants (context only — never copy OIBs into documentParties unless explicitly printed in the document text):\n${knownParties || 'None supplied.'}`;
     const segLabel = totalSegments > 1 ? ` (Segment ${segmentIndex + 1}/${totalSegments})` : '';
-    const tableContext = tableHeaderContext ? `\n\nDetected table headers (context only; do not treat as source text):\n${tableHeaderContext}` : '';
-    return `${contextHeader}${tableContext}\n\nProvide ONLY the json object and nothing else. Text${segLabel}:\n\n${String(segmentText || '')}`;
+    const hints = [
+        ['Document lane', docLane],
+        ['File name', fileName],
+        ['Table block', tableBlockType],
+        ['Columns', columnContext || tableHeaderContext],
+        ['Section', sectionHint],
+    ].filter(([, value]) => typeof value === 'string' && value.trim())
+        .map(([label, value]) => `${label}: ${value.trim()}`);
+    const typeContext = hints.length
+        ? `\n\nDocument type hints (context only; do not treat as source text):\n${hints.join('\n')}`
+        : '';
+    return `${contextHeader}${typeContext}\n\nProvide ONLY the json object and nothing else. Text${segLabel}:\n\n${String(segmentText || '')}`;
 }
 
 function buildAnalysisMessages(knownParties, segmentText, options = {}) {

@@ -175,6 +175,29 @@ describe('Stage T ocrRouter', () => {
         expect(result.text.indexOf('Digital str 3')).toBeLessThan(result.text.indexOf('OCR str 4'));
         expect(result.text.indexOf('OCR str 4')).toBeLessThan(result.text.indexOf('OCR str 12'));
     });
+    test('reuses a SimHash-matched re-filed page without invoking OCR', async () => {
+        const { computePageSimHash } = require('../court-analysis/extraction/pageSimHash');
+        const pdfPath = path.join(tmpDir, 'duplicate-page.pdf');
+        fs.writeFileSync(pdfPath, await createBlankPdfBuffer(1));
+        const text = 'Završni račun vjerovnika, tablica tražbina i raspodjela sredstava na stranici.';
+        const mistralOcr = jest.fn();
+        const result = await transcribeDocumentViaStageT({
+            preflightDoc: {
+                filePath: pdfPath,
+                fileName: 'duplicate-page.pdf',
+                docClass: 'scanned_full',
+                pageCount: 1,
+                ocrPages: [1],
+                pageAnalyses: [{ pageNumber: 1, hasUsableText: false, text }],
+            },
+            knownPageTexts: [{ docId: 'earlier-doc', pageNumber: 3, text, hash: computePageSimHash(text) }],
+            sqliteStore,
+            clients: { mistralOcr },
+        });
+        expect(mistralOcr).not.toHaveBeenCalled();
+        expect(result.text).toBe(text);
+        expect(result.pageOverlaps).toEqual([expect.objectContaining({ pageNumber: 1, docId: 'earlier-doc', similarity: 1 })]);
+    });
 
     test('falls back to google/gemma-4-31b-it raster when Mistral fails and Gemini hits RECITATION', async () => {
         const pdfPath = path.join(tmpDir, 'fallback.pdf');

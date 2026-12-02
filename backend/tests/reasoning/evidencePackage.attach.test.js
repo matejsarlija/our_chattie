@@ -3,6 +3,7 @@ const {
     attachAnalysesToEvidencePackage,
     validateClusterEvidencePackage,
 } = require('../../court-analysis/reasoning/ledger/evidencePackage');
+const { createSqliteStore } = require('../../services/sqliteStore');
 
 const basePackage = () => ({
     packageType: 'ClusterEvidencePackage',
@@ -26,6 +27,45 @@ const chunkOf = (text, index) => ({
     metadata: { startIndex: index * 1000, endIndex: index * 1000 + text.length }
 });
 
+    test('persists supersession graph and uses its active frontier during reconciliation', async () => {
+        const store = createSqliteStore({ dbPath: ':memory:' });
+        try {
+            const run = await store.createAnalysisRun({ queryType: 'oib', queryValue: '66124057408' });
+            const pkg = attachAnalysesToEvidencePackage(basePackage(), [{
+                analysis: {
+                    individualAnalyses: [
+                        {
+                            docId: 'schedule-base', text: 'Diobeni popis',
+                            aiResult: {
+                                caseNumber: 'St-2/2013',
+                                proceduralEvents: [{ filingReference: 'St-2/2013-10' }],
+                                amounts: [{ claimRegistryNumber: '198', description: 'Diobeni udio', amount: 1.23, currency: '%' }],
+                            },
+                        },
+                        {
+                            docId: 'schedule-correction', text: 'Ispravak Diobenog popisa',
+                            aiResult: {
+                                caseNumber: 'St-2/2013',
+                                proceduralEvents: [{ filingReference: 'St-2/2013-11', targetFilingReference: 'St-2/2013-10' }],
+                                amounts: [{ claimRegistryNumber: '198', description: 'Diobeni udio', amount: 1.2, currency: '%' }],
+                            },
+                        },
+                    ],
+                },
+            }], null, { runId: run.id, analysisStore: store });
+            const persisted = store.getSupersessionGraph({ runId: run.id });
+            expect(persisted.documents).toHaveLength(2);
+            expect(persisted.edges).toHaveLength(1);
+            expect(persisted.edges[0].edge_type).toBe('amends');
+            expect(persisted.revisionDiffs).toHaveLength(1);
+            expect(pkg.supersessionGraph.activeFrontierDocIds).toEqual(['schedule-base']);
+            expect(pkg.supersessionGraph.revisionDiffs[0].changeCount).toBe(1);
+            expect(JSON.parse(persisted.currentState[0].state_json).snapshot.amounts[0].amount).toBe(1.2);
+            expect(pkg.reconciliation.conflicts).toEqual([]);
+        } finally {
+            store.close();
+        }
+    });
 describe('attachAnalysesToEvidencePackage — ground-truth chunk branch (Phase 0.1)', () => {
     test('collects chunks from successful analyses', () => {
         const pkg = attachAnalysesToEvidencePackage(basePackage(), [{

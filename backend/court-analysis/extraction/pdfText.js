@@ -294,7 +294,7 @@ async function inspectPdfBuffer(bytes, documentHints = {}) {
         const blankPages = [];
         const pageSpans = [];
         let geometryTableRows = 0;
-        let docLane = classifyDocLane(documentHints);
+        let docLane = classifyDocLane({ ...documentHints, pageCount: numPages });
         let captureSpans = docLane === DOC_LANES.CREDITOR_SCHEDULE;
 
         for (let pageNumber = 1; pageNumber <= numPages; pageNumber += 1) {
@@ -308,7 +308,7 @@ async function inspectPdfBuffer(bytes, documentHints = {}) {
                 .trim();
             let pageText = rawText;
             if (pageNumber === 1 && !captureSpans) {
-                docLane = classifyDocLane({ ...documentHints, page1Text: pageText });
+                docLane = classifyDocLane({ ...documentHints, page1Text: pageText, pageCount: numPages });
                 captureSpans = docLane === DOC_LANES.CREDITOR_SCHEDULE;
             }
             if (captureSpans) {

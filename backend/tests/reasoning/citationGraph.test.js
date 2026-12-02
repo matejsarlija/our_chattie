@@ -112,4 +112,11 @@ describe('reasoning citationGraph (L-02)', () => {
             expect.objectContaining({ from: 'doc-a', to: 'doc-b', via: 'St-2/2013-600', resolved: true }),
         ]));
     });
+    test('does not create owner or citation edges from bare root dockets', () => {
+        const graph = buildCitationGraph([
+            { id: 'root-doc', amounts: [{ filingReference: 'St-2/2013' }], citedFilingReferences: [] },
+            { id: 'citing-doc', amounts: [], citedFilingReferences: ['St-2/2013'] },
+        ]);
+        expect(graph.edges).toEqual([]);
+    });
 });

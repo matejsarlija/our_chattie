@@ -287,8 +287,11 @@ function reconcileFlows(flows, context = {}) {
     // recovery pointers (which total, which parts, what is missing) for the
     // targeted row-recovery pass, and never seed report.openQuestions.
     const validationWarnings = [];
-    const entries = Array.isArray(flows?.entries) ? flows.entries : [];
-    if (entries.length === 0) return { conflicts, openQuestions, validationWarnings, valueChanges: [] };
+    const activeFrontier = Array.isArray(context.activeFrontierDocIds)
+        ? new Set(context.activeFrontierDocIds)
+        : null;
+    const entries = (Array.isArray(flows?.entries) ? flows.entries : [])
+        .filter((entry) => !activeFrontier || !entry?.sourceId || activeFrontier.has(entry.sourceId));
 
     // --- 1. Divergent same-key groups (per kind, novac first: legacy order).
     conflicts.push(...flagDivergentGroups(entries, { novac: true }));

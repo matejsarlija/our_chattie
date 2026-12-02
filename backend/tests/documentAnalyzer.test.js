@@ -71,6 +71,40 @@ describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_c
         });
         expect(result.sourceDocuments[0].docId).toMatch(/^[a-f0-9]{64}$/);
     });
+    test('skips short noise attachments and counts them separately from failed coverage', async () => {
+        const noiseText = path.join(tmpDir, 'punomoc.txt');
+        fs.writeFileSync(noiseText, 'Punomoć priložena uz spis.', 'utf8');
+        const invokeTask = jest.fn();
+        const events = [];
+        const result = await analyzeClusterDocuments({
+            files: [{
+                filePath: noiseText,
+                text: 'Punomoć.pdf',
+                pageCount: 1,
+            }],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+            progressCallback: (event) => events.push(event),
+        });
+
+        expect(invokeTask).not.toHaveBeenCalled();
+        expect(result.coverage).toMatchObject({
+            analyzed: 0,
+            skippedNoise: 1,
+            failed: 0,
+            total: 1,
+            coverageRatio: 1,
+            complete: true,
+        });
+        expect(result.coverage.skippedNoiseFiles[0]).toMatchObject({
+            fileName: 'Punomoć.pdf',
+            docLane: DOC_LANES.NOISE_ATTACHMENT,
+            reasonCode: 'skipped-noise',
+        });
+        expect(result.coverage.failedFiles).toHaveLength(0);
+        expect(events.find((event) => event.metadata?.reasonCode === 'skipped-noise')?.metadata.status).toBe('skipped');
+    });
 
     test('injects Segment-1 parties into Segments 2..N, persists segment_checkpoints for $0 warm rerun, and harvests bench_candidates on closure mismatch', async () => {
         const bigTxt = path.join(tmpDir, 'diobeni.txt');
@@ -222,7 +256,7 @@ describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_c
         };
         const key = buildCheckpointKey(checkpoint);
         expect(buildCheckpointKey({ ...checkpoint, docLane: DOC_LANES.ADMIN_NOTICE })).not.toBe(key);
-        expect(buildCheckpointKey({ ...checkpoint, routerVersion: 'doc-router-v2' })).not.toBe(key);
+        expect(buildCheckpointKey({ ...checkpoint, routerVersion: 'doc-router-v1' })).not.toBe(key);
 
         sqliteStore.putSegmentCheckpoint({
             checkpointKey: key,
@@ -248,7 +282,7 @@ describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_c
         })).toBe(false);
         expect(sqliteStore.hasSegmentCheckpointForContentHash(checkpoint.contentHash, {
             ...activeScope,
-            routerVersion: 'doc-router-v2',
+            routerVersion: 'doc-router-v1',
         })).toBe(false);
     });
     test('extracts table rows deterministically while sending only remaining prose to the LLM', async () => {

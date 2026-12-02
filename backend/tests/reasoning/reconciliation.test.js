@@ -543,4 +543,13 @@ describe('reconcileFlows (unified engine)', () => {
         }, {});
         expect(result.conflicts).toHaveLength(0);
     });
+    test('ignores superseded filing heads when comparing cross-filing conflicts', () => {
+        const result = reconcileFlows({
+            entries: [
+                entry({ amount: 1.23, description: 'Diobni udio vjerovnika', sourceId: 'draft' }),
+                entry({ amount: 0.9, description: 'Diobni udio vjerovnika', sourceId: 'current' }),
+            ],
+        }, { activeFrontierDocIds: ['current'] });
+        expect(result.conflicts).toHaveLength(0);
+    });
 });

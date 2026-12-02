@@ -34,6 +34,8 @@ const {
 } = require('./pdfText');
 const { preflightClusterDocuments } = require('./pdfPreflight');
 const { parsePdfTableBlocks } = require('./pdfTableParser');
+const { splitCroatianRuling } = require('./rulingSplitter');
+const { computePageSimHash, findPageOverlap } = require('./pageSimHash');
 const { canUseAdminFastPath, extractAdminNoticeFastPath } = require('./adminFastPath');
 const { transcribeDocumentViaStageT, extractTextViaOCR } = require('./ocrRouter');
 const { mergeAnalysisChunkResults } = require('./chunkMerge');
@@ -89,7 +91,7 @@ function computeStableDocId(file, contentHash = null) {
     return computeDocId(contentHash, file);
 }
 
-function buildCheckpointKey({ contentHash, segmentId, modelId, docLane = DOC_LANES.UNCLASSIFIED_LLM, routerVersion = ROUTER_VERSION }) {
+function buildCheckpointKey({ contentHash, segmentId, modelId, docLane = DOC_LANES.CONTRACT_OR_SUBSTANTIVE_FILING, routerVersion = ROUTER_VERSION }) {
     return crypto.createHash('sha256')
         .update([contentHash, segmentId, modelId, PROMPT_HASH_V5, EXTRACTION_SCHEMA_VERSION, docLane, routerVersion].join('|'))
         .digest('hex');
@@ -250,6 +252,7 @@ function buildSourceDocumentRecord(item, { failedClassified = null } = {}) {
         entryTitle: item?.entryTitle || null,
         pageCount: item?.pageCount ?? item?.extraction?.pages ?? null,
         docClass,
+        docLane: item?.docLane || null,
         ocrEngine: item?.ocrEngine || item?.extraction?.ocrEngine || null,
         fromCache: Boolean(item?.fromCache),
         adminFastPath: Boolean(item?.adminFastPath),
@@ -265,9 +268,12 @@ function buildAnalysisCoverage(individualAnalyses) {
     const items = Array.isArray(individualAnalyses) ? individualAnalyses : [];
     const total = items.length;
     const analyzed = items.filter((item) => Boolean(item?.aiResult));
-    const failed = items.filter((item) => !item?.aiResult);
+    const skippedNoiseItems = items.filter((item) => item?.reasonCode === 'skipped-noise' || item?.skippedNoise === true);
+    const skippedNoise = new Set(skippedNoiseItems);
+    const failed = items.filter((item) => !item?.aiResult && !skippedNoise.has(item));
     const partial = analyzed.filter((item) => item?.truncated || item?.degraded);
-    const coverageRatio = total > 0 ? Number((analyzed.length / total).toFixed(2)) : 0;
+    const completed = analyzed.length + skippedNoiseItems.length;
+    const coverageRatio = total > 0 ? Number((completed / total).toFixed(2)) : 0;
 
     let groundedClaims = 0;
     let totalClaims = 0;
@@ -284,11 +290,13 @@ function buildAnalysisCoverage(individualAnalyses) {
 
     return {
         analyzed: analyzed.length,
+        skippedNoise: skippedNoiseItems.length,
+        skippedNoiseFiles: skippedNoiseItems.map((item) => buildSourceDocumentRecord(item)),
         failed: failed.length,
         partial: partial.length,
         total,
         coverageRatio,
-        complete: total > 0 && analyzed.length === total && partial.length === 0,
+        complete: total > 0 && completed === total && partial.length === 0,
         groundedClaims,
         totalClaims,
         partialFiles: partial.map((item) => ({
@@ -363,6 +371,11 @@ function maskTextRangesPreservingOffsets(text, ranges = []) {
     if (cursor < source.length) parts.push(source.slice(cursor));
     return parts.join('');
 }
+function getExtractionTaskType(segment, tableHeaderContext = '') {
+    return segment?.densityClass === 'table_dense' || Boolean(tableHeaderContext)
+        ? 'ExtractTableChunk'
+        : 'ExtractProseChunk';
+}
 async function analyzeClusterDocuments(input = {}) {
     const {
         files = [],
@@ -405,6 +418,7 @@ async function analyzeClusterDocuments(input = {}) {
 
     const batchCounters = { done: 0, failed: 0 };
     const completedByHash = new Map();
+    const pageSimHashIndex = [];
     const timingCounters = {
         preflightMs: 0,
         ocrMs: 0,
@@ -590,17 +604,27 @@ async function analyzeClusterDocuments(input = {}) {
         timingCounters.segmentCacheMisses += 1;
 
         creditLatch.assertNotTripped();
-        const isTableDense = segment.densityClass === 'table_dense';
+        const taskType = getExtractionTaskType(segment, tableHeaderContext);
+        const isTableDense = taskType === 'ExtractTableChunk';
         const budget = resolveTokenBudget({
-            taskType: isTableDense ? 'ExtractTableChunk' : 'ExtractProseChunk',
+            taskType,
             modelId: analysisModelId,
             segmentLength: segment.text.length,
             isTableDense,
         });
-        const messages = buildAnalysisMessages(knownParties, segment.text, { segmentIndex: segIndex, totalSegments: totalSegs, tableHeaderContext });
+        const messages = buildAnalysisMessages(knownParties, segment.text, {
+            segmentIndex: segIndex,
+            totalSegments: totalSegs,
+            tableHeaderContext,
+            docLane,
+            fileName: file.text || path.basename(file.filePath || ''),
+            tableBlockType: segment.tableBlockType || '',
+            columnContext: tableHeaderContext,
+            sectionHint: segment.sectionHint || '',
+        });
         const startedAt = Date.now();
         const response = await invokeModel({
-            taskType: isTableDense ? 'ExtractTableChunk' : 'ExtractProseChunk',
+            taskType,
             messages,
             budget,
             fileName: file.text,
@@ -700,7 +724,9 @@ async function analyzeClusterDocuments(input = {}) {
             kind: 'file',
             message: status === 'ok'
                 ? `Analiziran dokument ${batchCounters.done + batchCounters.failed}/${total}: ${file.text || path.basename(file.filePath || '')}`
-                : `Neuspješna analiza ${batchCounters.done + batchCounters.failed}/${total}: ${file.text || path.basename(file.filePath || '')}`,
+                : status === 'skipped'
+                    ? `Preskočen šumni prilog ${batchCounters.done + batchCounters.failed}/${total}: ${file.text || path.basename(file.filePath || '')}`
+                    : `Neuspješna analiza ${batchCounters.done + batchCounters.failed}/${total}: ${file.text || path.basename(file.filePath || '')}`,
             metadata: {
                 kind: 'file',
                 fileName: file.text || path.basename(file.filePath || ''),
@@ -756,15 +782,41 @@ async function analyzeClusterDocuments(input = {}) {
         let docLane = preflightDoc?.docLane || classifyDocLane({
             entryTitle: file?.entryTitle || '',
             fileName: file?.text || file?.fileName || path.basename(file?.filePath || ''),
+            page1Text: preflightDoc?.text || '',
+            pageCount: preflightDoc?.pageCount ?? file?.pageCount ?? null,
         });
         let ocrEngine = null;
         let fromCache = false;
         let adminFastPath = false;
         let skippedPageRanges = [];
-        let pageCount = preflightDoc?.pageCount || null;
+        let pageCount = preflightDoc?.pageCount || file?.pageCount || null;
         let reasonCode = null;
 
         try {
+            if (docLane === DOC_LANES.NOISE_ATTACHMENT) {
+                batchCounters.done += 1;
+                reasonCode = 'skipped-noise';
+                emitFileEvent(file, 'skipped', {
+                    docId,
+                    docLane,
+                    pageCount,
+                    reasonCode,
+                    skippedNoise: true,
+                    durationMs: Date.now() - startedAt,
+                });
+                return {
+                    ...file,
+                    docId,
+                    contentHash,
+                    docClass,
+                    docLane,
+                    pageCount,
+                    reasonCode,
+                    skippedNoise: true,
+                    aiResult: null,
+                    extraction: summarizeExtractionMetadata(extraction, text),
+                };
+            }
             // Check intra-run duplicate PDF identified by Stage T0
             if (preflightDoc?.isDuplicate && preflightDoc?.dedupedOfDocId) {
                 const canonical = completedByDocId.get(preflightDoc.dedupedOfDocId)
@@ -824,6 +876,7 @@ async function analyzeClusterDocuments(input = {}) {
                         onUsage,
                         signal,
                         creditLatch,
+                        knownPageTexts: pageSimHashIndex,
                     });
                     timingCounters.ocrMs += Date.now() - ocrStartedAt;
                     if (ocrRes.fromCache) timingCounters.ocrCacheHits += 1;
@@ -897,6 +950,26 @@ async function analyzeClusterDocuments(input = {}) {
                 fileName: file?.text || file?.fileName || path.basename(file?.filePath || ''),
                 page1Text: text.slice(0, 4000),
             });
+            const pageOverlaps = [];
+            const duplicatePageRanges = [];
+            for (const range of sourcePageRanges) {
+                const pageText = sourceText.slice(range.startIndex, range.endIndex);
+                const hash = computePageSimHash(pageText);
+                if (!hash) continue;
+                const overlap = findPageOverlap(hash, pageSimHashIndex);
+                if (overlap) {
+                    pageOverlaps.push({ ...overlap, pageNumber: range.pageNumber, matchedPageNumber: overlap.pageNumber });
+                    if (docLane === DOC_LANES.CREDITOR_SCHEDULE) duplicatePageRanges.push(range);
+                } else {
+                    pageSimHashIndex.push({ hash, docId, pageNumber: range.pageNumber, text: pageText });
+                }
+            }
+            if (docLane === DOC_LANES.COURT_RULING) {
+                text = splitCroatianRuling(text).text;
+                sourceText = text;
+                sourcePageRanges = [];
+                extraction = { ...extraction, text, pageRanges: [] };
+            }
             if (docLane === DOC_LANES.CREDITOR_SCHEDULE
                 && Array.isArray(extraction?.pageSpans)
                 && extraction.pageSpans.length > 0) {
@@ -983,6 +1056,7 @@ async function analyzeClusterDocuments(input = {}) {
                     fromCache,
                     adminFastPath: true,
                     skippedPageRanges,
+                    pageOverlaps,
                     aiResult: fastAiResult,
                     extraction: summarizeExtractionMetadata(extraction, text),
                     truncated: extraction?.truncated === true,
@@ -995,8 +1069,9 @@ async function analyzeClusterDocuments(input = {}) {
             }
 
             const baseKnownParties = buildKnownPartiesText(caseInfo);
-            const analysisText = tableParse
-                ? maskTextRangesPreservingOffsets(sourceText, tableParse.structuredRanges)
+            const analysisRanges = [...(tableParse?.structuredRanges || []), ...duplicatePageRanges];
+            const analysisText = analysisRanges.length > 0
+                ? maskTextRangesPreservingOffsets(sourceText, analysisRanges)
                 : text;
             const analysisInput = buildAdaptiveSegments(analysisText, {
                 docId,
@@ -1171,6 +1246,7 @@ async function analyzeClusterDocuments(input = {}) {
                 fromCache,
                 adminFastPath,
                 skippedPageRanges,
+                pageOverlaps,
                 reasonCode: extraction?.truncated ? (extraction.reasonCode || EXTRACTION_ERROR_CODES.OCR_PAGE_CAP) : null,
                 aiResult,
                 extraction: summarizeExtractionMetadata(extraction, text),
@@ -1270,4 +1346,5 @@ module.exports = {
     buildSourceDocumentRecord,
     buildAnalysisCoverage,
     isTransientAnalysisFailure,
+    getExtractionTaskType,
 };

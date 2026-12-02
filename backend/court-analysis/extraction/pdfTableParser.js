@@ -159,12 +159,16 @@ function rowFromSpans({ spans, bands, headerContext, tableNumber, pageRange, pag
     const oibResult = validateOib(oibText);
     const oib = oibResult.oib;
     const address = joinedCell(cells, addressBand) || null;
-    const hrkBand = bandFor(/\bkn\b|hrk/);
-    const eurBand = bandFor(/\beur\b/);
-    const paidBand = bandFor(/namiren|isplat/);
-    const amountHrk = numberValue(joinedCell(cells, hrkBand));
-    const amountEur = numberValue(joinedCell(cells, eurBand));
-    const paidEur = numberValue(joinedCell(cells, paidBand));
+    const numericCellValue = (include, exclude = null) => {
+        const band = orderedBands.find((candidate) => {
+            const label = normalizeText(candidate.label);
+            return include.test(label) && (!exclude || !exclude.test(label));
+        });
+        return numberValue(joinedNumericCell(cells, band));
+    };
+    const amountHrk = numericCellValue(/\bkn\b|hrk/);
+    const amountEur = numericCellValue(/\beur\b/, /namiren/);
+    const paidEur = numericCellValue(/namiren/);
     const rowText = spans.slice().sort((a, b) => a.y - b.y || a.x - b.x)
         .map((span) => span.text.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ');
     const source = textOffsetRange(spans, pageRange);
@@ -190,6 +194,37 @@ function rowFromSpans({ spans, bands, headerContext, tableNumber, pageRange, pag
         sourceEndIndex: source?.endIndex ?? null,
         _sourceSpans: spans,
     };
+}
+
+function repairWrappedNumericCells(rows) {
+    if (!rows.some((row) => row.oib || row.oibInvalid)) return;
+    const definitions = [
+        { field: 'amountHrk', matches: (header) => /\bkn\b|hrk/.test(normalizeText(header)) },
+        { field: 'amountEur', matches: (header) => /\beur\b/.test(normalizeText(header)) && !/namiren/.test(normalizeText(header)) },
+        { field: 'paidEur', matches: (header) => /namiren/.test(normalizeText(header)) },
+    ];
+    for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index];
+        for (const definition of definitions) {
+            const cell = row.cells.find((candidate) => definition.matches(candidate.header));
+            const values = String(cell?.value || '').trim().split(/\s+/).map(numberValue).filter(Number.isFinite);
+            if (values.length < 2) continue;
+            const firstIndex = index - values.length + 1;
+            if (firstIndex < 0) continue;
+            const targets = rows.slice(firstIndex, index + 1);
+            const firstOrdinal = Number(targets[0]?.rbr);
+            if (targets.length !== values.length
+                || targets.some((target, offset) => Number(target.rbr) !== firstOrdinal + offset || target[definition.field] !== null)) continue;
+            targets.forEach((target, offset) => {
+                target[definition.field] = values[offset];
+                if (definition.field === 'amountHrk') target.establishedHrk = values[offset];
+                if (definition.field === 'amountEur') target.establishedEur = values[offset];
+                const targetCell = target.cells.find((candidate) => normalizeText(candidate.header) === normalizeText(cell.header));
+                if (targetCell) targetCell.value = String(values[offset]);
+                else target.cells.push({ header: cell.header, value: String(values[offset]) });
+            });
+        }
+    }
 }
 
 function parsePage(page, pageRange, tableNumber, priorBands) {
@@ -221,6 +256,7 @@ function parsePage(page, pageRange, tableNumber, priorBands) {
         row.rbr = current.ordinal.text.trim().replace(/[.)]$/, '');
         if (row.creditor || row.amountHrk !== null || row.amountEur !== null || row.cells.length >= 2) rows.push(row);
     }
+    repairWrappedNumericCells(rows);
     const totalRows = [];
     for (const line of lines) {
         if (!isTotalLine(line)) continue;

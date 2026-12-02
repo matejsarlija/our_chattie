@@ -13,6 +13,19 @@ describe('proceduralMetadata', () => {
     ])('normalizes %s without dropping the register prefix', (raw, expected) => {
         expect(normalizeFilingReference(raw)).toBe(expected);
     });
+    test('preserves leading register prefixes and distinguishes bare roots from subnumbered filings', () => {
+        const { isSubnumberedFilingReference } = require('../../court-analysis/utils/proceduralMetadata');
+        expect(normalizeFilingReference('4. St-2/2013-747')).toBe('4 St-2/2013-747');
+        expect(normalizeFilingReference('64 Pž -1651/2021-2')).toBe('64 Pž-1651/2021-2');
+        expect(isSubnumberedFilingReference('St-2/2013')).toBe(false);
+        expect(isSubnumberedFilingReference('St-2/2013-747')).toBe(true);
+        const [event] = parseProceduralMetadataEntry({
+            title: 'Rješenje 4. St-2/2013-747',
+            documentNames: ['Rješenje Pž -1651/2021-2 od 01.02.2021.'],
+        });
+        expect(event.filingReference).toBe('4 St-2/2013-747');
+        expect(event.appellateCaseNumbers).toContain('Pž-1651/2021-2');
+    });
 
     test('extracts a first-instance appeal and attachment references from the CSV pattern', () => {
         const events = parseProceduralMetadataEntry({

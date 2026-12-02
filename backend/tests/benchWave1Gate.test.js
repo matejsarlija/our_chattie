@@ -116,6 +116,14 @@ function flatTextBaselineAmounts(rows) {
     expect(oibPrecision).toBeGreaterThanOrEqual(0.99);
 
     const diobeni = parsedByDocument.diobeni;
+    const diobeniItems = diobeni.tableRows.filter((row) => row.tableNumber === 'I' && row.rowKind === 'line_item');
+    const diobeniTotal = diobeni.tableRows.find((row) => row.tableNumber === 'I' && row.rowKind === 'total');
+    expect(diobeniItems).toHaveLength(201);
+    expect(diobeniTotal).toBeDefined();
+    for (const field of ['amountHrk', 'amountEur', 'paidEur']) {
+        const sum = diobeniItems.reduce((total, row) => total + (row[field] || 0), 0);
+        expect(Math.abs(sum - diobeniTotal[field])).toBeLessThan(0.05);
+    }
     const validated = validateExtraction({ tableRows: diobeni.tableRows }).value;
     const deterministicFlows = collectFlows([{
         id: 'kerum-diobeni',

@@ -9,6 +9,7 @@ const { buildCanonicalParties } = require('./partyRegistry');
 
 const { parseProceduralMetadataEntry } = require('../../utils/proceduralMetadata');
 const { collectProceduralEvents, reconcileProceduralEvents } = require('./proceduralFlow');
+const { buildSupersessionGraph } = require('./supersessionGraph');
 
 function normalizeAcquisition(entry) {
     const acquisition = entry?.acquisition || entry?.caseInfo?.acquisition || {};
@@ -262,7 +263,7 @@ function buildClusterEvidencePackage({ cluster, clusterSummary, discoverySummary
  * @param {string|null} [clusterId] - Only attach analyses belonging to this cluster.
  * @returns {object|null} A shallow-copied package enriched with `analyses` + `coverage`.
  */
-function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null) {
+function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, supersessionContext = {}) {
     if (!pkg) return pkg;
 
     const selectedCase = (Array.isArray(processedCases) ? processedCases : []).find((processedCase) => {
@@ -335,6 +336,7 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null) 
             truncated: item.truncated === true,
             degraded: item.degraded === true,
             analysisChunks: item.analysisChunks || null,
+            pageOverlaps: Array.isArray(item.pageOverlaps) ? item.pageOverlaps : [],
             summary: item.aiResult.summary || null,
             parties: Array.isArray(item.aiResult.parties) ? item.aiResult.parties : [],
             documentParties: Array.isArray(item.aiResult.documentParties) ? item.aiResult.documentParties : [],
@@ -351,7 +353,34 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null) 
         });
     }
 
-    // TL-1/TL-2 — ledger rows are the canonical structured-fact input. Keep
+    const supersessionGraph = buildSupersessionGraph(analyses);
+    if (supersessionContext.runId && supersessionContext.analysisStore?.persistSupersessionGraph) {
+        supersessionContext.analysisStore.persistSupersessionGraph({
+            runId: supersessionContext.runId,
+            documents: supersessionGraph.documents,
+            edges: supersessionGraph.edges,
+            revisionDiffs: supersessionGraph.revisionDiffs,
+            currentState: supersessionGraph.currentState,
+        });
+    }
+    const amendedBaseIds = new Set(supersessionGraph.edges.filter((edge) => edge.type === 'amends').map((edge) => edge.toDocId));
+    for (const baseDocId of amendedBaseIds) {
+        const base = analyses.find((analysis) => analysis.id === baseDocId);
+        const snapshot = supersessionGraph.effectiveSnapshots[baseDocId];
+        if (base && snapshot) {
+            base.amounts = snapshot.amounts;
+            base.propertyFlow = snapshot.propertyFlow;
+        }
+    }
+    for (const patchDocId of supersessionGraph.edges.filter((edge) => edge.type === 'amends').map((edge) => edge.fromDocId)) {
+        const patch = analyses.find((analysis) => analysis.id === patchDocId);
+        if (patch) {
+            patch.amounts = [];
+            patch.propertyFlow = [];
+        }
+    }
+    // Supersession reduction happens before ledger construction. The returned
+    // frontier drives reconciliation while amendment patches replace base rows.
     // analyses for narrative/retrieval provenance, but flow/reconciliation
     // must consume the deduped ledger so every surviving row keeps its filing
     // identity instead of reverting to summary-shaped arrays.
@@ -396,7 +425,7 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null) 
     }));
     const flows = collectFlows(flowAnalyses);
     // Keep a single canonical flow surface and one reconciliation result.
-    const reconciliation = reconcileFlows(flows, { analyses });
+    const reconciliation = reconcileFlows(flows, { analyses, activeFrontierDocIds: supersessionGraph.activeFrontierDocIds });
     const timelinesByFlowId = new Map();
     for (const timeline of reconciliation.valueChanges || []) {
         for (const stage of timeline.stages || []) {
@@ -477,6 +506,7 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null) 
         ocrEngine: item.ocrEngine || item.extraction?.ocrEngine || null,
         fromCache: Boolean(item.fromCache),
         adminFastPath: Boolean(item.adminFastPath),
+        pageOverlaps: Array.isArray(item.pageOverlaps) ? item.pageOverlaps : [],
         skippedPageRanges: Array.isArray(item.skippedPageRanges) ? item.skippedPageRanges : [],
         reasonCode: item.reasonCode || item.extraction?.error || null,
     }));
@@ -499,6 +529,16 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null) 
         ), 0),
     };
 
+    const supersessionSummary = {
+        activeFrontierDocIds: supersessionGraph.activeFrontierDocIds,
+        edges: supersessionGraph.edges.map(({ id, fromDocId, toDocId, type }) => ({ id, fromDocId, toDocId, type })),
+        revisionDiffs: supersessionGraph.revisionDiffs.map(({ id, docId, baseDocId, trackKey, relation, changes }) => ({
+            id, docId, baseDocId, trackKey, relation, changeCount: changes.length,
+        })),
+        currentState: supersessionGraph.currentState.map(({ trackKey, docId, activeDocIds, snapshot }) => ({
+            trackKey, docId, activeDocIds, amountRowCount: snapshot.amounts.length, propertyRowCount: snapshot.propertyFlow.length,
+        })),
+    };
     return {
         ...pkg,
         sourceDocuments,
@@ -509,6 +549,7 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null) 
         coverage,
         flows,
         citationGraph,
+        supersessionGraph: supersessionSummary,
         reconciliation,
         proceduralFlow: proceduralReconciliation,
     };

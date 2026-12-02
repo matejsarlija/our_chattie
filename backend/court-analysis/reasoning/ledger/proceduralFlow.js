@@ -1,12 +1,22 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { normalizeFilingReference } = require('../../utils/proceduralMetadata');
+const { normalizeFilingReference, isSubnumberedFilingReference } = require('../../utils/proceduralMetadata');
 
 function normalizeReference(value) {
     if (typeof value !== 'string') return '';
     const trimmed = value.trim();
-    return normalizeFilingReference(trimmed)?.toLocaleLowerCase('en-US') || trimmed.toLocaleLowerCase('en-US');
+    const normalized = normalizeFilingReference(trimmed);
+    if (normalized) {
+        return isSubnumberedFilingReference(normalized) || !/^St-/iu.test(normalized)
+            ? normalized.toLocaleLowerCase('en-US')
+            : '';
+    }
+    // Legacy extraction identifiers are not register-format case numbers; keep
+    // their established exact-string join behavior without admitting root dockets.
+    return /^(?:(?:\d{1,3})\s+)?[a-zžščćđ]{1,8}-\d+\/\d{4}$/iu.test(trimmed)
+        ? ''
+        : trimmed.toLocaleLowerCase('en-US');
 }
 
 function stringsOf(value) {

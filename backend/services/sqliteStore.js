@@ -69,8 +69,8 @@ CREATE TABLE IF NOT EXISTS segment_checkpoints (
   model_id TEXT NOT NULL,
   prompt_hash TEXT NOT NULL,
   schema_version INTEGER NOT NULL,
-  doc_lane TEXT NOT NULL DEFAULT 'unclassified_llm',
-  router_version TEXT NOT NULL DEFAULT 'legacy',
+  doc_lane TEXT NOT NULL DEFAULT 'contract_or_substantive_filing',
+  router_version TEXT NOT NULL DEFAULT 'doc-router-v2',
   parsed_json TEXT NOT NULL,
   input_tokens INTEGER,
   output_tokens INTEGER,
@@ -228,6 +228,46 @@ CREATE TABLE IF NOT EXISTS change_diffs (
 );
 CREATE INDEX IF NOT EXISTS idx_change_diffs_query ON change_diffs(query_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_change_diffs_query_value ON change_diffs(query_value, id DESC);
+CREATE TABLE IF NOT EXISTS run_documents (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  doc_id TEXT NOT NULL,
+  source_entry_index INTEGER,
+  filing_reference TEXT,
+  track_key TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  page_overlaps_json TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, doc_id)
+);
+CREATE INDEX IF NOT EXISTS idx_run_documents_track ON run_documents(run_id, track_key);
+CREATE TABLE IF NOT EXISTS document_edges (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  from_doc_id TEXT NOT NULL,
+  to_doc_id TEXT NOT NULL,
+  edge_type TEXT NOT NULL CHECK(edge_type IN ('supersedes','amends','appeals','overturns','upholds')),
+  details_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_document_edges_run ON document_edges(run_id, from_doc_id, to_doc_id);
+CREATE TABLE IF NOT EXISTS revision_diffs (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  doc_id TEXT NOT NULL,
+  base_doc_id TEXT NOT NULL,
+  track_key TEXT NOT NULL,
+  diff_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_revision_diffs_run ON revision_diffs(run_id, track_key);
+CREATE TABLE IF NOT EXISTS current_state (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  track_key TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  state_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, track_key)
+);
 `;
 
 function createId() {
@@ -549,12 +589,15 @@ function createSqliteStore(options = {}) {
   if (db.pragma('user_version', { simple: true }) < 3) {
     const checkpointColumns = new Set(db.pragma('table_info(segment_checkpoints)').map((column) => column.name));
     if (!checkpointColumns.has('doc_lane')) {
-      db.exec("ALTER TABLE segment_checkpoints ADD COLUMN doc_lane TEXT NOT NULL DEFAULT 'unclassified_llm'");
+      db.exec("ALTER TABLE segment_checkpoints ADD COLUMN doc_lane TEXT NOT NULL DEFAULT 'contract_or_substantive_filing'");
     }
     if (!checkpointColumns.has('router_version')) {
-      db.exec("ALTER TABLE segment_checkpoints ADD COLUMN router_version TEXT NOT NULL DEFAULT 'legacy'");
+      db.exec("ALTER TABLE segment_checkpoints ADD COLUMN router_version TEXT NOT NULL DEFAULT 'doc-router-v2'");
     }
     db.pragma('user_version = 3');
+  }
+  if (db.pragma('user_version', { simple: true }) < 4) {
+    db.pragma('user_version = 4');
   }
 
   const store = {
@@ -739,6 +782,48 @@ function createSqliteStore(options = {}) {
     },
     insertRunChunks({ runId, chunks }) {
       return insertChunks(runId, chunks || []);
+    },
+    persistSupersessionGraph({ runId, documents = [], edges = [], revisionDiffs = [], currentState = [] }) {
+      requireRun(runId);
+      const persist = db.transaction(() => {
+        for (const table of ['current_state', 'revision_diffs', 'document_edges', 'run_documents']) {
+          db.prepare(`DELETE FROM ${table} WHERE run_id = ?`).run(runId);
+        }
+        const now = nowIso();
+        const insertDocument = db.prepare(`INSERT INTO run_documents
+          (run_id, doc_id, source_entry_index, filing_reference, track_key, snapshot_json, page_overlaps_json, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+        for (const document of documents) {
+          insertDocument.run(runId, document.docId, document.sourceEntryIndex ?? null, document.filingReference ?? null,
+            document.trackKey, stringify(document.snapshot || {}), stringify(document.pageOverlaps || []), now);
+        }
+        const insertEdge = db.prepare(`INSERT INTO document_edges
+          (id, run_id, from_doc_id, to_doc_id, edge_type, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+        for (const edge of edges) {
+          insertEdge.run(edge.id || createId(), runId, edge.fromDocId, edge.toDocId, edge.type, stringify(edge.details || {}), now);
+        }
+        const insertDiff = db.prepare(`INSERT INTO revision_diffs
+          (id, run_id, doc_id, base_doc_id, track_key, diff_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+        for (const diff of revisionDiffs) {
+          insertDiff.run(diff.id || createId(), runId, diff.docId, diff.baseDocId, diff.trackKey, stringify(diff), now);
+        }
+        const insertState = db.prepare(`INSERT INTO current_state
+          (run_id, track_key, doc_id, state_json, updated_at) VALUES (?, ?, ?, ?, ?)`);
+        for (const state of currentState) {
+          insertState.run(runId, state.trackKey, state.docId, stringify(state), now);
+        }
+      });
+      persist();
+      return { documents: documents.length, edges: edges.length, revisionDiffs: revisionDiffs.length, currentState: currentState.length };
+    },
+    getSupersessionGraph({ runId }) {
+      requireRun(runId);
+      return {
+        documents: db.prepare('SELECT * FROM run_documents WHERE run_id = ? ORDER BY doc_id').all(runId),
+        edges: db.prepare('SELECT * FROM document_edges WHERE run_id = ? ORDER BY id').all(runId),
+        revisionDiffs: db.prepare('SELECT * FROM revision_diffs WHERE run_id = ? ORDER BY id').all(runId),
+        currentState: db.prepare('SELECT * FROM current_state WHERE run_id = ? ORDER BY track_key').all(runId),
+      };
     },
     listRunFacts({ runId, kind, partyId, grounded, q, limit = 20, offset = 0 }) {
       requireRun(runId);
@@ -1002,8 +1087,8 @@ function createSqliteStore(options = {}) {
     hasSegmentCheckpointForContentHash(contentHash, {
       promptHash,
       schemaVersion,
-      docLane = 'unclassified_llm',
-      routerVersion = 'legacy',
+      docLane = 'contract_or_substantive_filing',
+      routerVersion = 'doc-router-v2',
     } = {}) {
       if (!contentHash || !promptHash || !schemaVersion || !docLane || !routerVersion) return false;
       return Boolean(db.prepare(
@@ -1039,8 +1124,8 @@ function createSqliteStore(options = {}) {
       modelId,
       promptHash,
       schemaVersion,
-      docLane = 'unclassified_llm',
-      routerVersion = 'legacy',
+      docLane = 'contract_or_substantive_filing',
+      routerVersion = 'doc-router-v2',
       parsed,
       inputTokens = null,
       outputTokens = null,
@@ -1070,8 +1155,8 @@ function createSqliteStore(options = {}) {
           String(modelId || 'z-ai/glm-5.3-flash'),
           String(promptHash || 'v5'),
           Number(schemaVersion || 5),
-          String(docLane || 'unclassified_llm'),
-          String(routerVersion || 'legacy'),
+          String(docLane || 'contract_or_substantive_filing'),
+          String(routerVersion || 'doc-router-v2'),
           stringify(parsed),
           inputTokens,
           outputTokens,

@@ -2,7 +2,7 @@
 
 const { normalizeText } = require('./normalizeText');
 
-const CASE_REFERENCE_PATTERN = /\b([A-ZŽŠČĆĐ]{1,8}-\d+[-_/]\d{4}(?:[-_/]\d+){0,2})\b/giu;
+const CASE_REFERENCE_PATTERN = /\b((?:\d{1,3}\.?\s+)?[A-ZŽŠČĆĐ]{1,8}\s*-\s*\d+\s*[-_/]\s*\d{4}(?:\s*[-_/]\s*\d+){0,2})\b/giu;
 const PROCEDURAL_TERMS = [
     ['appeal-response', /odgovor.{0,24}zalb|ocitovanje.{0,24}zalb/iu],
     ['appellate-decision', /vts\s*rh|visoki\s*trgovacki\s*sud|pz\s*[-/]/iu],
@@ -16,18 +16,24 @@ const PROCEDURAL_TERMS = [
 
 function normalizeFilingReference(value) {
     if (typeof value !== 'string') return null;
-    const match = value.trim().match(/^([A-ZŽŠČĆĐ]{1,8})-(\d+)[/_-](\d{4})(?:[-_/](\d+))?(?:[-_/](\d+))?$/iu);
+    const match = value.trim().match(/^(?:(\d{1,3})\.?\s+)?([A-ZŽŠČĆĐ]{1,8})\s*-\s*(\d+)\s*[/_-]\s*(\d{4})(?:\s*[-_/]\s*(\d+))?(?:\s*[-_/]\s*(\d+))?$/iu);
     if (!match) return null;
-    const [, rawPrefix, caseNumber, year, firstSuffix, secondSuffix] = match;
+    const [, registerNumber, rawPrefix, caseNumber, year, firstSuffix, secondSuffix] = match;
     const lowerPrefix = rawPrefix.toLocaleLowerCase('hr-HR');
     const prefix = lowerPrefix.charAt(0).toLocaleUpperCase('hr-HR') + lowerPrefix.slice(1);
+    const register = registerNumber ? `${registerNumber} ` : '';
     // e-Oglasna attachment identifiers append a file ordinal to a St docket:
     // St-2_2013-1217-1 denotes filing St-2/2013-1217.
     if (prefix === 'St' && secondSuffix) {
-        return `${prefix}-${caseNumber}/${year}-${firstSuffix}`;
+        return `${register}${prefix}-${caseNumber}/${year}-${firstSuffix}`;
     }
     const suffix = [firstSuffix, secondSuffix].filter(Boolean).join('-');
-    return `${prefix}-${caseNumber}/${year}${suffix ? `-${suffix}` : ''}`;
+    return `${register}${prefix}-${caseNumber}/${year}${suffix ? `-${suffix}` : ''}`;
+}
+
+function isSubnumberedFilingReference(ref) {
+    const normalized = normalizeFilingReference(String(ref || '').trim());
+    return Boolean(normalized && /-\d+$/.test(normalized));
 }
 
 function normalizedDate(value) {
@@ -81,8 +87,8 @@ function parseProceduralMetadataEntry({ title, documentNames, caseNumber, court 
     if (titleType) {
         const refs = extractReferences(titleText);
         const normalizedCaseNumber = normalizeFilingReference(String(caseNumber || ''));
-        const ownRef = refs.find((ref) => /^St-\d+\/\d{4}-\d+/iu.test(ref))
-            || (normalizedCaseNumber?.match(/^St-\d+\/\d{4}-\d+/iu)?.[0] ?? null);
+        const ownRef = refs.find((ref) => /^(?:\d{1,3}\s+)?St-\d+\/\d{4}-\d+/iu.test(ref))
+            || (normalizedCaseNumber?.match(/^(?:\d{1,3}\s+)?St-\d+\/\d{4}-\d+/iu)?.[0] ?? null);
         const referenced = refs.filter((ref) => ref !== ownRef);
         result.push({
             eventType: titleType,
@@ -91,8 +97,8 @@ function parseProceduralMetadataEntry({ title, documentNames, caseNumber, court 
                 : /trgovacki\s*sud|\b1\.?\s*st\.?/iu.test(normalizeText(`${court || ''} ${titleText}`))
                     ? 'first-instance' : null,
             filingReference: ownRef,
-            appellateCaseNumbers: referenced.filter((ref) => !/^St-/iu.test(ref)),
-            referencedFilingReferences: referenced.filter((ref) => /^St-/iu.test(ref)),
+            appellateCaseNumbers: referenced.filter((ref) => !/^(?:\d{1,3}\s+)?St-/iu.test(ref)),
+            referencedFilingReferences: referenced.filter((ref) => /^(?:\d{1,3}\s+)?St-/iu.test(ref)),
             date: normalizedDate(titleText),
             statedOutcome: explicitOutcome(context),
             finalityStated: /pravomoćn/iu.test(context) ? 'final' : 'unknown',
@@ -113,11 +119,11 @@ function parseProceduralMetadataEntry({ title, documentNames, caseNumber, court 
             if (result.length) {
                 result[0].referencedFilingReferences = [...new Set([
                     ...result[0].referencedFilingReferences,
-                    ...refs.filter((ref) => ref !== result[0].filingReference && /^St-/iu.test(ref)),
+                    ...refs.filter((ref) => ref !== result[0].filingReference && /^(?:\d{1,3}\s+)?St-/iu.test(ref)),
                 ])];
                 result[0].appellateCaseNumbers = [...new Set([
                     ...result[0].appellateCaseNumbers,
-                    ...refs.filter((ref) => ref !== result[0].filingReference && !/^St-/iu.test(ref)),
+                    ...refs.filter((ref) => ref !== result[0].filingReference && !/^(?:\d{1,3}\s+)?St-/iu.test(ref)),
                 ])];
             }
             continue;
@@ -129,8 +135,8 @@ function parseProceduralMetadataEntry({ title, documentNames, caseNumber, court 
                 : /\bpz\s*[-/]/iu.test(normalizeText(name)) ? 'second-instance'
                     : /\b[1I]\.?\s*st\.?/iu.test(normalizeText(name)) ? 'first-instance' : null,
             filingReference: ownRef,
-            appellateCaseNumbers: referenced.filter((ref) => !/^St-/iu.test(ref)),
-            referencedFilingReferences: referenced.filter((ref) => /^St-/iu.test(ref)),
+            appellateCaseNumbers: referenced.filter((ref) => !/^(?:\d{1,3}\s+)?St-/iu.test(ref)),
+            referencedFilingReferences: referenced.filter((ref) => /^(?:\d{1,3}\s+)?St-/iu.test(ref)),
             date: normalizedDate(name),
             statedOutcome: outcome,
             finalityStated: /pravomoćn/iu.test(name) ? 'final' : 'unknown',
@@ -141,4 +147,4 @@ function parseProceduralMetadataEntry({ title, documentNames, caseNumber, court 
     return result;
 }
 
-module.exports = { normalizeFilingReference, parseProceduralMetadataEntry };
+module.exports = { normalizeFilingReference, isSubnumberedFilingReference, parseProceduralMetadataEntry };

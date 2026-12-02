@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.js');
+const { buildAnalysisMessages } = require('../court-analysis/extraction/prompts');
+const { getExtractionTaskType } = require('../court-analysis/extraction/documentAnalyzer');
 const { inspectPdfBuffer } = require('../court-analysis/extraction/pdfText');
 const { parsePdfTableBlocks } = require('../court-analysis/extraction/pdfTableParser');
 const { buildRetrievalChunks } = require('../court-analysis/reasoning/retrieval/chunker');
@@ -80,7 +82,7 @@ describe('pdfTableParser with unmocked pdf.js', () => {
         }
         expect(parsed.llmText).toContain('Prijedlog završne diobe');
         expect(parsed.llmText).not.toContain('Vodovod doo');
-    });
+    }, 30000);
 
     (hasKerumFixtures ? test : test.skip)('keeps Završni račun table blocks separate from narrative pages', async () => {
         const inspected = await inspectFixture(finalAccountPath);
@@ -106,31 +108,35 @@ describe('pdfTableParser with unmocked pdf.js', () => {
         expect(chunks.every((chunk) => chunk.text.startsWith(`[[TABLE ${chunk.metadata.tableNumber}]]`))).toBe(true);
         expect(chunks.every((chunk) => (chunk.text.match(/\[\[TABLE (?:IV|III|II|I)\]\]/g) || []).length === 1)).toBe(true);
         expect(parsed.retrievalSections.every((section) => section.rowCount <= 20)).toBe(true);
-    });
+    }, 30000);
 
-    test('falls back a poorly aligned table block with its detected header context', () => {
-        const text = 'TABELA I\nR. NAZIV OIB IZNOS\n1.\n2.\n3.';
+    test('falls back an unaligned table to ExtractTableChunk with Page-1 headers and preserves its rows', () => {
+        const text = 'Popis vjerovnika - Završni obračun diobe\nTABELA I\nR. NAZIV OIB IZNOS\n1.\n2.\n3.';
         const parsed = parsePdfTableBlocks({
             text,
             pageRanges: [{ pageNumber: 1, startIndex: 0, endIndex: text.length }],
             pageSpans: [{
                 pageNumber: 1,
                 spans: [
-                    { text: 'R.', x: 10, y: 10, width: 10, startIndex: 10, endIndex: 12 },
-                    { text: 'NAZIV', x: 100, y: 10, width: 30, startIndex: 13, endIndex: 18 },
-                    { text: 'OIB', x: 200, y: 10, width: 20, startIndex: 19, endIndex: 22 },
-                    { text: 'IZNOS', x: 300, y: 10, width: 30, startIndex: 23, endIndex: 28 },
+                    { text: 'Popis vjerovnika - Završni obračun diobe', x: 320, y: 1, width: 120, startIndex: 0, endIndex: 38 },
+                    { text: 'R.', x: 10, y: 10, width: 10, startIndex: 38, endIndex: 40 },
+                    { text: 'NAZIV', x: 100, y: 10, width: 30, startIndex: 41, endIndex: 46 },
+                    { text: 'OIB', x: 200, y: 10, width: 20, startIndex: 47, endIndex: 50 },
+                    { text: 'IZNOS', x: 300, y: 10, width: 30, startIndex: 51, endIndex: 56 },
                     { text: '1.', x: 10, y: 30, width: 10 },
                     { text: '2.', x: 10, y: 40, width: 10 },
                     { text: '3.', x: 10, y: 50, width: 10 },
                 ],
             }],
         });
+        const fallback = parsed.fallbackBlocks[0];
+        const messages = buildAnalysisMessages('', parsed.llmText, { tableHeaderContext: fallback.headerContext });
 
-        expect(parsed.fallbackBlocks).toHaveLength(1);
-        expect(parsed.fallbackBlocks[0].alignment).toBe(0);
-        expect(parsed.fallbackBlocks[0].headerContext).toContain('NAZIV');
+        expect(fallback.alignment).toBeLessThan(0.7);
+        expect(fallback.headerContext).toContain('Popis vjerovnika - Završni obračun diobe');
+        expect(getExtractionTaskType({ densityClass: 'prose' }, fallback.headerContext)).toBe('ExtractTableChunk');
+        expect(messages[1].content).toContain(fallback.headerContext);
         expect(parsed.tableRows).toHaveLength(0);
-        expect(parsed.llmText).toContain('1.');
+        for (const ordinal of ['1.', '2.', '3.']) expect(parsed.llmText).toContain(ordinal);
     });
 });

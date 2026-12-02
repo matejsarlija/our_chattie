@@ -5,12 +5,12 @@
 // Own references come from structured facts, procedural events, and discovery
 // metadata so a decision with no money/property facts still has an identity.
 
+const { normalizeFilingReference, isSubnumberedFilingReference } = require('../../utils/proceduralMetadata');
 function normalizeRef(ref) {
-    return String(ref || '')
-        .trim()
-        .toLowerCase()
-        .replace(/[–—−]/g, '-')
-        .replace(/\s+/g, '');
+    const normalized = normalizeFilingReference(String(ref || '').trim());
+    return normalized && isSubnumberedFilingReference(normalized)
+        ? normalized.toLocaleLowerCase('en-US').replace(/\s+/g, '')
+        : '';
 }
 
 function ownFilingReferences(analysis) {
@@ -101,6 +101,7 @@ function buildCitationGraph(analyses, metadataEntries = []) {
     const edges = [];
     const addReferences = (fromId, references) => {
         for (const ref of references) {
+            if (!normalizeRef(ref)) continue;
             const toId = resolveSingleOwner(ref);
             if (toId && toId === fromId) continue;
             edges.push({ from: fromId, to: toId || ref, via: ref, resolved: toId !== null });

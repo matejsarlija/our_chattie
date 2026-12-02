@@ -67,4 +67,26 @@ describe('Resilience: SQLite Crash Recovery, Cascade Delete & FTS5 Integrity', (
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+    test('cascades supersession graph records when a run is deleted', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sqlite-supersession-'));
+        const store = createSqliteStore({ dbPath: path.join(tmpDir, 'graph.db') });
+        try {
+            const run = await store.createAnalysisRun({ id: 'run-graph-1', queryType: 'oib', queryValue: '66124057408' });
+            store.persistSupersessionGraph({
+                runId: run.id,
+                documents: [{ docId: 'doc-1', trackKey: 'snapshot|unclassified|none|all', snapshot: {} }],
+                edges: [{ id: 'edge-1', fromDocId: 'doc-1', toDocId: 'doc-2', type: 'supersedes', details: {} }],
+                revisionDiffs: [{ id: 'diff-1', docId: 'doc-1', baseDocId: 'doc-2', trackKey: 'snapshot|unclassified|none|all', changes: [] }],
+                currentState: [{ trackKey: 'snapshot|unclassified|none|all', docId: 'doc-1', snapshot: {} }],
+            });
+            expect(store.db.pragma('user_version', { simple: true })).toBe(4);
+            store.db.prepare('DELETE FROM runs WHERE id = ?').run(run.id);
+            for (const table of ['run_documents', 'document_edges', 'revision_diffs', 'current_state']) {
+                expect(store.db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE run_id = ?`).get(run.id).count).toBe(0);
+            }
+        } finally {
+            store.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });

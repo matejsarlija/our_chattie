@@ -40,6 +40,7 @@ function buildPreflightDocumentRecord(file, index, overrides = {}) {
             entryTitle: file?.entryTitle || '',
             fileName,
             page1Text: overrides.page1Text || '',
+            pageCount: overrides.pageCount ?? null,
         }),
         contentHash: overrides.contentHash || null,
         docClass: overrides.docClass || 'empty_or_corrupt',
@@ -169,6 +170,7 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
                 entryTitle: file?.entryTitle || '',
                 fileName: file?.text || file?.fileName || path.basename(filePath),
                 page1Text,
+                pageCount: inspected.pageCount,
             });
             const hasCheckpointCache = Boolean(sqliteStore?.hasSegmentCheckpointForContentHash?.(contentHash, {
                 promptHash: require('./prompts').PROMPT_HASH_V5,

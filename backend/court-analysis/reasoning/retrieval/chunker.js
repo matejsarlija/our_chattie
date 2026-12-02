@@ -137,24 +137,38 @@ function buildRetrievalChunks(text, options = {}) {
     const chunks = [];
     const appendNarrative = (startIndex, endIndex) => {
         if (startIndex >= endIndex) return;
-        const part = text.slice(startIndex, endIndex);
-        for (const chunk of splitTextIntoChunks(part, {
-            chunkSize: options.chunkSize,
-            chunkOverlap: options.chunkOverlap,
-            docId,
-        })) {
-            chunks.push({
-                ...chunk,
-                id: computeChunkId(docId, chunks.length),
-                metadata: {
-                    ...chunk.metadata,
-                    startIndex: chunk.metadata.startIndex + startIndex,
-                    endIndex: chunk.metadata.endIndex + startIndex,
-                },
-            });
+        const sectionText = text.slice(startIndex, endIndex);
+        const markers = [...sectionText.matchAll(/\[(IZREKA|OBRAZLOŽENJE|ZAGLAVLJE)\]/gu)];
+        const spans = [];
+        if (markers.length === 0) spans.push({ start: 0, end: sectionText.length, kind: null });
+        else {
+            if (markers[0].index > 0) spans.push({ start: 0, end: markers[0].index, kind: null });
+            markers.forEach((marker, index) => spans.push({
+                start: marker.index,
+                end: markers[index + 1]?.index ?? sectionText.length,
+                kind: marker[1] === 'IZREKA' ? 'izreka' : marker[1] === 'OBRAZLOŽENJE' ? 'obrazlozenje' : 'header',
+            }));
+        }
+        for (const span of spans) {
+            const part = sectionText.slice(span.start, span.end);
+            for (const chunk of splitTextIntoChunks(part, {
+                chunkSize: options.chunkSize,
+                chunkOverlap: options.chunkOverlap,
+                docId,
+            })) {
+                chunks.push({
+                    ...chunk,
+                    id: computeChunkId(docId, chunks.length),
+                    metadata: {
+                        ...chunk.metadata,
+                        startIndex: chunk.metadata.startIndex + startIndex + span.start,
+                        endIndex: chunk.metadata.endIndex + startIndex + span.start,
+                        ...(span.kind ? { sectionKind: span.kind } : {}),
+                    },
+                });
+            }
         }
     };
-
     let cursor = 0;
     for (const section of tableSections) {
         const startIndex = Math.max(cursor, section.startIndex);
@@ -176,11 +190,9 @@ function buildRetrievalChunks(text, options = {}) {
         }
     }
     appendNarrative(cursor, text.length);
-
-    const eligible = chunks.filter((chunk) => chunk.text.length >= RETRIEVAL_MIN_CHUNK_CHARS);
+    const eligible = chunks.filter((chunk) => chunk.text.length >= (chunk.metadata.sectionKind === 'izreka' ? 40 : RETRIEVAL_MIN_CHUNK_CHARS));
     if (eligible.length <= limit) return eligible;
     if (limit === 1) return [eligible[Math.floor((eligible.length - 1) / 2)]];
-
     const step = (eligible.length - 1) / (limit - 1);
     const sampled = [];
     for (let i = 0; i < limit; i++) sampled.push(eligible[Math.round(i * step)]);
@@ -193,3 +205,4 @@ module.exports = {
     buildRetrievalChunks,
     RETRIEVAL_MIN_CHUNK_CHARS
 };
+

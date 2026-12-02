@@ -452,6 +452,7 @@ async function processScrapedCases(casesToProcess, progressCallback, options = {
             clusterEvidencePackage,
             state.allProcessedCases,
             primaryClusterId || null,
+            { runId, analysisStore: resolvedOptions.analysisStore },
         );
         state.partialResult.clusterEvidencePackage = enrichedEvidencePackage;
         persistReasoningArtifacts({ runId, analysisStore: resolvedOptions.analysisStore, enrichedEvidencePackage });

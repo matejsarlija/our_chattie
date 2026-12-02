@@ -21,6 +21,7 @@ const {
 } = require('./pdfText');
 const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.js');
 const { getSharedWorkerPool } = require('./workerPool');
+const { computePageSimHash, findPageOverlap } = require('./pageSimHash');
 
 const DEFAULT_BATCH_WINDOW_PAGES = 15;
 const DEFAULT_MAX_DOC_OCR_PAGES = 60;
@@ -570,6 +571,7 @@ async function transcribeDocumentViaStageT({
     docsDone = 0,
     docsTotal = 1,
     creditLatch = null,
+    knownPageTexts = [],
 } = {}) {
     creditLatch?.assertNotTripped();
     throwIfSignalAborted(signal);
@@ -658,10 +660,20 @@ async function transcribeDocumentViaStageT({
     const targetOcrPages = Array.isArray(preflightDoc?.ocrPages) && preflightDoc.ocrPages.length > 0
         ? preflightDoc.ocrPages
         : Array.from({ length: totalDocPages }, (_, idx) => idx + 1);
-
     const { selectedPages, skippedPageRanges, truncated } = selectOcrPages(targetOcrPages);
+    const pageOverlaps = [];
+    for (const pageNumber of selectedPages) {
+        const page = preflightDoc?.pageAnalyses?.find((candidate) => candidate.pageNumber === pageNumber);
+        const overlap = findPageOverlap(computePageSimHash(page?.text || ''), knownPageTexts);
+        const prior = overlap && knownPageTexts.find((candidate) => candidate.docId === overlap.docId && candidate.pageNumber === overlap.pageNumber);
+        if (prior?.text) {
+            mergedPages.set(pageNumber, prior.text);
+            pageOverlaps.push({ ...overlap, pageNumber, matchedPageNumber: overlap.pageNumber });
+        }
+    }
     const pendingOcrPages = [];
     for (const pageNumber of selectedPages) {
+        if (mergedPages.has(pageNumber)) continue;
         const cachedPage = readCachedPage(contentHash, pageNumber, sqliteStore);
         if (cachedPage !== null) {
             mergedPages.set(pageNumber, cachedPage);
@@ -861,6 +873,7 @@ async function transcribeDocumentViaStageT({
         fromCache: enginesUsed.size === 0 && selectedPages.length > 0,
         pages: orderedTexts.length,
         pageRanges,
+        pageOverlaps,
         truncated: truncated || isPartialOcr,
         skippedPageRanges,
         reasonCode: truncated ? EXTRACTION_ERROR_CODES.OCR_PAGE_CAP : (isPartialOcr ? EXTRACTION_ERROR_CODES.OCR_PARTIAL : null),
