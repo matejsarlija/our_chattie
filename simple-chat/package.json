@@ -22,7 +22,8 @@
     "test:unit": "vitest run",
     "test:ci": "vitest run --passWithNoTests",
     "verify:tokens": "node scripts/verify-design-tokens.mjs",
-    "verify:toolchain": "node scripts/verify-build-toolchain.mjs"
+    "verify:toolchain": "node scripts/verify-build-toolchain.mjs",
+    "qa:ui": "node scripts/qa-ui-suite.mjs"
   },
   "browserslist": {
     "production": [
