@@ -130,7 +130,7 @@ export default function PipelinePhases({ stages, isErrored = false, runStatus, c
                         : 'bg-surface-muted text-ink-muted'
                 }`}
               >
-                {glyph}
+                <span className={state === 'active' ? 'glyph-spin' : undefined}>{glyph}</span>
               </span>
               <div className="min-w-0">
                 <div className={`text-sm ${state === 'pending' ? 'text-ink-muted' : 'text-ink'}`}>

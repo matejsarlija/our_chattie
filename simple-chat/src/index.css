@@ -99,10 +99,25 @@
   animation: skeleton-pulse 1.6s ease-in-out infinite;
 }
 
+@keyframes glyph-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.glyph-spin {
+  display: inline-block;
+  line-height: 1;
+  animation: glyph-spin 1.8s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton {
     animation: none;
     opacity: 0.7;
+  }
+  .glyph-spin {
+    animation: none;
   }
 }
 

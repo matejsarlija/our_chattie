@@ -22,7 +22,7 @@ const STATUS_MAP = {
   completed: { label: 'Završeno', tone: 'success', glyph: '✓' },
   complete: { label: 'Završeno', tone: 'success', glyph: '✓' },
   success: { label: 'Završeno', tone: 'success', glyph: '✓' },
-  running: { label: 'U tijeku', tone: 'info', glyph: '◐' },
+  running: { label: 'U tijeku', tone: 'info', glyph: '◐', animate: true },
   queued: { label: 'U redu čekanja', tone: 'neutral', glyph: '…' },
   partial: { label: 'Djelomično', tone: 'warning', glyph: '◒' },
   interrupted: { label: 'Prekinuto', tone: 'warning', glyph: '!' },
@@ -58,10 +58,10 @@ export function resolveRunStatus(status) {
 }
 
 export default function StatusBadge({ status, className }) {
-  const { label, tone, glyph } = resolveRunStatus(status);
+  const { label, tone, glyph, animate } = resolveRunStatus(status);
   return (
     <Badge tone={tone} className={className}>
-      <span className={GLYPH_CLASS[tone]} aria-hidden="true">{glyph}</span>
+      <span className={`${GLYPH_CLASS[tone]}${animate ? ' glyph-spin' : ''}`} aria-hidden="true">{glyph}</span>
       {label}
     </Badge>
   );
