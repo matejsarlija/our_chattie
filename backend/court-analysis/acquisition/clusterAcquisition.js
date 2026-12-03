@@ -98,7 +98,7 @@ async function acquireClusterFiles({ cluster, caseInfo, progressCallback, signal
     const filesForAnalysis = [];
     let extractedCount = 0;
     const emitExtractCounter = () => progressCallback?.(buildStageCounterEvent({
-        stage: 'extracting',
+        stage: 'preflight',
         done: extractedCount,
         total: null,
         unit: 'datoteka',
@@ -174,7 +174,7 @@ async function acquireClusterFiles({ cluster, caseInfo, progressCallback, signal
         message: `Za analizu pripremljeno ${filesForAnalysis.length} datoteka${typeBreakdown ? ` (${typeBreakdown})` : ''}.`,
     });
     progressCallback?.(buildStageCounterEvent({
-        stage: 'extracting',
+        stage: 'preflight',
         done: filesForAnalysis.length,
         total: filesForAnalysis.length,
         unit: 'datoteka',

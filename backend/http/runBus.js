@@ -88,13 +88,36 @@ function createRunBus({ analysisStore, maxFrameBytes = MAX_SSE_FRAME_BYTES }) {
   function lanesFor(runId, stage, metadata) {
     const lanes = laneState.get(runId) || Object.fromEntries(LANES.map((lane) => [lane, null]));
     const lane = STAGE_TO_LANE[stage] || STAGE_TO_LANE[metadata.stage];
-    if (lane) {
-      lanes[lane] = {
-        done: Number.isFinite(metadata.done) ? metadata.done : null,
-        failed: Number.isFinite(metadata.failed) ? metadata.failed : 0,
-        total: Number.isFinite(metadata.total) ? metadata.total : null,
-        unit: typeof metadata.unit === 'string' ? metadata.unit : null,
+    const hasCounter = Number.isFinite(metadata.done)
+      || Number.isFinite(metadata.total)
+      || Number.isFinite(metadata.docsDone)
+      || Number.isFinite(metadata.pagesDone);
+    if (lane && hasCounter) {
+      const prev = lanes[lane];
+      const unit = typeof metadata.unit === 'string' ? metadata.unit : (prev?.unit ?? null);
+      const nextDone = Number.isFinite(metadata.done) ? metadata.done : (prev?.done ?? null);
+      const nextTotal = Number.isFinite(metadata.total)
+        ? metadata.total
+        : (prev?.unit === unit ? (prev?.total ?? null) : null);
+      const monotonicDone = (
+        nextTotal !== null
+        && prev?.total === nextTotal
+        && prev?.unit === unit
+        && Number.isFinite(prev?.done)
+        && Number.isFinite(nextDone)
+      ) ? Math.max(prev.done, nextDone) : nextDone;
+
+      const entry = {
+        done: monotonicDone,
+        failed: Number.isFinite(metadata.failed) ? metadata.failed : (prev?.failed ?? 0),
+        total: nextTotal,
+        unit,
       };
+      if (Number.isFinite(metadata.docsDone)) entry.docsDone = metadata.docsDone;
+      if (Number.isFinite(metadata.docsTotal)) entry.docsTotal = metadata.docsTotal;
+      if (Number.isFinite(metadata.pagesDone)) entry.pagesDone = metadata.pagesDone;
+      if (Number.isFinite(metadata.pagesTotal)) entry.pagesTotal = metadata.pagesTotal;
+      lanes[lane] = entry;
     }
     laneState.set(runId, lanes);
     return { ...lanes };

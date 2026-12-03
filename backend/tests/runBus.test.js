@@ -36,13 +36,22 @@ describe('runBus', () => {
     expect(messages[0].payload.lanes.download).toEqual({ done: 2, failed: 1, total: 4, unit: 'datoteka' });
     expect(bus.activeLaneRunCount()).toBe(1);
 
+    // Narrative-only event on the same lane must not wipe out numeric progress.
+    await bus.publish({
+      runId: run.id,
+      eventType: 'downloading',
+      message: 'Preuzeto 2/4 datoteka.',
+      metadata: {},
+    });
+    expect(messages[1].payload.lanes.download).toEqual({ done: 2, failed: 1, total: 4, unit: 'datoteka' });
+
     const terminal = await bus.publishTerminal(run.id, 'canceled');
     const duplicateTerminal = await bus.publishTerminal(run.id, 'canceled');
     expect(duplicateTerminal.seq).toBe(terminal.seq);
-    expect(messages[1].event).toBe('run.terminal');
+    expect(messages[2].event).toBe('run.terminal');
     expect(bus.activeLaneRunCount()).toBe(0);
     expect((await store.getAnalysisEvents({ analysisId: run.id })).map((event) => event.event_type))
-      .toEqual(['downloading', 'run.terminal']);
+      .toEqual(['downloading', 'downloading', 'run.terminal']);
     expect(await bus.publish({ runId: run.id, eventType: 'late-progress' })).toBeNull();
 
     unsubscribe();

@@ -120,14 +120,15 @@ export default function LiveRunControlBar({ run, lanes, isRunning, onRefresh }) 
         <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4" data-testid="lane-progress-grid">
           {LANE_DEFS.map(({ key, label }) => {
             const lane = lanes?.[key] || null;
-            const rawDone = lane?.done ?? lane?.docsDone;
-            const rawTotal = lane?.total ?? lane?.docsTotal;
+            const rawDone = key === 'ocr' ? (lane?.docsDone ?? lane?.done) : (lane?.done ?? lane?.docsDone);
+            const rawTotal = key === 'ocr' ? (lane?.docsTotal ?? lane?.total) : (lane?.total ?? lane?.docsTotal);
             const done = Number.isFinite(Number(rawDone)) ? Number(rawDone) : 0;
             const total = Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : null;
             const failed = Number.isFinite(Number(lane?.failed)) ? Number(lane.failed) : 0;
             const pagesDone = Number.isFinite(Number(lane?.pagesDone)) ? Number(lane.pagesDone) : null;
             const pagesTotal = Number.isFinite(Number(lane?.pagesTotal)) ? Number(lane.pagesTotal) : null;
             const pct = total && total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+            const isIndeterminate = Boolean(lane && total === null && done > 0);
 
             return (
               <div key={key} className="rounded-md border border-line bg-surface px-2.5 py-2">
@@ -148,8 +149,8 @@ export default function LiveRunControlBar({ run, lanes, isRunning, onRefresh }) 
                   aria-valuemax={total !== null ? total : undefined}
                 >
                   <div
-                    className="h-full rounded-full bg-accent transition-all"
-                    style={{ width: `${pct}%` }}
+                    className={`h-full rounded-full bg-accent ${isIndeterminate ? 'activity-indeterminate-bar' : 'transition-[width] duration-300 ease-out'}`}
+                    style={isIndeterminate ? undefined : { width: `${pct}%` }}
                   />
                 </div>
               </div>

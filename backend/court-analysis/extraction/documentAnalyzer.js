@@ -748,6 +748,13 @@ async function analyzeClusterDocuments(input = {}) {
             total,
             unit: 'dokument',
         }));
+        progressCallback?.(buildStageCounterEvent({
+            stage: 'extracting',
+            done: batchCounters.done + batchCounters.failed,
+            failed: batchCounters.failed,
+            total,
+            unit: 'dokument',
+        }));
     };
 
     let currentFileMeta = { caseNumber: null, entryTitle: null };
@@ -766,6 +773,21 @@ async function analyzeClusterDocuments(input = {}) {
             },
         });
     };
+
+    let ocrDocsDone = 0;
+    const ocrDocsTotal = preflightManifest
+        ? ((preflightManifest.scannedDocs || 0) + (preflightManifest.hybridDocs || 0)) || null
+        : null;
+
+    if (total > 0) {
+        progressCallback?.(buildStageCounterEvent({
+            stage: 'extracting',
+            done: 0,
+            failed: 0,
+            total,
+            unit: 'dokument',
+        }));
+    }
 
     const heartbeatTimer = total > 0 ? setInterval(emitHeartbeat, ANALYSIS_HEARTBEAT_MS) : null;
 
@@ -886,7 +908,16 @@ async function analyzeClusterDocuments(input = {}) {
                         signal,
                         creditLatch,
                         knownPageTexts: pageSimHashIndex,
+                        docsDone: ocrDocsDone,
+                        docsTotal: ocrDocsTotal,
                     });
+                    ocrDocsDone += 1;
+                    progressCallback?.(buildStageCounterEvent({
+                        stage: 'ocr',
+                        done: ocrDocsDone,
+                        total: ocrDocsTotal && ocrDocsTotal >= ocrDocsDone ? ocrDocsTotal : ocrDocsDone,
+                        unit: 'dokument',
+                    }));
                     timingCounters.ocrMs += Date.now() - ocrStartedAt;
                     if (ocrRes.fromCache) timingCounters.ocrCacheHits += 1;
                     else timingCounters.ocrCacheMisses += 1;
@@ -910,7 +941,12 @@ async function analyzeClusterDocuments(input = {}) {
                     progressCallback?.({
                         step: 'ocr',
                         message: `Pokrećem OCR za ${path.basename(file.filePath)}.`,
-                        metadata: { stage: 'ocr', done: 0, total: 1, unit: 'dokument' },
+                        metadata: {
+                            stage: 'ocr',
+                            done: ocrDocsDone,
+                            total: ocrDocsTotal || Math.max(1, ocrDocsDone + 1),
+                            unit: 'dokument',
+                        },
                     });
                     const ocrStartedAt = Date.now();
                     const ocrResult = await extractTextViaOCR(
@@ -921,10 +957,16 @@ async function analyzeClusterDocuments(input = {}) {
                     timingCounters.ocrMs += Date.now() - ocrStartedAt;
                     if (ocrResult.fromCache) timingCounters.ocrCacheHits += 1;
                     else timingCounters.ocrCacheMisses += 1;
+                    ocrDocsDone += 1;
                     progressCallback?.({
                         step: 'ocr',
                         message: `OCR završen za ${path.basename(file.filePath)}.`,
-                        metadata: { stage: 'ocr', done: 1, total: 1, unit: 'dokument' },
+                        metadata: {
+                            stage: 'ocr',
+                            done: ocrDocsDone,
+                            total: ocrDocsTotal && ocrDocsTotal >= ocrDocsDone ? ocrDocsTotal : ocrDocsDone,
+                            unit: 'dokument',
+                        },
                     });
                     if (ocrResult.text && ocrResult.text.trim().length > 0) {
                         text = ocrResult.text;
