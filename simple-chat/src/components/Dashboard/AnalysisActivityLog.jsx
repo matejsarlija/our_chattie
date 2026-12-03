@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import Button from '../ui/Button';
 
 const formatClock = (iso) => {
   if (!iso) return '';
@@ -14,17 +15,29 @@ const formatDuration = (durationMs) => {
 const COLLAPSED_LINE_COUNT = 8;
 const STALL_WARNING_MS = 90_000;
 
-function ActivityLine({ item }) {
+function ActivityLine({ item, isLatest = false, isRunning = false }) {
   const time = formatClock(item.createdAt);
   const duration = formatDuration(item.durationMs);
 
   if (item.kind === 'heartbeat') {
     const counts = [item.done, item.total].every((v) => v != null) ? `${item.done}/${item.total}` : null;
+    const activeNow = isRunning && isLatest;
     return (
       <div className="flex items-start gap-2 text-xs text-ink-muted">
-        <span aria-hidden className="select-none text-ink-muted">·</span>
+        <span
+          aria-hidden
+          className={`select-none ${activeNow ? 'glyph-spin text-info' : 'text-ink-muted'}`}
+        >
+          {activeNow ? '◐' : '·'}
+        </span>
         <span className="font-mono">
-          [{time}] još aktivan{counts ? ` — ${counts} analizirano` : ''}{item.currentFile ? ` (trenutno: ${item.currentFile})` : ''}
+          [{time}] još aktivan{counts ? ` — ${counts} analizirano` : ''}
+          {item.currentFile ? (
+            <>
+              {' '}
+              (trenutno: <span className="font-medium text-ink">{item.currentFile}</span>)
+            </>
+          ) : null}
         </span>
       </div>
     );
@@ -73,6 +86,11 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
   if (!activity.length) return null;
 
   const latestCounts = [...activity].reverse().find((item) => item.total != null) || {};
+  const latestWithCurrentFile = [...activity].reverse().find((item) => item.currentFile);
+  const latestActivity = activity[activity.length - 1];
+  const activeFileName = isRunning && latestWithCurrentFile
+    ? latestWithCurrentFile.currentFile
+    : null;
   const visible = expanded ? activity : activity.slice(-COLLAPSED_LINE_COUNT);
 
   const showCounterHeader = headerCounter !== null && headerCounter !== undefined;
@@ -112,19 +130,28 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
             </span>
           )}
           {activity.length > COLLAPSED_LINE_COUNT && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => setExpanded((prev) => !prev)}
-              className="rounded-md border border-line-control px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted"
             >
               {expanded ? 'Prikaži zadnje retke' : `Prikaži cijeli zapis (${activity.length})`}
-            </button>
+            </Button>
           )}
         </div>
       </div>
       {showCounterHeader && (
         <div className="mb-3">
-          <p className="mb-1.5 text-sm font-medium text-ink">{counterLine}</p>
+          <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+            <p className="text-sm font-medium text-ink">{counterLine}</p>
+            {activeFileName ? (
+              <p className="flex min-w-0 items-center gap-1.5 text-xs text-ink-muted" data-testid="active-file-indicator">
+                <span className="glyph-spin text-info" aria-hidden="true">◐</span>
+                <span className="shrink-0">Trenutno:</span>
+                <span className="truncate font-mono font-medium text-ink">{activeFileName}</span>
+              </p>
+            ) : null}
+          </div>
           <div
             className="h-2 overflow-hidden rounded-full bg-surface-muted"
             role="progressbar"
@@ -142,7 +169,12 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
       )}
       <div className="space-y-1">
         {visible.map((item) => (
-          <ActivityLine key={item.id} item={item} />
+          <ActivityLine
+            key={item.id}
+            item={item}
+            isLatest={item.id === latestActivity?.id}
+            isRunning={isRunning}
+          />
         ))}
       </div>
     </section>

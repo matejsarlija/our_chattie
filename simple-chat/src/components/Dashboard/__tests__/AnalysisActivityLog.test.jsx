@@ -92,7 +92,7 @@ describe('AnalysisActivityLog', () => {
     );
 
     expect(screen.getByText(/još aktivan — 34\/123/)).toBeInTheDocument();
-    expect(screen.getByText(/trenutno: Žalba\.pdf/)).toBeInTheDocument();
+    expect(screen.getByText((_, node) => node?.tagName === 'SPAN' && /trenutno:\s*Žalba\.pdf/.test(node.textContent || ''))).toBeInTheDocument();
   });
 
   test('collapses long logs behind an expand toggle', () => {
