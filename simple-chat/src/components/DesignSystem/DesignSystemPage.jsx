@@ -77,10 +77,10 @@ const SAMPLE_STAGES = [
   { key: 'discovering', label: 'Pronalaženje', completed: true, active: false },
   { key: 'grouping', label: 'Grupiranje', completed: true, active: false },
   { key: 'downloading', label: 'Preuzimanje', completed: true, active: false },
-  { key: 'extracting', label: 'Obrada dokumenata', completed: false, active: true },
-  { key: 'chunking', label: 'Segmentiranje', completed: false, active: false },
-  { key: 'retrieving', label: 'Dohvat dokaza', completed: false, active: false },
-  { key: 'reasoning', label: 'AI analiza', completed: false, active: false },
+  { key: 'extracting', label: 'Obrada dokumenata', completed: true, active: false },
+  { key: 'chunking', label: 'Segmentiranje', completed: true, active: false },
+  { key: 'retrieving', label: 'Dohvat dokaza', completed: true, active: false },
+  { key: 'reasoning', label: 'AI analiza', completed: false, active: true },
   { key: 'verifying', label: 'Provjera', completed: false, active: false },
   { key: 'complete', label: 'Završeno', completed: false, active: false },
 ];
@@ -548,7 +548,7 @@ export default function DesignSystemPage() {
             <PipelinePhases
               stages={SAMPLE_STAGES}
               runStatus="running"
-              coverage={{ analyzed: 94, total: 100, failed: 1 }}
+              coverage={{ analyzed: 99, total: 100, failed: 1 }}
               scope={{ corpus: { capturedEntries: 100 } }}
               retrieval={{ metrics: { matchCount: 24 } }}
             />
