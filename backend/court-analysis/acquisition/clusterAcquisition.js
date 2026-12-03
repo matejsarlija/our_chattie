@@ -25,6 +25,7 @@ function buildProvenanceLookups(cluster) {
                 ?? rawLink?.documentLinkId
                 ?? `${rawCaseNumber}::entry-${rawEntryIndex + 1}::doc-${rawLinkIndex + 1}`;
             byUrl.set(rawLink.url, {
+                caseNumber: rawCaseNumber && rawCaseNumber !== 'unknown' ? rawCaseNumber : null,
                 sourceEntryIndex: rawEntryIndex,
                 sourceDocumentLinkId: linkId,
                 entryDate,
@@ -41,6 +42,7 @@ function buildProvenanceLookups(cluster) {
 function tagFileProvenance(file, lookupByUrl) {
     const found = file?.url && lookupByUrl.has(file.url) ? lookupByUrl.get(file.url) : {};
     return {
+        caseNumber: file?.caseNumber ?? found.caseNumber ?? null,
         sourceEntryIndex: file?.sourceEntryIndex ?? file?.entryIndex ?? found.sourceEntryIndex ?? null,
         sourceDocumentLinkId: file?.sourceDocumentLinkId ?? file?.documentLinkId ?? found.sourceDocumentLinkId ?? null,
         entryDate: file?.entryDate ?? found.entryDate ?? null,

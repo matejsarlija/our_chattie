@@ -77,6 +77,8 @@ export function useAnalysisEvents(events) {
         id: event.id,
         kind: event.metadata.kind,
         fileName: event.metadata.fileName || null,
+        caseNumber: event.metadata.caseNumber || null,
+        entryTitle: event.metadata.entryTitle || null,
         status: event.metadata.status || null,
         done: event.metadata.done ?? null,
         failed: event.metadata.failed ?? null,

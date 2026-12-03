@@ -730,6 +730,8 @@ async function analyzeClusterDocuments(input = {}) {
             metadata: {
                 kind: 'file',
                 fileName: file.text || path.basename(file.filePath || ''),
+                caseNumber: file?.caseNumber || null,
+                entryTitle: file?.entryTitle || null,
                 docId: extra.docId || null,
                 status,
                 done: batchCounters.done,
@@ -748,6 +750,7 @@ async function analyzeClusterDocuments(input = {}) {
         }));
     };
 
+    let currentFileMeta = { caseNumber: null, entryTitle: null };
     const emitHeartbeat = () => {
         progressCallback?.({
             step: 'analyzing',
@@ -758,6 +761,8 @@ async function analyzeClusterDocuments(input = {}) {
                 failed: batchCounters.failed,
                 total,
                 currentFile: currentFileName,
+                caseNumber: currentFileMeta.caseNumber,
+                entryTitle: currentFileMeta.entryTitle,
             },
         });
     };
@@ -768,6 +773,10 @@ async function analyzeClusterDocuments(input = {}) {
         throwIfSignalAborted(signal);
         const startedAt = Date.now();
         currentFileName = file.text || path.basename(file.filePath || '');
+        currentFileMeta = {
+            caseNumber: file?.caseNumber || null,
+            entryTitle: file?.entryTitle || null,
+        };
         const preflightDoc = preflightByFile.get(file.filePath) || null;
         let contentHash = preflightDoc?.contentHash || null;
         let docId = computeStableDocId(file, contentHash);

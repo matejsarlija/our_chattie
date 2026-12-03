@@ -15,6 +15,13 @@ const formatDuration = (durationMs) => {
 const COLLAPSED_LINE_COUNT = 8;
 const STALL_WARNING_MS = 90_000;
 
+function formatFileContext({ caseNumber, entryTitle, fileName }) {
+  const parts = [];
+  if (caseNumber) parts.push(caseNumber);
+  if (entryTitle && entryTitle !== fileName) parts.push(entryTitle);
+  return parts.join(' · ');
+}
+
 function ActivityLine({ item, isLatest = false, isRunning = false }) {
   const time = formatClock(item.createdAt);
   const duration = formatDuration(item.durationMs);
@@ -22,6 +29,9 @@ function ActivityLine({ item, isLatest = false, isRunning = false }) {
   if (item.kind === 'heartbeat') {
     const counts = [item.done, item.total].every((v) => v != null) ? `${item.done}/${item.total}` : null;
     const activeNow = isRunning && isLatest;
+    const currentLabel = [item.caseNumber, item.entryTitle && item.entryTitle !== item.currentFile ? item.entryTitle : null, item.currentFile]
+      .filter(Boolean)
+      .join(' · ');
     return (
       <div className="flex items-start gap-2 text-xs text-ink-muted">
         <span
@@ -32,10 +42,10 @@ function ActivityLine({ item, isLatest = false, isRunning = false }) {
         </span>
         <span className="font-mono">
           [{time}] još aktivan{counts ? ` — ${counts} analizirano` : ''}
-          {item.currentFile ? (
+          {currentLabel ? (
             <>
               {' '}
-              (trenutno: <span className="font-medium text-ink">{item.currentFile}</span>)
+              (trenutno: <span className="font-medium text-ink">{currentLabel}</span>)
             </>
           ) : null}
         </span>
@@ -44,13 +54,20 @@ function ActivityLine({ item, isLatest = false, isRunning = false }) {
   }
 
   const ok = item.status === 'ok';
+  const primaryName = item.fileName || item.message;
+  const contextLabel = formatFileContext({
+    caseNumber: item.caseNumber,
+    entryTitle: item.entryTitle,
+    fileName: primaryName,
+  });
   return (
     <div className="flex items-start gap-2 text-xs">
       <span aria-hidden className={`select-none font-mono ${ok ? 'text-success' : 'text-danger'}`}>{ok ? '✓' : '✗'}</span>
-      <span className="font-mono text-ink-muted">
+      <span className="min-w-0 font-mono text-ink-muted">
         [{time}]{' '}
         {item.retried && <span title="ponovljeni pokušaj" className="text-warning">↻ </span>}
-        <span className="text-ink">{item.fileName || item.message}</span>
+        {contextLabel ? <span>{contextLabel} · </span> : null}
+        <span className="text-ink">{primaryName}</span>
         {duration && <span> · {duration}</span>}
         {!ok && (item.reason || item.error) && (
           <span className="text-danger"> — {item.reason || item.error}</span>
@@ -88,8 +105,14 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
   const latestCounts = [...activity].reverse().find((item) => item.total != null) || {};
   const latestWithCurrentFile = [...activity].reverse().find((item) => item.currentFile);
   const latestActivity = activity[activity.length - 1];
-  const activeFileName = isRunning && latestWithCurrentFile
-    ? latestWithCurrentFile.currentFile
+  const activeFileLabel = isRunning && latestWithCurrentFile
+    ? [
+        latestWithCurrentFile.caseNumber,
+        latestWithCurrentFile.entryTitle && latestWithCurrentFile.entryTitle !== latestWithCurrentFile.currentFile
+          ? latestWithCurrentFile.entryTitle
+          : null,
+        latestWithCurrentFile.currentFile,
+      ].filter(Boolean).join(' · ')
     : null;
   const visible = expanded ? activity : activity.slice(-COLLAPSED_LINE_COUNT);
 
@@ -144,11 +167,11 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
         <div className="mb-3">
           <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
             <p className="text-sm font-medium text-ink">{counterLine}</p>
-            {activeFileName ? (
+            {activeFileLabel ? (
               <p className="flex min-w-0 items-center gap-1.5 text-xs text-ink-muted" data-testid="active-file-indicator">
                 <span className="glyph-spin text-info" aria-hidden="true">◐</span>
                 <span className="shrink-0">Trenutno:</span>
-                <span className="truncate font-mono font-medium text-ink">{activeFileName}</span>
+                <span className="truncate font-mono font-medium text-ink">{activeFileLabel}</span>
               </p>
             ) : null}
           </div>

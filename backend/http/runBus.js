@@ -6,7 +6,7 @@ const STAGE_TO_LANE = {
   ocr: 'ocr',
   extracting: 'extract',
 };
-const ALLOWED_METADATA = ['kind', 'stage', 'done', 'failed', 'total', 'unit', 'progress', 'lanes', 'fileName', 'status', 'reasonCode', 'preflight'];
+const ALLOWED_METADATA = ['kind', 'stage', 'done', 'failed', 'total', 'unit', 'progress', 'lanes', 'fileName', 'caseNumber', 'entryTitle', 'currentFile', 'status', 'reasonCode', 'preflight'];
 
 function safeMetadata(metadata = {}) {
   return Object.fromEntries(ALLOWED_METADATA.filter((key) => metadata[key] !== undefined).map((key) => [key, metadata[key]]));
