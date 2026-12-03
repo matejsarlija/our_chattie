@@ -49,10 +49,21 @@ export default function PipelinePhases({ stages, isErrored = false, runStatus, c
   const failed = isNum(coverage?.failed) ? coverage.failed : null;
   const matches = isNum(retrieval?.metrics?.matchCount) ? retrieval.metrics.matchCount : null;
 
-  /** A phase is done when every one of its stages is completed. */
+  const terminalStatus = String(runStatus || '').toLowerCase();
+  const statusInfo = runStatus ? resolveRunStatus(terminalStatus) : null;
+  const isTerminalFailure = isErrored || ['error', 'failed', 'cancelled', 'canceled', 'interrupted', 'aborted'].includes(terminalStatus);
+  const isTerminalSuccess = ['done', 'completed', 'complete', 'success', 'partial'].includes(terminalStatus);
+  const isRunTerminal = isTerminalSuccess || isTerminalFailure;
+
+  /** A phase is done when every one of its stages is completed (or the run finished cleanly). */
   const phaseState = (phase) => {
     const members = phase.stages.map((key) => byKey.get(key)).filter(Boolean);
     if (!members.length) return 'pending';
+    if (isRunTerminal) {
+      if (['done', 'completed', 'complete', 'success'].includes(terminalStatus)) return 'done';
+      if (members.every((member) => member.completed || member.active)) return 'done';
+      return 'pending';
+    }
     if (members.some((member) => member.active)) return 'active';
     if (members.every((member) => member.completed)) return 'done';
     return 'pending';
@@ -75,10 +86,6 @@ export default function PipelinePhases({ stages, isErrored = false, runStatus, c
   const stageNames = (phase) =>
     phase.stages.map((key) => byKey.get(key)?.label).filter(Boolean).join(' · ');
 
-  const terminalStatus = String(runStatus || '').toLowerCase();
-  const statusInfo = runStatus ? resolveRunStatus(terminalStatus) : null;
-  const isTerminalFailure = isErrored || ['error', 'failed', 'cancelled', 'canceled', 'interrupted', 'aborted'].includes(terminalStatus);
-  const isTerminalSuccess = ['done', 'completed', 'complete', 'success', 'partial'].includes(terminalStatus);
   const heading = statusInfo
     ? statusInfo.label
     : isTerminalFailure
@@ -130,7 +137,7 @@ export default function PipelinePhases({ stages, isErrored = false, runStatus, c
                         : 'bg-surface-muted text-ink-muted'
                 }`}
               >
-                <span className={state === 'active' ? 'glyph-spin' : undefined}>{glyph}</span>
+                <span className={state === 'active' && !isRunTerminal ? 'glyph-spin' : undefined}>{glyph}</span>
               </span>
               <div className="min-w-0">
                 <div className={`text-sm ${state === 'pending' ? 'text-ink-muted' : 'text-ink'}`}>
