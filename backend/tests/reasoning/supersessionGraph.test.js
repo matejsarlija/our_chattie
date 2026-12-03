@@ -38,4 +38,34 @@ describe('supersessionGraph', () => {
         expect(graph.activeFrontierDocIds).toEqual(['new']);
         expect(graph.currentState[0].snapshot.amounts[0].amount).toBe(2);
     });
+
+    test('separates Croatian ordinal distribution rounds and ignores passive citations', () => {
+        expect(deriveTrackKey({ fileName: '1. djelomična dioba I. viši isplatni red' }))
+            .toBe('djelomicna_1|I_visi_red|none|all');
+        expect(deriveTrackKey({ fileName: '1. djelomična dioba I. viši red', summary: 'I. viši red' }))
+            .toBe('djelomicna_1|I_visi_red|none|all');
+        expect(deriveTrackKey({ fileName: '2. djelomična dioba, I. viši red' }))
+            .toBe('djelomicna_2|I_visi_red|none|all');
+        expect(deriveTrackKey({ fileName: 'Završna dioba II. viši red' }))
+            .toBe('zavrsna|II_visi_red|none|all');
+
+        const graph = buildSupersessionGraph([
+            {
+                id: 'ruling',
+                docId: 'ruling',
+                fileName: 'Rješenje o tražbinama',
+                proceduralEvents: [{ filingReference: 'St-2/2013-50' }],
+                amounts: [{ claimRegistryNumber: '1', description: 'Priznata tražbina', amount: 500, currency: 'EUR' }],
+            },
+            {
+                id: 'podnesak',
+                docId: 'podnesak',
+                fileName: 'Podnesak vjerovnika',
+                proceduralEvents: [{ filingReference: 'St-2/2013-51', citedFilingReferences: ['St-2/2013-50'] }],
+                amounts: [],
+            },
+        ]);
+        expect(graph.edges).toEqual([]);
+        expect(graph.activeFrontierDocIds).toEqual(expect.arrayContaining(['ruling', 'podnesak']));
+    });
 });

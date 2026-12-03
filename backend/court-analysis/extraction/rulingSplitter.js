@@ -2,12 +2,16 @@
 
 const LEGAL_REMEDY = /(?:^|\n)\s*(?:Uputa\s+o\s+pravnom\s+lijeku|Pouka\s+o\s+pravnom\s+lijeku)\b[\s\S]*$/i;
 const DISPOSITION = /(?:^|\n)\s*(?:I\s*Z\s*R\s*E\s*K\s*A|IZREKA)\s*:?\s*/i;
+const HEADING_DISPOSITION = /(?:^|\n)[ \t]*(?:R\s*J\s*E\s*[ŠS]\s*E\s*N\s*J\s*E|P\s*R\s*E\s*S\s*U\s*D\s*A|Z\s*A\s*K\s*L\s*J\s*U\s*[ČC]\s*A\s*K)[ \t]*:?(?:[ \t]*\n+|\s+$)/iu;
 const REASONS = /(?:^|\n)\s*(?:O\s*B\s*R\s*A\s*Z\s*L\s*O\s*Ž\s*E\s*N\s*J\s*E|OBRAZLOŽENJE|OBRAZLOZENJE)\s*:?\s*/i;
 
 function splitCroatianRuling(text) {
     const source = String(text || '').replace(LEGAL_REMEDY, '').trim();
-    const izreka = source.match(DISPOSITION);
     const obrazlozenje = source.match(REASONS);
+    const explicitIzreka = source.match(DISPOSITION);
+    const headingMatch = !explicitIzreka ? source.match(HEADING_DISPOSITION) : null;
+    const izreka = explicitIzreka
+        || (headingMatch && (!obrazlozenje || headingMatch.index < obrazlozenje.index) ? headingMatch : null);
     const sections = [];
     if (!izreka && !obrazlozenje) {
         return { text: `[ZAGLAVLJE]\n${source}`, sections: [{ type: 'header', text: source }] };

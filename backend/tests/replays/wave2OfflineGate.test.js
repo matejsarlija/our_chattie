@@ -8,9 +8,32 @@ const { collectFlows } = require('../../court-analysis/reasoning/ledger/flow');
 const { reconcileFlows } = require('../../court-analysis/reasoning/ledger/reconciliation');
 
 function projectHundredEntrySpend() {
+    const sampleDocs = [
+        ...Array.from({ length: 18 }, (_, i) => ({
+            entryTitle: `Dostavnica ${i + 1}`, fileName: `dostavnica_${i + 1}.pdf`, pageCount: 1, docClass: 'scanned_full', page1Text: '',
+        })),
+        ...Array.from({ length: 12 }, (_, i) => ({
+            entryTitle: `Poziv na ročište ${i + 1}`, fileName: `poziv_${i + 1}.pdf`, pageCount: 1, docClass: 'digital_text', page1Text: 'Poziv na ročište',
+        })),
+        ...Array.from({ length: 10 }, (_, i) => ({
+            entryTitle: `Diobeni popis ${i + 1}`, fileName: `diobeni_${i + 1}.pdf`, pageCount: 12, docClass: 'digital_text', page1Text: 'Diobeni popis',
+        })),
+        ...Array.from({ length: 35 }, (_, i) => ({
+            entryTitle: `Rješenje ${i + 1}`, fileName: `rjesenje_${i + 1}.pdf`, pageCount: 3, docClass: 'digital_text', page1Text: 'RJEŠENJE',
+        })),
+        ...Array.from({ length: 25 }, (_, i) => ({
+            entryTitle: `Podnesak i ugovor ${i + 1}`, fileName: `podnesak_${i + 1}.pdf`, pageCount: 4, docClass: 'digital_text', page1Text: 'Ugovor o ustupu tražbine',
+        })),
+    ];
+    const llmDocs = sampleDocs.filter((doc) => {
+        const lane = classifyDocLane(doc);
+        if (lane === DOC_LANES.NOISE_ATTACHMENT || lane === DOC_LANES.ADMIN_NOTICE) return false;
+        if (lane === DOC_LANES.CREDITOR_SCHEDULE && doc.docClass === 'digital_text') return false;
+        return true;
+    });
     const rates = { inputUsdPerMillion: 0.30, outputUsdPerMillion: 1.20 };
     const tokens = {
-        extraction: { input: 100 * 2500, output: 100 * 400 },
+        extraction: { input: llmDocs.length * 2500, output: llmDocs.length * 400 },
         synthesis: { input: 20000, output: 5000 },
     };
     const cost = ({ input, output }) => (input * rates.inputUsdPerMillion + output * rates.outputUsdPerMillion) / 1_000_000;
@@ -19,6 +42,7 @@ function projectHundredEntrySpend() {
     return {
         rates,
         tokens,
+        llmDocCount: llmDocs.length,
         extractionUsd,
         synthesisUsd,
         llmUsd: extractionUsd + synthesisUsd,
@@ -63,7 +87,8 @@ describe('Wave 2 offline replay and spend gate', () => {
 
     test('projects 100-entry extraction and synthesis below $0.25, excluding cold OCR fees', () => {
         const projection = projectHundredEntrySpend();
-        expect(projection.extractionUsd).toBeCloseTo(0.123, 10);
+        expect(projection.llmDocCount).toBe(60);
+        expect(projection.extractionUsd).toBeCloseTo(0.0738, 10);
         expect(projection.synthesisUsd).toBeCloseTo(0.012, 10);
         expect(projection.llmUsd).toBeLessThan(0.25);
         expect(projection.coldOcrUsd).toBeCloseTo(0.2, 10);

@@ -21,13 +21,13 @@ const sourceTextFor = (analysis) => [
 
 function deriveTrackKey(analysis = {}) {
     const normalized = normalizeText(sourceTextFor(analysis));
-    const distribution = /djelomicn(?:i|a)\s+(?:dioba\s*)?1\b/.test(normalized) ? 'djelomicna_1'
-        : /djelomicn(?:i|a)\s+(?:dioba\s*)?2\b/.test(normalized) ? 'djelomicna_2'
-            : /zavrsn(?:i|a)\s+racun/.test(normalized) ? 'zavrsna'
-                : /naknadn(?:a|i)\s+(?:dioba|namirenje)/.test(normalized) ? 'naknadna' : 'snapshot';
-    const rank = /ii\.?\s+visi\s+red|drugi\s+visi\s+red/.test(normalized) ? 'II_visi_red'
-        : /i\.?\s+visi\s+red|prvi\s+visi\s+red/.test(normalized) ? 'I_visi_red'
-            : /nizi\s+red/.test(normalized) ? 'nizi_red' : 'unclassified';
+    const distribution = /(?:\b(?:1\.?|prva|prvi)\s+djelomicn(?:a|i)\s+diob\w*|\bdjelomicn(?:a|i)\s+(?:dioba\s*)?1\b)/.test(normalized) ? 'djelomicna_1'
+        : /(?:\b(?:2\.?|druga|drugi)\s+djelomicn(?:a|i)\s+diob\w*|\bdjelomicn(?:a|i)\s+(?:dioba\s*)?2\b)/.test(normalized) ? 'djelomicna_2'
+            : /\bzavrsn(?:i|a)\s+(?:racun\w*|diob\w*)/.test(normalized) ? 'zavrsna'
+                : /\bnaknadn(?:a|i)\s+(?:diob\w*|namirenj\w*)/.test(normalized) ? 'naknadna' : 'snapshot';
+    const rank = /\b(?:ii\.?|drugi)\s+vis\w+\s+(?:isplatn\w+\s+)?red/.test(normalized) ? 'II_visi_red'
+        : /\b(?:i\.?|prvi)\s+vis\w+\s+(?:isplatn\w+\s+)?red/.test(normalized) ? 'I_visi_red'
+            : /\bniz\w+\s+(?:isplatn\w+\s+)?red/.test(normalized) ? 'nizi_red' : 'unclassified';
     const hearingMatch = normalized.match(/posebno\s+ispitno\s+rocist.{0,50}?(\d{1,2}[.\-/]\d{1,2}[.\-/]\d{4}|\d{4}-\d{2}-\d{2})/);
     const hearing = hearingMatch ? `posebno_ispitno_rociste:${hearingMatch[1].replace(/[.\/]/g, '-')}` : 'none';
     const parcelMatch = normalized.match(/(?:k\.?\s*o\.?\s*([\p{L}\d -]+))?.{0,80}?(?:zk\.?\s*ul\.?|zemljisn(?:a|e)\s+knjig.{0,15}ulozak)\s*(\d+[\w/-]*)/u);
@@ -120,17 +120,39 @@ function buildSupersessionGraph(analyses = []) {
             fromDocId: from.docId, toDocId: to.docId, type, details,
         });
     };
+    const SUPERSESSION_EVENT_RE = /supersed|replac|novi|dopun/i;
+    const SUPERSESSION_TEXT_RE = /\b(?:zamjenjuje|stavlja\s+izvan\s+snage|novi\s+diobeni|dopunjeni\s+diobeni|diobeni\s+popis\s+novi|nov[ia]\s+(?:popis|racun))\b/;
+    const DEFAULT_TRACK_KEY = 'snapshot|unclassified|none|all';
     for (const document of documents) {
         for (const event of document.events) {
             const eventType = String(event?.eventType || '').toLowerCase();
             const outcome = String(event?.outcome || event?.statedOutcome || '').toLowerCase();
-            let edgeType = /appeal/.test(eventType) ? 'appeals'
-                : /appellate-decision/.test(eventType) && /overturn/.test(outcome) ? 'overturns'
-                    : /appellate-decision/.test(eventType) && /upheld/.test(outcome) ? 'upholds'
-                        : /ispravak/.test(document.text) ? 'amends' : 'supersedes';
-            const refs = [event?.targetFilingReference, ...(event?.referencedFilingReferences || []), ...(event?.citedFilingReferences || [])]
-                .map(normalizedRef).filter(Boolean);
-            for (const ref of refs) addEdge(document, byReference.get(ref), edgeType, { reference: ref, eventType: event?.eventType || null, outcome: outcome || null });
+            if (/appeal/.test(eventType)) {
+                const refs = [event?.targetFilingReference, ...(event?.referencedFilingReferences || []), ...(event?.citedFilingReferences || [])]
+                    .map(normalizedRef).filter(Boolean);
+                for (const ref of refs) addEdge(document, byReference.get(ref), 'appeals', { reference: ref, eventType: event?.eventType || null, outcome: outcome || null });
+                continue;
+            }
+            if (/appellate-decision/.test(eventType) && (/overturn/.test(outcome) || /upheld/.test(outcome))) {
+                const type = /overturn/.test(outcome) ? 'overturns' : 'upholds';
+                const refs = [event?.targetFilingReference, ...(event?.referencedFilingReferences || []), ...(event?.citedFilingReferences || [])]
+                    .map(normalizedRef).filter(Boolean);
+                for (const ref of refs) addEdge(document, byReference.get(ref), type, { reference: ref, eventType: event?.eventType || null, outcome: outcome || null });
+                continue;
+            }
+            if (/ispravak/.test(document.text)) {
+                const refs = [event?.targetFilingReference, ...(event?.referencedFilingReferences || []), ...(event?.citedFilingReferences || [])]
+                    .map(normalizedRef).filter(Boolean);
+                for (const ref of refs) addEdge(document, byReference.get(ref), 'amends', { reference: ref, eventType: event?.eventType || null, outcome: outcome || null });
+                continue;
+            }
+            const targetRef = normalizedRef(event?.targetFilingReference);
+            if (!targetRef) continue;
+            const targetDoc = byReference.get(targetRef);
+            const sameSpecificTrack = Boolean(targetDoc && document.trackKey === targetDoc.trackKey && document.trackKey !== DEFAULT_TRACK_KEY);
+            if (SUPERSESSION_EVENT_RE.test(eventType) || SUPERSESSION_TEXT_RE.test(document.text) || sameSpecificTrack) {
+                addEdge(document, targetDoc, 'supersedes', { reference: targetRef, eventType: event?.eventType || null, outcome: outcome || null });
+            }
         }
         const explicit = [document.analysis.supersedes, ...(document.analysis.amounts || []).map((row) => row?.supersedes), ...(document.analysis.propertyFlow || []).map((row) => row?.supersedes)]
             .flat().map(normalizedRef).filter(Boolean);
