@@ -3,6 +3,25 @@ import Button from '../ui/Button';
 import Callout from '../ui/Callout';
 import { useDocketSearch } from '../../hooks/useDocketSearch';
 
+function renderSnippet(snippet) {
+  if (!snippet || typeof snippet !== 'string') return null;
+  const parts = snippet.split(/(<mark>.*?<\/mark>)/gi);
+  return parts.map((part, idx) => {
+    const match = part.match(/^<mark>(.*?)<\/mark>$/i);
+    if (match) {
+      return (
+        <mark
+          key={`m-${idx}`}
+          className="rounded-sm bg-warning-surface px-0.5 font-medium text-ink"
+        >
+          {match[1]}
+        </mark>
+      );
+    }
+    return <span key={`t-${idx}`}>{part}</span>;
+  });
+}
+
 function formatPages(pageNumbers) {
   if (!Array.isArray(pageNumbers) || pageNumbers.length === 0) return null;
   const nums = [...new Set(pageNumbers.filter((n) => Number.isFinite(Number(n))).map(Number))].sort((a, b) => a - b);
@@ -128,7 +147,9 @@ export default function DocketSearchPanel({ runId, onOpenEvidence }) {
                     ) : null}
                   </div>
                   {snippet ? (
-                    <p className="mt-2 text-sm leading-relaxed text-ink-muted">{snippet}</p>
+                    <p className="mt-2 text-sm leading-relaxed text-ink-muted">
+                      {renderSnippet(snippet)}
+                    </p>
                   ) : null}
                 </li>
               );

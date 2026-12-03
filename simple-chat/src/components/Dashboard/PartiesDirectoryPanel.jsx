@@ -2,12 +2,35 @@ import Card from '../ui/Card';
 import Badge from '../ui/Badge';
 import Input from '../ui/Input';
 import Button from '../ui/Button';
+import { formatEur } from '../ui/format';
 import { useRunParties } from '../../hooks/useRunParties';
 
-function formatEur(value) {
+const ROLE_LABELS = {
+  duznik: 'Dužnik',
+  dužnik: 'Dužnik',
+  vjerovnik: 'Vjerovnik',
+  stecajni_upravitelj: 'Stečajni upravitelj',
+  bivsi_stecajni_upravitelj: 'Bivši stečajni upravitelj',
+  platitelj: 'Platitelj',
+  primatelj: 'Primatelj',
+  prenositelj: 'Prenositelj',
+  stjecatelj: 'Stjecatelj',
+  kupac: 'Kupac',
+  prodavatelj: 'Prodavatelj',
+  sud: 'Sud',
+};
+
+function formatRoleLabel(role) {
+  const raw = String(role || '').trim();
+  const key = raw.toLowerCase();
+  if (ROLE_LABELS[key]) return ROLE_LABELS[key];
+  return raw.replace(/_/g, ' ');
+}
+
+function formatPartyEur(value) {
   const num = Number(value);
-  if (!Number.isFinite(num)) return '-';
-  return `${num.toLocaleString('hr-HR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} EUR`;
+  if (!Number.isFinite(num)) return '—';
+  return formatEur(num);
 }
 
 export default function PartiesDirectoryPanel({ runId }) {
@@ -28,20 +51,32 @@ export default function PartiesDirectoryPanel({ runId }) {
 
   return (
     <Card className="p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="sec-title">Puni imenik stranaka i vjerovnika ({total})</h2>
+          <p className="eyebrow">Imenik stranaka</p>
+          <h2 className="sec-title mt-0.5">Puni imenik stranaka i vjerovnika ({total})</h2>
           <p className="mt-0.5 text-sm text-ink-muted">
-            Kanonizirani sudionici iz SQLite registra (izvan sažetka prvih 60)
+            Kanonizirani sudionici i povezani iznosi iz baze predmeta
           </p>
         </div>
-        <Input
-          aria-label="Pretraži imenik stranaka"
-          placeholder="Ime stranke ili OIB…"
-          value={filters.search}
-          onChange={(e) => setFilter('search', e.target.value)}
-          className="w-56"
-        />
+        {total > 0 || filters.search ? (
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <div className="min-w-0 flex-1 sm:w-64 sm:flex-initial">
+              <Input
+                type="search"
+                aria-label="Pretraži imenik stranaka"
+                placeholder="Ime stranke ili OIB…"
+                value={filters.search}
+                onChange={(e) => setFilter('search', e.target.value)}
+              />
+            </div>
+            {filters.search ? (
+              <Button variant="ghost" size="sm" onClick={() => setFilter('search', '')}>
+                Očisti
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {loading ? (
@@ -68,7 +103,7 @@ export default function PartiesDirectoryPanel({ runId }) {
                   <span className="text-sm font-medium text-ink">{party.canonicalName}</span>
                   {party.oib ? <Badge tone="neutral">OIB {party.oib}</Badge> : null}
                   {(Array.isArray(party.roles) ? party.roles : []).slice(0, 3).map((role) => (
-                    <Badge key={`${party.partyId}:${role}`} tone="info">{role}</Badge>
+                    <Badge key={`${party.partyId}:${role}`} tone="info">{formatRoleLabel(role)}</Badge>
                   ))}
                 </div>
                 {Array.isArray(party.aliases) && party.aliases.length > 0 ? (
@@ -77,16 +112,16 @@ export default function PartiesDirectoryPanel({ runId }) {
                   </p>
                 ) : null}
               </div>
-              <div className="text-right text-xs">
-                <p className="font-medium text-ink">{formatEur(party.activeClaimTotalEur)}</p>
-                <p className="text-ink-muted">{party.factCount ?? 0} činjenica</p>
+              <div className="shrink-0 text-right text-xs">
+                <p className="num font-medium text-ink">{formatPartyEur(party.activeClaimTotalEur)}</p>
+                <p className="tabular-nums text-ink-muted">{party.factCount ?? 0} činjenica</p>
               </div>
             </div>
           ))}
 
           {total > limit ? (
-            <div className="flex items-center justify-between border-t border-line pt-3 text-xs text-ink-muted">
-              <span>Prikaz {offset + 1}–{offset + parties.length} od {total}</span>
+            <nav aria-label="Navigacija stranica imenika" className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs text-ink-muted">
+              <span className="tabular-nums">Prikaz {offset + 1}–{offset + parties.length} od {total}</span>
               <div className="flex gap-2">
                 <Button variant="secondary" size="sm" onClick={prevPage} disabled={!hasPrev}>
                   Prethodna
@@ -95,7 +130,7 @@ export default function PartiesDirectoryPanel({ runId }) {
                   Sljedeća
                 </Button>
               </div>
-            </div>
+            </nav>
           ) : null}
         </div>
       )}

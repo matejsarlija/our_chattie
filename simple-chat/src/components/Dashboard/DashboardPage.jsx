@@ -26,8 +26,8 @@ function TableSkeleton() {
       aria-hidden="true"
     >
       <div className="bg-surface-muted px-4 py-3 grid grid-cols-[38fr_20fr_17fr_13fr_12fr] gap-4">
-        {['w-20', 'w-14', 'w-16', 'w-20', 'w-12'].map((w) => (
-          <div key={w} className={`skeleton h-3 ${w}`} />
+        {['w-20', 'w-14', 'w-16', 'w-20', 'w-12'].map((w, idx) => (
+          <div key={`${w}-${idx}`} className={`skeleton h-3 ${w}`} />
         ))}
       </div>
       <div className="divide-y divide-line">

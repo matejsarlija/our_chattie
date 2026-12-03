@@ -345,9 +345,11 @@ export default function AnalysisRunDetailPage() {
                   Osvježi
                 </Button>
               ) : null}
-              <Button variant="secondary" size="sm" onClick={() => window.print()}>
-                Ispis sažetka
-              </Button>
+              {run ? (
+                <Button variant="secondary" size="sm" onClick={() => window.print()}>
+                  Ispis sažetka
+                </Button>
+              ) : null}
             </div>
           </div>
           <LiveRunControlBar run={run} lanes={lanes} isRunning={isRunning} onRefresh={refresh} />

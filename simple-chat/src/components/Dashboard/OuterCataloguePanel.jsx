@@ -38,12 +38,20 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
   const catalog = useRunCatalog(runId, { limit: 25, enabled: Boolean(runId) });
   const revisions = useRunRevisions(runId, { limit: 20, enabled: Boolean(runId) });
 
+  const hasActiveCatalogFilters = Boolean(
+    catalog.filters.search
+    || catalog.filters.docLane
+    || catalog.filters.isActiveHead !== undefined,
+  );
+  const showCatalogControls = catalog.total > 0 || hasActiveCatalogFilters;
+
   return (
     <div className="space-y-4">
       <Card className="p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h2 className="sec-title">Lanci revizija i izmjene</h2>
+            <p className="eyebrow">Vanjski katalog</p>
+            <h2 className="sec-title mt-0.5">Lanci revizija i izmjene</h2>
             <p className="mt-0.5 text-sm text-ink-muted">
               Bi-temporalni slijed podnesaka, ispravaka i žalbi ({revisions.total} izmjena)
             </p>
@@ -81,16 +89,19 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                   className="rounded-lg border border-line bg-surface p-3.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone="info">{edgeLabel}</Badge>
-                      <Badge tone="warning">{deltaText}</Badge>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <Badge>{edgeLabel}</Badge>
+                      <span className="pill pill-warn whitespace-normal text-left">
+                        <span aria-hidden="true">Δ</span>
+                        <span>{deltaText}</span>
+                      </span>
                     </div>
-                    <span className="text-xs text-ink-muted">{item.trackKey}</span>
+                    <span className="break-all font-mono text-xs text-ink-muted">{item.trackKey}</span>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-                    <span>
-                      Osnova: <code className="text-ink">{String(item.baseDocId || '').slice(0, 12)}</code> → Nova:{' '}
-                      <code className="text-ink">{String(item.docId || '').slice(0, 12)}</code>
+                    <span className="min-w-0 break-words">
+                      Osnova: <code className="font-mono text-ink">{String(item.baseDocId || '').slice(0, 12)}</code> → Nova:{' '}
+                      <code className="font-mono text-ink">{String(item.docId || '').slice(0, 12)}</code>
                     </span>
                     {onOpenEvidence ? (
                       <Button
@@ -110,8 +121,8 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
               );
             })}
             {revisions.total > revisions.limit ? (
-              <div className="flex items-center justify-between border-t border-line pt-3 text-xs text-ink-muted">
-                <span>Ukupno {revisions.total} izmjena</span>
+              <nav aria-label="Navigacija stranica revizija" className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs text-ink-muted">
+                <span className="tabular-nums">Ukupno {revisions.total} izmjena</span>
                 <div className="flex gap-2">
                   <Button variant="secondary" size="sm" onClick={revisions.prevPage} disabled={!revisions.hasPrev}>
                     Prethodna
@@ -120,36 +131,47 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                     Sljedeća
                   </Button>
                 </div>
-              </div>
+              </nav>
             ) : null}
           </div>
         )}
       </Card>
 
       <Card className="p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="sec-title">Katalog dokumenata ({catalog.total})</h2>
+            <p className="eyebrow">Indeks spisa</p>
+            <h2 className="sec-title mt-0.5">Katalog dokumenata ({catalog.total})</h2>
             <p className="mt-0.5 text-sm text-ink-muted">
               Kompletan indeks obrađenih i klasificiranih sudskih dokumenata
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              aria-label="Pretraži katalog dokumenata"
-              placeholder="Pretraži naziv ili broj spisa…"
-              value={catalog.filters.search}
-              onChange={(e) => catalog.setFilter('search', e.target.value)}
-              className="w-56"
-            />
-            <Button
-              variant={catalog.filters.isActiveHead === true ? 'primary' : 'secondary'}
-              size="sm"
-              onClick={() => catalog.setFilter('isActiveHead', catalog.filters.isActiveHead === true ? undefined : true)}
-            >
-              Samo aktivne verzije
-            </Button>
-          </div>
+          {showCatalogControls ? (
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="min-w-0 flex-1 sm:w-64 sm:flex-initial">
+                <Input
+                  type="search"
+                  aria-label="Pretraži katalog dokumenata"
+                  placeholder="Pretraži naziv ili broj spisa…"
+                  value={catalog.filters.search}
+                  onChange={(e) => catalog.setFilter('search', e.target.value)}
+                />
+              </div>
+              {catalog.filters.search ? (
+                <Button variant="ghost" size="sm" onClick={() => catalog.setFilter('search', '')}>
+                  Očisti
+                </Button>
+              ) : null}
+              <Button
+                variant={catalog.filters.isActiveHead === true ? 'primary' : 'secondary'}
+                size="sm"
+                aria-pressed={catalog.filters.isActiveHead === true}
+                onClick={() => catalog.setFilter('isActiveHead', catalog.filters.isActiveHead === true ? undefined : true)}
+              >
+                Samo aktivne verzije
+              </Button>
+            </div>
+          ) : null}
         </div>
 
         {catalog.loading ? (
@@ -162,7 +184,9 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
           </p>
         ) : catalog.documents.length === 0 ? (
           <p className="mt-3 text-sm text-ink-muted" data-testid="catalog-empty">
-            Nema dokumenata u katalogu za odabrane filtere.
+            {hasActiveCatalogFilters
+              ? 'Nema dokumenata u katalogu za odabrane filtere.'
+              : 'Katalog dokumenata nije generiran za ovu analizu (starija obrada ili nema klasificiranih spisa).'}
           </p>
         ) : (
           <div className="mt-4 space-y-2" data-testid="catalog-list">
@@ -180,13 +204,16 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                       <Badge tone="neutral">{DOC_LANE_LABELS[doc.docLane] || doc.docLane}</Badge>
                     ) : null}
                     {doc.isActiveHead ? (
-                      <Badge tone="success">Aktivna verzija</Badge>
+                      <Badge tone="success">
+                        <span className="text-success" aria-hidden="true">✓</span>
+                        Aktivna verzija
+                      </Badge>
                     ) : (
                       <Badge tone="neutral">Povijesna verzija</Badge>
                     )}
                   </div>
-                  <p className="mt-1 text-xs text-ink-muted">
-                    {doc.filingReference || '-'} · {doc.date || 'Nedatirano'} · {doc.trackKey}
+                  <p className="mt-1 break-words text-xs text-ink-muted">
+                    {doc.filingReference || '-'} · {doc.date || 'Nedatirano'} · <span className="font-mono">{doc.trackKey}</span>
                   </p>
                 </div>
                 {onOpenEvidence ? (
@@ -206,8 +233,8 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
               </div>
             ))}
             {catalog.total > catalog.limit ? (
-              <div className="flex items-center justify-between border-t border-line pt-3 text-xs text-ink-muted">
-                <span>
+              <nav aria-label="Navigacija stranica kataloga" className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs text-ink-muted">
+                <span className="tabular-nums">
                   Prikaz {catalog.offset + 1}–{catalog.offset + catalog.documents.length} od {catalog.total}
                 </span>
                 <div className="flex gap-2">
@@ -218,7 +245,7 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                     Sljedeća
                   </Button>
                 </div>
-              </div>
+              </nav>
             ) : null}
           </div>
         )}

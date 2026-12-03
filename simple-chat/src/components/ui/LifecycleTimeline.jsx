@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import Button from './Button';
 import { formatEur, formatDate } from './format';
 import { collapseStageRuns, duplicationSummary, normalizeEventDate } from './collapseRuns';
 
@@ -139,7 +140,7 @@ function StageRecords({ records }) {
               {isNum(record?.value) ? <span>· {formatAmount(record.value, record.currency)}</span> : null}
             </div>
             {record?.fileName || sourceProvenance(record) ? (
-              <div className="mt-0.5 break-all font-mono text-[11px]">
+              <div className="mt-0.5 break-words font-mono text-xs">
                 {[record?.fileName ? String(record.fileName).split(/[\\/]/).pop() : null, sourceProvenance(record)]
                   .filter(Boolean).join(' · ')}
               </div>
@@ -150,10 +151,10 @@ function StageRecords({ records }) {
       </ol>
       {records.length > DETAIL_PAGE_SIZE ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-xs text-ink-muted">
-          <span>Prikaz {start + 1}–{start + visibleRecords.length} od {records.length} zapisa</span>
+          <span className="tabular-nums">Prikaz {start + 1}–{start + visibleRecords.length} od {records.length} zapisa</span>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setPage((value) => value - 1)} disabled={page === 0} className="rounded border border-line-control px-2 py-1 text-ink disabled:opacity-50">Prethodna</button>
-            <button type="button" onClick={() => setPage((value) => value + 1)} disabled={start + visibleRecords.length >= records.length} className="rounded border border-line-control px-2 py-1 text-ink disabled:opacity-50">Sljedeća</button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page === 0}>Prethodna</Button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value + 1)} disabled={start + visibleRecords.length >= records.length}>Sljedeća</Button>
           </div>
         </div>
       ) : null}
@@ -231,7 +232,7 @@ function EventRow({ group }) {
             <StageRecords records={records} />
           </details>
         ) : stage?.fileName || sourceProvenance(stage) ? (
-          <div className="mt-1.5 break-all font-mono text-[11px] text-ink-muted">
+          <div className="mt-1.5 break-words font-mono text-xs text-ink-muted">
             {[stage?.fileName ? String(stage.fileName).split(/[\\/]/).pop() : null, sourceProvenance(stage)]
               .filter(Boolean).join(' · ')}
           </div>
@@ -270,10 +271,10 @@ function EventList({ groups }) {
       </ol>
       {groups.length > GROUPS_PER_PAGE ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-xs text-ink-muted">
-          <span>Prikaz {start + 1}–{start + visibleGroups.length} od {groups.length} grupa</span>
+          <span className="tabular-nums">Prikaz {start + 1}–{start + visibleGroups.length} od {groups.length} grupa</span>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setPage((value) => value - 1)} disabled={page === 0} className="rounded border border-line-control px-2 py-1 text-ink disabled:opacity-50">Prethodna</button>
-            <button type="button" onClick={() => setPage((value) => value + 1)} disabled={start + visibleGroups.length >= groups.length} className="rounded border border-line-control px-2 py-1 text-ink disabled:opacity-50">Sljedeća</button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page === 0}>Prethodna</Button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value + 1)} disabled={start + visibleGroups.length >= groups.length}>Sljedeća</Button>
           </div>
         </div>
       ) : null}
@@ -406,7 +407,7 @@ export default function LifecycleTimeline({ valueChanges = [], sourceDocuments =
                       <span key={source.key}>
                         {sourceIndex > 0 ? ', ' : ''}
                         {source.url ? (
-                          <a href={source.url} target="_blank" rel="noreferrer" className="font-medium text-accent underline underline-offset-2">
+                          <a href={source.url} target="_blank" rel="noreferrer" className="rounded-sm font-medium text-accent underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
                             {[source.fileName, source.provenance].filter(Boolean).join(' · ')}
                           </a>
                         ) : [source.fileName, source.provenance].filter(Boolean).join(' · ')}
@@ -452,13 +453,13 @@ export default function LifecycleTimeline({ valueChanges = [], sourceDocuments =
       })}
 
       {pageCount > 1 ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-muted">
-          <span>Prikaz {start + 1}–{start + visibleChanges.length} od {changes.length} tražbina</span>
+        <nav aria-label="Navigacija stranica tražbina" className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-muted">
+          <span className="tabular-nums">Prikaz {start + 1}–{start + visibleChanges.length} od {changes.length} tražbina</span>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setPage((value) => value - 1)} disabled={page === 0} className="rounded-md border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50">Prethodna</button>
-            <button type="button" onClick={() => setPage((value) => value + 1)} disabled={page >= pageCount - 1} className="rounded-md border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50">Sljedeća</button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page === 0}>Prethodna</Button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value + 1)} disabled={page >= pageCount - 1}>Sljedeća</Button>
           </div>
-        </div>
+        </nav>
       ) : null}
     </section>
   );

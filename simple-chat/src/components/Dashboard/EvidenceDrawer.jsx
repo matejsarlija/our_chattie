@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import Sheet from '../ui/Sheet';
 import Callout from '../ui/Callout';
 
@@ -72,6 +72,14 @@ export default function EvidenceDrawer({
     () => findQuoteRange(chunk?.text, activeContext),
     [chunk?.text, activeContext],
   );
+  const markRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen || !range || !markRef.current) return;
+    if (typeof markRef.current.scrollIntoView === 'function') {
+      markRef.current.scrollIntoView({ block: 'center', behavior: 'auto' });
+    }
+  }, [isOpen, chunk?.id, range]);
 
   return (
     <Sheet
@@ -121,7 +129,10 @@ export default function EvidenceDrawer({
                 {range ? (
                   <>
                     {chunk.text.slice(0, range.start)}
-                    <mark className="rounded-sm border-b-2 border-warning bg-warning-surface px-1 py-0.5 font-semibold text-ink">
+                    <mark
+                      ref={markRef}
+                      className="rounded-sm border-b-2 border-warning bg-warning-surface px-1 py-0.5 font-semibold text-ink"
+                    >
                       {chunk.text.slice(range.start, range.end)}
                     </mark>
                     {chunk.text.slice(range.end)}
