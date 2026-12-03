@@ -76,14 +76,15 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
   const visible = expanded ? activity : activity.slice(-COLLAPSED_LINE_COUNT);
 
   const showCounterHeader = headerCounter !== null && headerCounter !== undefined;
+  const counterDone = showCounterHeader && Number.isFinite(Number(headerCounter.done)) ? Number(headerCounter.done) : 0;
   const counterTotal = showCounterHeader ? headerCounter.total : null;
   const counterKnownValue = showCounterHeader && counterKnown && Number.isFinite(counterTotal);
   const counterPercent = counterKnownValue
-    ? Math.min(100, Math.max(0, (headerCounter.done / Math.max(1, counterTotal)) * 100))
+    ? Math.min(100, Math.max(0, (counterDone / Math.max(1, counterTotal)) * 100))
     : 0;
   const counterLine = showCounterHeader
     ? counterKnownValue
-      ? `Obrađeno ${headerCounter.done} od ${counterTotal} ${headerCounter.unit}${headerCounter.failed > 0 ? `, ${headerCounter.failed} neuspjelo` : ''}`
+      ? `Obrađeno ${counterDone} od ${counterTotal} ${headerCounter.unit}${headerCounter.failed > 0 ? `, ${headerCounter.failed} neuspjelo` : ''}`
       : 'Prikupljam popis…'
     : null;
 
@@ -129,11 +130,11 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
             role="progressbar"
             aria-label="Napredak obrade"
             {...(counterKnownValue
-              ? { 'aria-valuenow': headerCounter.done, 'aria-valuemin': 0, 'aria-valuemax': counterTotal }
+              ? { 'aria-valuenow': counterDone, 'aria-valuemin': 0, 'aria-valuemax': counterTotal }
               : {})}
           >
             <div
-              className={`h-full rounded-full bg-accent ${counterKnownValue ? '' : 'activity-indeterminate-bar'}`}
+              className={`h-full rounded-full bg-accent ${counterKnownValue ? 'transition-[width] duration-300 ease-out' : 'activity-indeterminate-bar'}`}
               style={counterKnownValue ? { width: `${counterPercent}%` } : undefined}
             />
           </div>

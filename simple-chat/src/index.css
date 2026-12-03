@@ -119,6 +119,12 @@
   .glyph-spin {
     animation: none;
   }
+  .activity-indeterminate-bar {
+    animation: none;
+    margin-left: 0;
+    width: 100%;
+    opacity: 0.45;
+  }
 }
 
 /* ---------------------------------------------------------------------------

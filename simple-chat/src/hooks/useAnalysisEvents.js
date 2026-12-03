@@ -96,15 +96,38 @@ export function useAnalysisEvents(events) {
 
     const counterEvents = all.filter((event) => event?.metadata?.kind === 'stage-counter');
     const newestCounter = counterEvents.length > 0 ? counterEvents[counterEvents.length - 1].metadata : null;
-    const headerCounter = newestCounter
-      ? {
-          done: newestCounter.done,
-          failed: newestCounter.failed ?? 0,
-          total: newestCounter.total ?? null,
-          unit: newestCounter.unit,
-          stage: newestCounter.stage,
+    let headerCounter = null;
+    if (newestCounter) {
+      const activeStage = newestCounter.stage;
+      const isFiniteNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+      let maxDone = isFiniteNum(newestCounter.done) ? Number(newestCounter.done) : 0;
+      let maxFailed = isFiniteNum(newestCounter.failed) ? Number(newestCounter.failed) : 0;
+      let knownTotal = isFiniteNum(newestCounter.total) ? Number(newestCounter.total) : null;
+      let unit = newestCounter.unit;
+
+      for (let i = counterEvents.length - 2; i >= 0; i -= 1) {
+        const meta = counterEvents[i]?.metadata;
+        if (!meta || meta.stage !== activeStage) break;
+        if (knownTotal === null && isFiniteNum(meta.total)) {
+          knownTotal = Number(meta.total);
         }
-      : null;
+        if (isFiniteNum(meta.done) && Number(meta.done) > maxDone) {
+          maxDone = Number(meta.done);
+        }
+        if (isFiniteNum(meta.failed) && Number(meta.failed) > maxFailed) {
+          maxFailed = Number(meta.failed);
+        }
+        if (!unit && meta.unit) unit = meta.unit;
+      }
+
+      headerCounter = {
+        done: maxDone,
+        failed: maxFailed,
+        total: knownTotal,
+        unit,
+        stage: activeStage,
+      };
+    }
 
     const normalized = timelineEvents.map((event) => {
       const stage = normalizeEventType(event);

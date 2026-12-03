@@ -254,6 +254,42 @@ describe('useAnalysisEvents canonical stage parity', () => {
     expect(legacy.counterKnown).toBe(false);
   });
 
+  test('keeps headerCounter monotonic within the same stage when events arrive out of order', () => {
+    let latest = null;
+    render(
+      <Harness
+        events={[
+          {
+            id: 'c1',
+            event_type: 'extracting',
+            message: '',
+            created_at: '2026-08-21T10:00:01.000Z',
+            metadata: { kind: 'stage-counter', stage: 'extracting', done: 76, failed: 0, total: 163, unit: 'dokument' },
+          },
+          {
+            id: 'c2',
+            event_type: 'extracting',
+            message: '',
+            created_at: '2026-08-21T10:00:02.000Z',
+            metadata: { kind: 'stage-counter', stage: 'extracting', done: 72, failed: 0, total: null, unit: 'dokument' },
+          },
+        ]}
+        onValue={(value) => {
+          latest = value;
+        }}
+      />,
+    );
+
+    expect(latest.headerCounter).toEqual({
+      done: 76,
+      failed: 0,
+      total: 163,
+      unit: 'dokument',
+      stage: 'extracting',
+    });
+    expect(latest.counterKnown).toBe(true);
+  });
+
   test('maps preflight and ocr stages and extracts latest lanes object', () => {
     let latest = null;
 
