@@ -178,6 +178,12 @@ function persistReasoningArtifacts({ runId, analysisStore, enrichedEvidencePacka
             }),
         });
     }
+    if (analysisStore.persistCanonicalParties && Array.isArray(enrichedEvidencePackage.canonicalParties)) {
+        analysisStore.persistCanonicalParties({
+            runId,
+            parties: enrichedEvidencePackage.canonicalParties,
+        });
+    }
 }
 
 async function runCourtAnalysis(searchTerm, optionsOrProgressCallback, progressCallback) {

@@ -18,6 +18,8 @@ import AnalysisCoverageBanner from "./AnalysisCoverageBanner";
 import AnalysisScopeCard from "./AnalysisScopeCard";
 import AnalysisEntitiesExplorer from "./AnalysisEntitiesExplorer";
 import AnalysisFlowsSection from "./AnalysisFlowsSection";
+import OuterCataloguePanel from "./OuterCataloguePanel";
+import PartiesDirectoryPanel from "./PartiesDirectoryPanel";
 import AnalysisUsageSummary from "./AnalysisUsageSummary";
 import SecondaryClustersSection from "./SecondaryClustersSection";
 import DocketSearchPanel from "./DocketSearchPanel";
@@ -538,6 +540,7 @@ export default function AnalysisRunDetailPage() {
                     sourceDocuments={sourceDocuments}
                     onOpenEvidence={evidenceDrawer.openEvidence}
                   />
+                  <PartiesDirectoryPanel runId={id} />
                 </TabsContent>
 
                 <TabsContent value="flows" className="space-y-4">
@@ -560,6 +563,11 @@ export default function AnalysisRunDetailPage() {
 
                 <TabsContent value="timeline" className="space-y-4">
                   <LatestProceduralStep timeline={reportTimeline} />
+
+                  <OuterCataloguePanel
+                    runId={id}
+                    onOpenEvidence={evidenceDrawer.openEvidence}
+                  />
 
                   <CaseTimeline
                     timeline={reportTimeline}

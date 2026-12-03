@@ -109,6 +109,13 @@ const TASK_ROUTES = Object.freeze({
         responseFormat: { type: 'json_object' },
         provider: GEMINI_PROVIDER_PREF,
     }),
+    InvestigateCase: Object.freeze({
+        model: GEMINI_FLASH_MODEL,
+        fallbackModel: null,
+        temperature: 0.2,
+        maxTokens: 16384,
+        provider: GEMINI_PROVIDER_PREF,
+    }),
     VerifyReport: Object.freeze({
         model: GEMINI_FLASH_MODEL,
         fallbackModel: null,
@@ -219,6 +226,10 @@ function createTaskRouter({
             reasoning: overrides.reasoning !== undefined ? overrides.reasoning : route.reasoning,
             provider,
             plugins,
+            tools: overrides.tools !== undefined ? overrides.tools : route.tools,
+            toolChoice: overrides.toolChoice !== undefined
+                ? overrides.toolChoice
+                : (overrides.tool_choice !== undefined ? overrides.tool_choice : route.toolChoice),
             poolKey,
             stream: overrides.stream,
             idleTimeoutMs: overrides.idleTimeoutMs,
@@ -271,6 +282,8 @@ function createTaskRouter({
                 reasoning: config.reasoning,
                 provider: activeProvider,
                 plugins: config.plugins,
+                tools: config.tools,
+                toolChoice: config.toolChoice,
                 stream: config.stream,
                 idleTimeoutMs: config.idleTimeoutMs,
                 totalTimeoutMs: config.totalTimeoutMs,

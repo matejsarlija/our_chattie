@@ -5,6 +5,7 @@ const DEFAULT_FILTERS = {
   kind: '',
   partyId: '',
   grounded: undefined,
+  activeOnly: undefined,
   q: '',
 };
 
@@ -51,6 +52,9 @@ export function useRunFacts(runId, { limit = DEFAULT_LIMIT, enabled = true } = {
     if (filters.partyId) params.partyId = filters.partyId;
     if (filters.grounded !== undefined && filters.grounded !== null && filters.grounded !== '') {
       params.grounded = filters.grounded;
+    }
+    if (filters.activeOnly !== undefined && filters.activeOnly !== null && filters.activeOnly !== '') {
+      params.activeOnly = filters.activeOnly;
     }
     if (filters.q && String(filters.q).trim()) {
       params.q = String(filters.q).trim();

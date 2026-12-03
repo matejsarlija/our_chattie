@@ -268,6 +268,19 @@ CREATE TABLE IF NOT EXISTS current_state (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (run_id, track_key)
 );
+CREATE TABLE IF NOT EXISTS canonical_parties (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  party_id TEXT NOT NULL,
+  canonical_name TEXT NOT NULL,
+  oib TEXT,
+  roles_json TEXT NOT NULL DEFAULT '[]',
+  aliases_json TEXT NOT NULL DEFAULT '[]',
+  active_claim_total_eur REAL DEFAULT 0,
+  fact_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, party_id)
+);
+CREATE INDEX IF NOT EXISTS idx_canonical_parties_run ON canonical_parties(run_id, active_claim_total_eur DESC);
 `;
 
 function createId() {
@@ -599,6 +612,24 @@ function createSqliteStore(options = {}) {
   if (db.pragma('user_version', { simple: true }) < 4) {
     db.pragma('user_version = 4');
   }
+  if (db.pragma('user_version', { simple: true }) < 5) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS canonical_parties (
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        party_id TEXT NOT NULL,
+        canonical_name TEXT NOT NULL,
+        oib TEXT,
+        roles_json TEXT NOT NULL DEFAULT '[]',
+        aliases_json TEXT NOT NULL DEFAULT '[]',
+        active_claim_total_eur REAL DEFAULT 0,
+        fact_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, party_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_canonical_parties_run ON canonical_parties(run_id, active_claim_total_eur DESC);
+    `);
+    db.pragma('user_version = 5');
+  }
 
   const store = {
     dataDir,
@@ -825,7 +856,166 @@ function createSqliteStore(options = {}) {
         currentState: db.prepare('SELECT * FROM current_state WHERE run_id = ? ORDER BY track_key').all(runId),
       };
     },
-    listRunFacts({ runId, kind, partyId, grounded, q, limit = 20, offset = 0 }) {
+    persistCanonicalParties({ runId, parties = [] }) {
+      requireRun(runId);
+      const persist = db.transaction(() => {
+        db.prepare('DELETE FROM canonical_parties WHERE run_id = ?').run(runId);
+        const now = nowIso();
+        const insertParty = db.prepare(`INSERT INTO canonical_parties
+          (run_id, party_id, canonical_name, oib, roles_json, aliases_json, active_claim_total_eur, fact_count, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+        for (const p of Array.isArray(parties) ? parties : []) {
+          const partyId = p.canonicalPartyId || p.partyId || p.id || createId();
+          insertParty.run(
+            runId,
+            partyId,
+            p.canonicalName || p.name || 'Nepoznata stranka',
+            p.oib || null,
+            stringify(Array.isArray(p.roles) ? p.roles : []),
+            stringify(Array.isArray(p.aliases) ? p.aliases : []),
+            Number.isFinite(Number(p.activeClaimTotalEur)) ? Number(p.activeClaimTotalEur) : 0,
+            Number.isFinite(Number(p.factCount)) ? Number(p.factCount) : 0,
+            now,
+          );
+        }
+      });
+      persist();
+      return { parties: Array.isArray(parties) ? parties.length : 0 };
+    },
+    listRunCatalogDocuments({ runId, docLane, isActiveHead, search, limit = 20, offset = 0 }) {
+      requireRun(runId);
+      const clauses = ['d.run_id = ?'];
+      const params = [runId];
+      if (docLane) {
+        clauses.push("json_extract(d.snapshot_json, '$.docLane') = ?");
+        params.push(docLane);
+      }
+      if (isActiveHead === true) {
+        clauses.push('cs.doc_id IS NOT NULL');
+      } else if (isActiveHead === false) {
+        clauses.push('cs.doc_id IS NULL');
+      }
+      if (search) {
+        const pattern = `%${String(search).toLowerCase()}%`;
+        clauses.push("(LOWER(COALESCE(d.filing_reference, '')) LIKE ? OR LOWER(COALESCE(d.track_key, '')) LIKE ? OR LOWER(COALESCE(d.snapshot_json, '')) LIKE ?)");
+        params.push(pattern, pattern, pattern);
+      }
+      const where = clauses.join(' AND ');
+      const total = db.prepare(`
+        SELECT COUNT(*) AS total
+        FROM run_documents d
+        LEFT JOIN current_state cs ON cs.run_id = d.run_id AND cs.track_key = d.track_key AND cs.doc_id = d.doc_id
+        WHERE ${where}
+      `).get(...params).total;
+      const documents = db.prepare(`
+        SELECT d.*, (cs.doc_id IS NOT NULL) AS is_active_head
+        FROM run_documents d
+        LEFT JOIN current_state cs ON cs.run_id = d.run_id AND cs.track_key = d.track_key AND cs.doc_id = d.doc_id
+        WHERE ${where}
+        ORDER BY COALESCE(d.source_entry_index, 999999) ASC, d.doc_id ASC
+        LIMIT ? OFFSET ?
+      `).all(...params, limit, offset).map((row) => {
+        const snapshot = parseJson(row.snapshot_json, {});
+        return {
+          docId: row.doc_id,
+          sourceEntryIndex: row.source_entry_index,
+          filingReference: row.filing_reference,
+          trackKey: row.track_key,
+          docLane: snapshot?.docLane || null,
+          fileName: snapshot?.fileName || null,
+          date: snapshot?.date || null,
+          docKind: snapshot?.docKind || null,
+          isActiveHead: Boolean(row.is_active_head),
+          pageOverlaps: parseJson(row.page_overlaps_json, []),
+          snapshot,
+          createdAt: row.created_at,
+        };
+      });
+      return { documents, total };
+    },
+    listRunRevisions({ runId, trackKey, limit = 20, offset = 0 }) {
+      requireRun(runId);
+      const clauses = ['run_id = ?'];
+      const params = [runId];
+      if (trackKey) {
+        clauses.push('track_key = ?');
+        params.push(trackKey);
+      }
+      const where = clauses.join(' AND ');
+      const total = db.prepare(`SELECT COUNT(*) AS total FROM revision_diffs WHERE ${where}`).get(...params).total;
+      const revisionDiffs = db.prepare(`SELECT * FROM revision_diffs WHERE ${where} ORDER BY track_key ASC, created_at DESC, id ASC LIMIT ? OFFSET ?`)
+        .all(...params, limit, offset)
+        .map((row) => ({
+          id: row.id,
+          docId: row.doc_id,
+          baseDocId: row.base_doc_id,
+          trackKey: row.track_key,
+          diff: parseJson(row.diff_json, {}),
+          createdAt: row.created_at,
+        }));
+      const edges = db.prepare('SELECT * FROM document_edges WHERE run_id = ? ORDER BY id ASC').all(runId).map((row) => ({
+        id: row.id,
+        fromDocId: row.from_doc_id,
+        toDocId: row.to_doc_id,
+        edgeType: row.edge_type,
+        details: parseJson(row.details_json, {}),
+        createdAt: row.created_at,
+      }));
+      const currentState = db.prepare('SELECT * FROM current_state WHERE run_id = ? ORDER BY track_key ASC').all(runId).map((row) => ({
+        trackKey: row.track_key,
+        docId: row.doc_id,
+        state: parseJson(row.state_json, {}),
+        updatedAt: row.updated_at,
+      }));
+      return { revisionDiffs, edges, currentState, total };
+    },
+    listRunParties({ runId, search, role, limit = 20, offset = 0 }) {
+      requireRun(runId);
+      const clauses = ['run_id = ?'];
+      const params = [runId];
+      if (search) {
+        const pattern = `%${String(search).toLowerCase()}%`;
+        clauses.push("(LOWER(canonical_name) LIKE ? OR LOWER(COALESCE(oib, '')) LIKE ? OR LOWER(aliases_json) LIKE ?)");
+        params.push(pattern, pattern, pattern);
+      }
+      if (role) {
+        clauses.push('LOWER(roles_json) LIKE ?');
+        params.push(`%${String(role).toLowerCase()}%`);
+      }
+      const where = clauses.join(' AND ');
+      const total = db.prepare(`SELECT COUNT(*) AS total FROM canonical_parties WHERE ${where}`).get(...params).total;
+      if (total > 0 || search || role) {
+        const parties = db.prepare(`SELECT * FROM canonical_parties WHERE ${where} ORDER BY active_claim_total_eur DESC, canonical_name ASC LIMIT ? OFFSET ?`)
+          .all(...params, limit, offset)
+          .map((row) => ({
+            partyId: row.party_id,
+            canonicalName: row.canonical_name,
+            oib: row.oib,
+            roles: parseJson(row.roles_json, []),
+            aliases: parseJson(row.aliases_json, []),
+            activeClaimTotalEur: row.active_claim_total_eur,
+            factCount: row.fact_count,
+          }));
+        return { parties, total };
+      }
+      // Fallback for legacy runs before canonical_parties table
+      const art = db.prepare('SELECT result_json FROM run_artifacts WHERE run_id = ?').get(runId);
+      const parsed = parseJson(art?.result_json, {});
+      const legacy = Array.isArray(parsed?.clusterEvidencePackage?.canonicalParties)
+        ? parsed.clusterEvidencePackage.canonicalParties
+        : (Array.isArray(parsed?.canonicalParties) ? parsed.canonicalParties : []);
+      const slice = legacy.slice(offset, offset + limit).map((p) => ({
+        partyId: p.canonicalPartyId || p.partyId || p.id || p.canonicalName,
+        canonicalName: p.canonicalName || p.name || 'Nepoznata stranka',
+        oib: p.oib || null,
+        roles: Array.isArray(p.roles) ? p.roles : [],
+        aliases: Array.isArray(p.aliases) ? p.aliases : [],
+        activeClaimTotalEur: p.activeClaimTotalEur ?? 0,
+        factCount: p.factCount ?? 0,
+      }));
+      return { parties: slice, total: legacy.length };
+    },
+    listRunFacts({ runId, kind, partyId, grounded, activeOnly, q, limit = 20, offset = 0 }) {
       requireRun(runId);
       const clauses = ['run_id = ?'];
       const params = [runId];
@@ -840,6 +1030,11 @@ function createSqliteStore(options = {}) {
       if (grounded !== undefined && grounded !== null) {
         clauses.push('grounded = ?');
         params.push(grounded ? 1 : 0);
+      }
+      const hasCurrentState = db.prepare('SELECT 1 FROM current_state WHERE run_id = ? LIMIT 1').get(runId);
+      if (activeOnly === true && hasCurrentState) {
+        clauses.push(`COALESCE(json_extract(raw_json, '$.docId'), json_extract(raw_json, '$.doc.docId'), doc_hash) IN (SELECT doc_id FROM current_state WHERE run_id = ?)`);
+        params.push(runId);
       }
       if (q) {
         clauses.push("(COALESCE(description, '') LIKE ? OR raw_json LIKE ?)");

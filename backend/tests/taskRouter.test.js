@@ -8,6 +8,7 @@ const {
 } = require('../llm/taskRouter');
 const { createProviderPoolRegistry } = require('../llm/providerPool');
 const { createCreditExhaustedLatch } = require('../llm/creditLatch');
+const { mapTaskToStage } = require('../llm/usage');
 
 describe('TaskRouter', () => {
     test('resolves configuration across all pipeline Task types with provider preferences', () => {
@@ -123,5 +124,34 @@ describe('TaskRouter', () => {
 
         await expect(router.invokeTask('SynthesizeCase', 'doc-2')).rejects.toThrow(/credits exhausted/i);
         expect(invocations).toBe(1);
+    });
+
+    test('registers InvestigateCase route, forwards tools/toolChoice, and maps to synthesis stage', async () => {
+        const seen = [];
+        const router = createTaskRouter({
+            clientFactory: (opts) => {
+                seen.push(opts);
+                return {
+                    invoke: async () => ({
+                        content: 'done',
+                        usage_metadata: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+                        response_metadata: { model: opts.model, provider: 'Google AI Studio', finish_reason: 'stop' },
+                    }),
+                };
+            },
+        });
+
+        expect(router.resolveTaskConfig('InvestigateCase').model).toBe(GEMINI_FLASH_MODEL);
+        expect(mapTaskToStage('InvestigateCase')).toBe('synthesis');
+
+        const tools = [{ type: 'function', function: { name: 'query_facts', parameters: { type: 'object' } } }];
+        await router.invokeTask('InvestigateCase', [{ role: 'user', content: 'brief' }], {
+            tools,
+            toolChoice: 'none',
+        });
+
+        expect(seen).toHaveLength(1);
+        expect(seen[0].tools).toEqual(tools);
+        expect(seen[0].toolChoice).toBe('none');
     });
 });

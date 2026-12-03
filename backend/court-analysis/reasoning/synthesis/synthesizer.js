@@ -8,6 +8,7 @@ const { createCreditExhaustedLatch } = require("../../../llm/creditLatch");
 const { extractJsonBlock } = require("../../../llm/jsonExtract");
 const logger = require("../../../services/logger");
 const { SCHEMA_VERSION, validateReport } = require("../schema/schema");
+const { investigateCaseWithCloyster } = require("./cloysterInvestigator");
 const { validateClusterEvidencePackage } = require("../ledger/evidencePackage");
 const { buildTimeline, parseDate } = require("./timelineBuilder");
 const {
@@ -124,6 +125,13 @@ async function synthesizeReport(evidencePackage, options = {}) {
         return createEmptyReport("Nema dovoljno dokaza za generiranje izvješća.");
     }
 
+    const useLegacyClient = gemini?.invoke?._isMockFunction
+        || options.taskRouter === null
+        || (!process.env.OPENROUTER_API_KEY && !options.taskRouter);
+    if (options.useCloyster === true || (!useLegacyClient && options.sqliteStore && options.runId && options.useCloyster !== false)) {
+        return investigateCaseWithCloyster(options.clusterEvidencePackage || evidencePackage, options);
+    }
+
     const normalizedEvidence = normalizeReasoningEvidence(evidencePackage);
     if (!normalizedEvidence || (!normalizedEvidence.timeline && !normalizedEvidence.claims)) {
         return createEmptyReport("Nema dovoljno dokaza za generiranje izvješća.");
@@ -188,9 +196,6 @@ ${coverageInstruction}`;
 
     try {
         let response;
-        const useLegacyClient = gemini?.invoke?._isMockFunction
-            || options.taskRouter === null
-            || !process.env.OPENROUTER_API_KEY;
         if (!useLegacyClient && (options.taskRouter || options.sqliteStore || options.creditLatch)) {
             const router = options.taskRouter || createTaskRouter({
                 creditLatch: options.creditLatch || createCreditExhaustedLatch({

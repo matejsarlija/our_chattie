@@ -77,6 +77,35 @@ async function consumeSseResponse(response, { requestedModel, startedAt, resetId
     let usage = null;
     let annotations = [];
     let ttftMs = null;
+    const toolCallsByIndex = new Map();
+
+    const mergeToolCalls = (incomingCalls) => {
+        if (!Array.isArray(incomingCalls) || incomingCalls.length === 0) return;
+        if (ttftMs === null) ttftMs = Date.now() - startedAt;
+        for (const tc of incomingCalls) {
+            if (!tc || typeof tc !== 'object') continue;
+            const idx = Number.isInteger(tc.index) ? tc.index : 0;
+            let entry = toolCallsByIndex.get(idx);
+            if (!entry) {
+                entry = {
+                    id: null,
+                    type: tc.type || 'function',
+                    function: { name: '', arguments: '' },
+                };
+                toolCallsByIndex.set(idx, entry);
+            }
+            if (tc.id) entry.id = tc.id;
+            if (tc.type) entry.type = tc.type;
+            if (tc.function && typeof tc.function === 'object') {
+                if (typeof tc.function.name === 'string' && tc.function.name) {
+                    entry.function.name += tc.function.name;
+                }
+                if (typeof tc.function.arguments === 'string' && tc.function.arguments) {
+                    entry.function.arguments += tc.function.arguments;
+                }
+            }
+        }
+    };
 
     const handleSseLine = (line) => {
         if (!line) return false;
@@ -120,6 +149,12 @@ async function consumeSseResponse(response, { requestedModel, startedAt, resetId
             if (typeof delta.reasoning === 'string' && delta.reasoning) {
                 if (ttftMs === null) ttftMs = Date.now() - startedAt;
                 reasoningText += delta.reasoning;
+            }
+            if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+                mergeToolCalls(delta.tool_calls);
+            }
+            if (Array.isArray(choice.message?.tool_calls) && choice.message.tool_calls.length > 0 && toolCallsByIndex.size === 0) {
+                mergeToolCalls(choice.message.tool_calls);
             }
             if (Array.isArray(delta.annotations) && delta.annotations.length > 0) {
                 annotations = mergeAnnotations(annotations, delta.annotations);
@@ -167,9 +202,14 @@ async function consumeSseResponse(response, { requestedModel, startedAt, resetId
         reader.releaseLock?.();
     }
 
+    const toolCalls = toolCallsByIndex.size > 0
+        ? [...toolCallsByIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, entry]) => entry)
+        : undefined;
+
     return {
         content,
         reasoningText,
+        toolCalls,
         usage,
         annotations: annotations.length > 0 ? annotations : undefined,
         actualModel,
@@ -188,6 +228,8 @@ function createOpenRouterClient({
     reasoning,
     provider,
     plugins,
+    tools,
+    toolChoice,
     stream = true,
     idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
     totalTimeoutMs = DEFAULT_TOTAL_TIMEOUT_MS,
@@ -221,6 +263,16 @@ function createOpenRouterClient({
             const effectivePlugins = invokeOpts.plugins || plugins;
             if (Array.isArray(effectivePlugins) && effectivePlugins.length > 0) {
                 payload.plugins = effectivePlugins;
+            }
+            const effectiveTools = invokeOpts.tools !== undefined ? invokeOpts.tools : tools;
+            if (Array.isArray(effectiveTools) && effectiveTools.length > 0) {
+                payload.tools = effectiveTools;
+            }
+            const effectiveToolChoice = invokeOpts.toolChoice !== undefined
+                ? invokeOpts.toolChoice
+                : (invokeOpts.tool_choice !== undefined ? invokeOpts.tool_choice : toolChoice);
+            if (effectiveToolChoice !== undefined && effectiveToolChoice !== null) {
+                payload.tool_choice = effectiveToolChoice;
             }
             const useStream = invokeOpts.stream !== undefined ? invokeOpts.stream : stream;
             if (useStream !== false) {
@@ -351,6 +403,7 @@ function createOpenRouterClient({
                     const detailedUsage = extractDetailedUsage(streamed.usage);
                     normalized = {
                         content: streamed.content,
+                        ...(streamed.toolCalls ? { tool_calls: streamed.toolCalls } : {}),
                         annotations: streamed.annotations,
                         usage_metadata: baseUsage,
                         response_metadata: {
@@ -372,10 +425,14 @@ function createOpenRouterClient({
                     }
                     const choice = body?.choices?.[0];
                     const annotations = choice?.message?.annotations || body?.annotations;
+                    const rawToolCalls = Array.isArray(choice?.message?.tool_calls) && choice.message.tool_calls.length > 0
+                        ? choice.message.tool_calls
+                        : undefined;
                     const baseUsage = normalizeUsage(body?.usage);
                     const detailedUsage = extractDetailedUsage(body?.usage);
                     normalized = {
                         content: choice?.message?.content ?? '',
+                        ...(rawToolCalls ? { tool_calls: rawToolCalls } : {}),
                         ...(annotations ? { annotations } : {}),
                         usage_metadata: baseUsage,
                         response_metadata: {
@@ -393,9 +450,14 @@ function createOpenRouterClient({
                 tracePayload.actualModel = actualModelOverride || normalized.response_metadata.model;
                 tracePayload.actualProvider = normalized.response_metadata.provider;
                 tracePayload.finishReason = normalized.response_metadata.finish_reason;
-                tracePayload.rawResponse = typeof normalized.content === 'string'
-                    ? normalized.content
-                    : JSON.stringify(normalized.content);
+                tracePayload.rawResponse = Array.isArray(normalized.tool_calls) && normalized.tool_calls.length > 0
+                    ? JSON.stringify({
+                        content: normalized.content || '',
+                        tool_calls: normalized.tool_calls,
+                    })
+                    : (typeof normalized.content === 'string'
+                        ? normalized.content
+                        : JSON.stringify(normalized.content));
                 tracePayload.ttftMs = normalized.response_metadata.ttft_ms;
                 tracePayload.inputTokens = normalized.usage_metadata?.input_tokens ?? null;
                 tracePayload.outputTokens = normalized.usage_metadata?.output_tokens ?? null;

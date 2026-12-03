@@ -35,12 +35,15 @@ async function generateClusterReport(clusterEvidencePackage, options = {}) {
 
     const stage2StartedAt = Date.now();
     const report = await synthesizeReport(reasoningEvidence, {
+        clusterEvidencePackage,
+        onStage: options.onStage,
         tracker: options.tracker,
         onUsage: options.onUsage,
         signal: options.signal,
         sqliteStore: options.analysisStore || null,
         creditLatch: options.creditLatch || null,
         taskRouter: options.taskRouter,
+        useCloyster: options.useCloyster,
         runId,
     });
     const stage2Ms = Date.now() - stage2StartedAt;

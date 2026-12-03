@@ -1,4 +1,5 @@
 const { friendlyAnalysisErrorMessage } = require('./friendlyAnalysisError');
+const { createCreditExhaustedLatch } = require('../llm/creditLatch');
 
 function parseStoredResultJson(run) {
   const raw = run?.result_json ?? run?.resultJson ?? null;
@@ -51,7 +52,8 @@ function createAnalysisReportRetryHandler({ store, regenerate, composeNarrative 
     }
 
     try {
-      const report = await regenerate(hydratedPackage, { runId: run.id, analysisStore: store });
+      const creditLatch = createCreditExhaustedLatch({ runId: run.id, sqliteStore: store });
+      const report = await regenerate(hydratedPackage, { runId: run.id, analysisStore: store, creditLatch });
       const narrative = compose(report);
       const updated = await store.updateAnalysisRunReport({
         analysisId: run.id,

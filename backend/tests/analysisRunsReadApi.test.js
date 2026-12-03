@@ -132,4 +132,87 @@ describe('analysis run thin read APIs', () => {
       rawResponse: '{"decision":"evidence"}', groundingStats: { grounded: 2 },
     });
   });
+
+  test('serves paginated /catalog/documents, /revisions, /parties, and ?activeOnly=true on /facts with cascade delete', async () => {
+    analysisStore.persistSupersessionGraph({
+      runId: run.id,
+      documents: [
+        {
+          docId: 'doc-v1',
+          sourceEntryIndex: 1,
+          filingReference: '4 St-2/2013-500',
+          trackKey: 'track:dioba:4 St-2/2013:zavrsna:I_visi_red',
+          snapshot: { docLane: 'creditor_schedule', fileName: 'Diobeni v1.pdf', date: '2020-12-02' },
+        },
+        {
+          docId: 'doc-v2',
+          sourceEntryIndex: 2,
+          filingReference: '4 St-2/2013-747',
+          trackKey: 'track:dioba:4 St-2/2013:zavrsna:I_visi_red',
+          snapshot: { docLane: 'creditor_schedule', fileName: 'Diobeni v2.pdf', date: '2025-02-19' },
+        },
+        {
+          docId: 'doc-ruling',
+          sourceEntryIndex: 3,
+          filingReference: '4 St-2/2013-800',
+          trackKey: 'track:odluka:4 St-2/2013-800',
+          snapshot: { docLane: 'court_ruling', fileName: 'Rješenje.pdf', date: '2025-03-01' },
+        },
+      ],
+      edges: [
+        { id: 'edge-1', fromDocId: 'doc-v2', toDocId: 'doc-v1', type: 'amends', details: { rateBefore: '1,23%', rateAfter: '1,20%' } },
+      ],
+      revisionDiffs: [
+        { id: 'diff-1', docId: 'doc-v2', baseDocId: 'doc-v1', trackKey: 'track:dioba:4 St-2/2013:zavrsna:I_visi_red', summary: '1,23% -> 1,20%' },
+      ],
+      currentState: [
+        { trackKey: 'track:dioba:4 St-2/2013:zavrsna:I_visi_red', docId: 'doc-v2', filingReference: '4 St-2/2013-747' },
+        { trackKey: 'track:odluka:4 St-2/2013-800', docId: 'doc-ruling', filingReference: '4 St-2/2013-800' },
+      ],
+    });
+    analysisStore.persistCanonicalParties({
+      runId: run.id,
+      parties: [
+        { canonicalPartyId: 'p-1', canonicalName: 'INA d.d.', oib: '27759560625', roles: ['vjerovnik'], aliases: ['INA dd'], activeClaimTotalEur: 1200000, factCount: 5 },
+        { canonicalPartyId: 'p-2', canonicalName: 'HEP d.d.', oib: '12345678901', roles: ['razlucni_vjerovnik'], aliases: [], activeClaimTotalEur: 500000, factCount: 2 },
+      ],
+    });
+    analysisStore.insertRunFacts({
+      runId: run.id,
+      facts: [
+        { id: 'f-old', kind: 'amount', description: 'Stari popis', doc: { docId: 'doc-v1' }, docHash: 'doc-v1', valueEur: 100 },
+        { id: 'f-new', kind: 'amount', description: 'Aktivni popis', doc: { docId: 'doc-v2' }, docHash: 'doc-v2', valueEur: 200 },
+      ],
+    });
+
+    const catActive = await request(app).get(`/api/analysis/runs/${run.id}/catalog/documents?docLane=creditor_schedule&isActiveHead=true&search=747`);
+    expect(catActive.status).toBe(200);
+    expect(catActive.body.total).toBe(1);
+    expect(catActive.body.documents[0]).toMatchObject({ docId: 'doc-v2', isActiveHead: true, fileName: 'Diobeni v2.pdf' });
+
+    const revs = await request(app).get(`/api/analysis/runs/${run.id}/revisions?trackKey=${encodeURIComponent('track:dioba:4 St-2/2013:zavrsna:I_visi_red')}`);
+    expect(revs.status).toBe(200);
+    expect(revs.body.total).toBe(1);
+    expect(revs.body.revisionDiffs[0].diff.summary).toBe('1,23% -> 1,20%');
+    expect(revs.body.edges).toHaveLength(1);
+    expect(revs.body.currentState).toHaveLength(2);
+
+    const partiesRes = await request(app).get(`/api/analysis/runs/${run.id}/parties?search=INA`);
+    expect(partiesRes.status).toBe(200);
+    expect(partiesRes.body.total).toBe(1);
+    expect(partiesRes.body.parties[0]).toMatchObject({ partyId: 'p-1', canonicalName: 'INA d.d.', activeClaimTotalEur: 1200000 });
+
+    const activeFacts = await request(app).get(`/api/analysis/runs/${run.id}/facts?activeOnly=true`);
+    expect(activeFacts.status).toBe(200);
+    expect(activeFacts.body.total).toBe(1);
+    expect(activeFacts.body.facts[0].id).toBe('f-new');
+
+    const missingRun = await request(app).get('/api/analysis/runs/nonexistent-id/catalog/documents');
+    expect(missingRun.status).toBe(404);
+
+    // Cascade delete check
+    analysisStore.db.prepare('DELETE FROM runs WHERE id = ?').run(run.id);
+    expect(analysisStore.db.prepare('SELECT COUNT(*) AS c FROM canonical_parties WHERE run_id = ?').get(run.id).c).toBe(0);
+    expect(analysisStore.db.prepare('SELECT COUNT(*) AS c FROM run_documents WHERE run_id = ?').get(run.id).c).toBe(0);
+  });
 });

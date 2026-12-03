@@ -211,4 +211,87 @@ describe('OpenRouter client', () => {
             total_tokens: null,
         });
     });
+
+    test('serializes tools/tool_choice, accumulates multi-chunk delta.tool_calls, and persists raw tool_calls trace before parse', async () => {
+        process.env.OPENROUTER_API_KEY = 'test-key';
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'or-tools-'));
+        const sqliteStore = createSqliteStore({ dataDir: tmpDir });
+        try {
+            const run = await sqliteStore.createAnalysisRun({
+                queryType: 'oib',
+                queryValue: '12345678901',
+                scanDepth: 'balanced',
+            });
+
+            const sseBody = sseStreamFromChunks([
+                'data: {"id":"cmp-tools","model":"google/gemini-2.5-flash","provider":"Google AI Studio","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"query_","arguments":"{\\"oib\\":"}},{"index":1,"id":"call_2","type":"function","function":{"name":"fts_search","arguments":"{\\"q\\":\\"dioba"}}]}}]}\n\n',
+                'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"creditor","arguments":"\\"66124057408\\"}"}},{"index":1,"function":{"arguments":"\\""}}]},"finish_reason":"tool_calls"}]}\n\n',
+                'data: {"usage":{"prompt_tokens":200,"completion_tokens":35,"total_tokens":235,"cost":0.0005}}\n\n',
+                'data: [DONE]\n\n',
+            ]);
+
+            global.fetch = jest.fn().mockResolvedValue({
+                ok: true,
+                headers: new Headers({ 'content-type': 'text/event-stream' }),
+                body: sseBody,
+            });
+
+            const tools = [
+                {
+                    type: 'function',
+                    function: {
+                        name: 'query_creditor',
+                        description: 'Query creditor facts',
+                        parameters: { type: 'object', properties: { oib: { type: 'string' } } },
+                    },
+                },
+            ];
+
+            const client = createOpenRouterClient({
+                model: 'google/gemini-2.5-flash',
+                tools,
+                toolChoice: 'auto',
+                traceStore: sqliteStore,
+                runId: run.id,
+                taskType: 'InvestigateCase',
+                promptHash: 'ph-investigate-1',
+            });
+
+            const response = await client.invoke([{ role: 'user', content: 'Inspect creditors' }]);
+            const sentBody = JSON.parse(global.fetch.mock.calls[0][1].body);
+            expect(sentBody.tools).toEqual(tools);
+            expect(sentBody.tool_choice).toBe('auto');
+
+            expect(response.tool_calls).toEqual([
+                {
+                    id: 'call_1',
+                    type: 'function',
+                    function: { name: 'query_creditor', arguments: '{"oib":"66124057408"}' },
+                },
+                {
+                    id: 'call_2',
+                    type: 'function',
+                    function: { name: 'fts_search', arguments: '{"q":"dioba"' },
+                },
+            ]);
+            expect(response.response_metadata.finish_reason).toBe('tool_calls');
+
+            const { traces } = sqliteStore.listRunTraces({ runId: run.id });
+            expect(traces).toHaveLength(1);
+            const fullTrace = sqliteStore.getRunTrace({ runId: run.id, traceId: traces[0].id });
+            expect(fullTrace).toMatchObject({
+                taskType: 'InvestigateCase',
+                promptHash: 'ph-investigate-1',
+                finishReason: 'tool_calls',
+                inputTokens: 200,
+                outputTokens: 35,
+                costUsd: 0.0005,
+            });
+            const parsedTraceRaw = JSON.parse(fullTrace.rawResponse);
+            expect(parsedTraceRaw.tool_calls).toEqual(response.tool_calls);
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });

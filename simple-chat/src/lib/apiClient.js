@@ -148,8 +148,23 @@ const buildQueryString = (params = {}) => {
 };
 
 // Section 4.10 Analysis Run Read-Side, Control & Change-Detection Helpers
-export const getRunFacts = (runId, { kind, partyId, grounded, q, limit, offset } = {}, { signal } = {}) => apiFetch(
-  `/api/analysis/runs/${encodeURIComponent(runId)}/facts${buildQueryString({ kind, partyId, grounded, q, limit, offset })}`,
+export const getRunFacts = (runId, { kind, partyId, grounded, activeOnly, q, limit, offset } = {}, { signal } = {}) => apiFetch(
+  `/api/analysis/runs/${encodeURIComponent(runId)}/facts${buildQueryString({ kind, partyId, grounded, activeOnly, q, limit, offset })}`,
+  { signal },
+);
+
+export const getRunCatalogDocuments = (runId, { docLane, isActiveHead, search, limit, offset } = {}, { signal } = {}) => apiFetch(
+  `/api/analysis/runs/${encodeURIComponent(runId)}/catalog/documents${buildQueryString({ docLane, isActiveHead, search, limit, offset })}`,
+  { signal },
+);
+
+export const getRunRevisions = (runId, { trackKey, limit, offset } = {}, { signal } = {}) => apiFetch(
+  `/api/analysis/runs/${encodeURIComponent(runId)}/revisions${buildQueryString({ trackKey, limit, offset })}`,
+  { signal },
+);
+
+export const getRunParties = (runId, { search, role, limit, offset } = {}, { signal } = {}) => apiFetch(
+  `/api/analysis/runs/${encodeURIComponent(runId)}/parties${buildQueryString({ search, role, limit, offset })}`,
   { signal },
 );
 

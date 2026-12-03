@@ -139,7 +139,7 @@ async function trackUsageInvoke(client, input, options = {}) {
 function mapTaskToStage(taskType) {
     const t = String(taskType || '');
     if (t === 'TranscribePage' || t.includes('Ocr') || t.includes('OCR')) return 'ocr';
-    if (t === 'SynthesizeCase') return 'synthesis';
+    if (t === 'SynthesizeCase' || t === 'InvestigateCase') return 'synthesis';
     if (t === 'VerifyReport') return 'verify';
     return 'extraction';
 }
@@ -227,5 +227,6 @@ module.exports = {
     extractUsageFromResponse,
     extractUsageTelemetry,
     trackUsageInvoke,
+    mapTaskToStage,
     buildEnrichedTokenUsage,
 };

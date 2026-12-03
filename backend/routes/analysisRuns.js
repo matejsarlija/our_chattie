@@ -69,12 +69,15 @@ function createAnalysisRunsRouter({ analysisStore, readLimiter, writeLimiter, ru
     }
     const grounded = parseGroundedFilter(req.query.grounded);
     if (!grounded.valid) return res.status(400).json({ error: 'Invalid grounded filter.' });
+    const activeOnly = parseGroundedFilter(req.query.activeOnly);
+    if (!activeOnly.valid) return res.status(400).json({ error: 'Invalid activeOnly filter.' });
     try {
       const result = await analysisStore.listRunFacts({
         runId: req.params.id,
         kind: req.query.kind,
         partyId: req.query.partyId,
         grounded: grounded.value,
+        activeOnly: activeOnly.value,
         q: req.query.q,
         limit,
         offset,
@@ -82,6 +85,66 @@ function createAnalysisRunsRouter({ analysisStore, readLimiter, writeLimiter, ru
       return res.json({ facts: result.facts, total: result.total, limit, offset });
     } catch (error) {
       logger.agent.error('[Analysis Facts] list failed:', error.message);
+      return res.status(404).json({ error: 'Analysis run not found.' });
+    }
+  });
+
+  router.get('/runs/:id/catalog/documents', readLimiter, async (req, res) => {
+    const { limit, offset } = parsePagination(req.query);
+    const isActiveHead = parseGroundedFilter(req.query.isActiveHead);
+    if (!isActiveHead.valid) return res.status(400).json({ error: 'Invalid isActiveHead filter.' });
+    try {
+      const result = await analysisStore.listRunCatalogDocuments({
+        runId: req.params.id,
+        docLane: req.query.docLane || undefined,
+        isActiveHead: isActiveHead.value,
+        search: req.query.search || req.query.q || undefined,
+        limit,
+        offset,
+      });
+      return res.json({ documents: result.documents, total: result.total, limit, offset });
+    } catch (error) {
+      logger.agent.error('[Analysis Catalog] documents list failed:', error.message);
+      return res.status(404).json({ error: 'Analysis run not found.' });
+    }
+  });
+
+  router.get('/runs/:id/revisions', readLimiter, async (req, res) => {
+    const { limit, offset } = parsePagination(req.query);
+    try {
+      const result = await analysisStore.listRunRevisions({
+        runId: req.params.id,
+        trackKey: req.query.trackKey || undefined,
+        limit,
+        offset,
+      });
+      return res.json({
+        revisionDiffs: result.revisionDiffs,
+        edges: result.edges,
+        currentState: result.currentState,
+        total: result.total,
+        limit,
+        offset,
+      });
+    } catch (error) {
+      logger.agent.error('[Analysis Revisions] list failed:', error.message);
+      return res.status(404).json({ error: 'Analysis run not found.' });
+    }
+  });
+
+  router.get('/runs/:id/parties', readLimiter, async (req, res) => {
+    const { limit, offset } = parsePagination(req.query);
+    try {
+      const result = await analysisStore.listRunParties({
+        runId: req.params.id,
+        search: req.query.search || req.query.q || undefined,
+        role: req.query.role || undefined,
+        limit,
+        offset,
+      });
+      return res.json({ parties: result.parties, total: result.total, limit, offset });
+    } catch (error) {
+      logger.agent.error('[Analysis Parties] list failed:', error.message);
       return res.status(404).json({ error: 'Analysis run not found.' });
     }
   });
