@@ -58,6 +58,7 @@ const TRANSCRIPT_PROMPT = 'Transcribe the source faithfully. Preserve every word
 // estimate must not hide.
 const MODEL_PRICES = {
     'z-ai/glm-5.3-flash': { input: 0.15, output: 0.50 },
+    'google/gemini-3.1-flash-lite': { input: 0.10, output: 0.40 },
     'google/gemini-2.5-flash': { input: 0.30, output: 2.50 },
 };
 // A model id is served by many hosts with different quantization (for GLM:
@@ -65,6 +66,7 @@ const MODEL_PRICES = {
 // "the arm" from silently changing weights between runs.
 const DEFAULT_PINS = {
     'z-ai/glm-5.3-flash': 'Z.AI',
+    'google/gemini-3.1-flash-lite': 'Google AI Studio',
     'google/gemini-2.5-flash': 'Google AI Studio',
 };
 

@@ -11,6 +11,7 @@ import BenchCandidatesPanel from './BenchCandidatesPanel';
 
 const FALLBACK_MODELS = [
   'z-ai/glm-5.3-flash',
+  'google/gemini-3.1-flash-lite',
   'google/gemini-2.5-flash',
   'google/gemma-4-31b-it',
 ];
@@ -68,8 +69,20 @@ export default function BenchPage() {
   const [overrideSaved, setOverrideSaved] = useState(false);
 
   const modelOptions = useMemo(() => {
-    if (Array.isArray(models) && models.length > 0) return models;
-    return FALLBACK_MODELS.map((modelId) => ({ modelId }));
+    const byId = new Map();
+    if (Array.isArray(models)) {
+      for (const model of models) {
+        if (model?.modelId && !byId.has(model.modelId)) {
+          byId.set(model.modelId, model);
+        }
+      }
+    }
+    for (const modelId of FALLBACK_MODELS) {
+      if (!byId.has(modelId)) {
+        byId.set(modelId, { modelId });
+      }
+    }
+    return [...byId.values()];
   }, [models]);
 
   const activeModelMeta = useMemo(
