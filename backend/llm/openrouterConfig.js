@@ -5,15 +5,15 @@ const { Z_AI_PROVIDER_PREF, GEMMA_PROVIDER_PREF, GEMINI_PROVIDER_PREF } = requir
 
 const OPENROUTER_ROLE_CONFIG = Object.freeze({
     analysis: Object.freeze({ model: 'z-ai/glm-5.3-flash', temperature: 0.2, maxOutputTokens: 16384 }),
-    ocr: Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0.1, maxOutputTokens: 4096 }),
-    'ocr-batch': Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0.1, maxOutputTokens: 16384 }),
-    synthesis: Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0.2, maxOutputTokens: 24576 }),
-    verify: Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0.1, maxOutputTokens: 8192 }),
-    rerank: Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0, maxOutputTokens: 1024 }),
-    repair: Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0, maxOutputTokens: 4096 }),
-    significance: Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0, maxOutputTokens: 1024 }),
-    claimJudge: Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0, maxOutputTokens: 1024 }),
-    planner: Object.freeze({ model: 'google/gemini-2.5-flash', temperature: 0.1, maxOutputTokens: 512 }),
+    ocr: Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0.1, maxOutputTokens: 4096 }),
+    'ocr-batch': Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0.1, maxOutputTokens: 16384 }),
+    synthesis: Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0.2, maxOutputTokens: 24576 }),
+    verify: Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0.1, maxOutputTokens: 8192 }),
+    rerank: Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0, maxOutputTokens: 1024 }),
+    repair: Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0, maxOutputTokens: 4096 }),
+    significance: Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0, maxOutputTokens: 1024 }),
+    claimJudge: Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0, maxOutputTokens: 1024 }),
+    planner: Object.freeze({ model: 'google/gemini-3.1-flash-lite', temperature: 0.1, maxOutputTokens: 512 }),
 });
 
 function buildRoleProviderPreference(modelId) {

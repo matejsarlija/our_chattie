@@ -29,9 +29,9 @@ const DEFAULT_MAX_OCR_WINDOW_BYTES = 5 * 1024 * 1024;
 const DEFAULT_PDF_PREFLIGHT_MAX_BYTES = 50 * 1024 * 1024;
 const OCR_PROMPT_VERSION = 2;
 
-const MISTRAL_OCR_HOST_MODEL = 'google/gemini-2.5-flash';
+const MISTRAL_OCR_HOST_MODEL = 'google/gemini-3.1-flash-lite';
 const GEMMA_RASTER_MODEL = 'google/gemma-4-31b-it';
-const GEMINI_RASTER_MODEL = 'google/gemini-2.5-flash';
+const GEMINI_RASTER_MODEL = 'google/gemini-3.1-flash-lite';
 
 const GEMMA_PROVIDER_PREF = Object.freeze({
     order: ['DeepInfra', 'Parasail', 'Together'],
@@ -790,7 +790,7 @@ async function transcribeDocumentViaStageT({
             }
         }
 
-        // Tier 3: google/gemini-2.5-flash final vision raster escalation
+        // Tier 3: google/gemini-3.1-flash-lite final vision raster escalation
         if (unresolved.length > 0) {
             const geminiRes = await runRasterOcrForPages({
                 pdfBytes: fileBytes,

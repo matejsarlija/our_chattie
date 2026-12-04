@@ -10,7 +10,7 @@ const { isCreditExhaustedError, createCreditExhaustedError } = require('./credit
 
 const Z_AI_PRIMARY_MODEL = 'z-ai/glm-5.3-flash';
 const GEMMA_RASTER_MODEL = 'google/gemma-4-31b-it';
-const GEMINI_FLASH_MODEL = 'google/gemini-2.5-flash';
+const GEMINI_FLASH_MODEL = 'google/gemini-3.1-flash-lite';
 
 const Z_AI_PROVIDER_PREF = Object.freeze({
     order: ['Novita', 'DeepInfra', 'Z.AI'],

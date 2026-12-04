@@ -335,7 +335,7 @@ function createBenchRouter({
             if (!models.length || models.length > 4 || models.some((model) => !ALLOWED_MODELS.test(model))) {
                 return res.status(400).json({ error: 'Enter 1–4 valid provider/model slugs.' });
             }
-            const baseline = body.baseline === false ? null : String(body.baseline || 'google/gemini-2.5-flash');
+            const baseline = body.baseline === false ? null : String(body.baseline || 'google/gemini-3.1-flash-lite');
             if (baseline) {
                 if (!ALLOWED_MODELS.test(baseline)) {
                     return res.status(400).json({ error: 'Enter a valid baseline provider/model slug.' });
