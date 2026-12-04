@@ -6,13 +6,25 @@ const { buildLexicalIndex, collectSources, normalizeText, tokenize } = require('
 // demotes generic vocabulary that appears in nearly every source.
 const EXACT_TOKEN_WEIGHT = 1;
 const STEM_MATCH_WEIGHT = 0.4;
-function uniqueSorted(values) {
-    return [...new Set(values.filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim()))].sort();
+const MAX_LEDGER_ANCHORS = 40;
+
+function uniqueBounded(values, limit = MAX_LEDGER_ANCHORS) {
+    const out = [];
+    const seen = new Set();
+    for (const value of values) {
+        if (typeof value !== 'string') continue;
+        const trimmed = value.trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        out.push(trimmed);
+        if (out.length >= limit) break;
+    }
+    return out;
 }
 
 function createLedgerQueries(evidencePackage) {
     const facts = Array.isArray(evidencePackage?.factLedger) ? evidencePackage.factLedger : [];
-    const partyAnchors = uniqueSorted([
+    const partyAnchors = uniqueBounded([
         ...(evidencePackage?.identity?.participantOibs || []),
         ...(evidencePackage?.identity?.participantNames || []),
         ...(evidencePackage?.analyses || []).flatMap((analysis) => (
@@ -22,7 +34,7 @@ function createLedgerQueries(evidencePackage) {
         )),
         ...facts.flatMap((fact) => Object.values(fact.parties || {}).filter((value) => typeof value === 'string')),
     ]);
-    const filingAnchors = uniqueSorted([
+    const filingAnchors = uniqueBounded([
         ...facts.flatMap((fact) => [
             fact.claimRegistryNumber,
             fact.filingReference,
@@ -40,7 +52,7 @@ function createLedgerQueries(evidencePackage) {
         ...(evidencePackage?.reconciliation?.conflicts || []),
         ...(evidencePackage?.reconciliation?.openQuestions || []),
     ];
-    const conflictTerms = uniqueSorted(conflicts.flatMap((conflict) => [
+    const conflictTerms = uniqueBounded(conflicts.flatMap((conflict) => [
         conflict.finding,
         conflict.reason,
         conflict.text,
@@ -64,10 +76,32 @@ function createLedgerQueries(evidencePackage) {
 }
 
 
-function scoreSource(source, retrievalQuery, evidencePackage, idfStats = null) {
+function prepareQueryFeatures(retrievalQuery) {
+    const queryTokens = tokenize(retrievalQuery.text);
+    const preparedAnchors = (retrievalQuery.anchors || [])
+        .map((anchor) => {
+            const raw = String(anchor ?? '');
+            const normalized = normalizeText(raw);
+            const normalizedAlnum = normalized.replace(/[^a-z0-9]+/g, ' ').trim();
+            const isOib = /^\d{11}$/.test(raw);
+            return {
+                anchor,
+                normalized,
+                normalizedAlnum,
+                isOib,
+                oibPattern: isOib ? new RegExp(`(^|\\D)${raw}(?!\\d)`) : null,
+                ftsBoost: isOib ? 5 : (/[a-z].*[/-]\d|\d.*[/-]\d/i.test(raw) ? 3 : 1),
+                lexicalBoost: retrievalQuery.queryType === 'oib' && isOib ? 5 : 3,
+            };
+        })
+        .filter((entry) => entry.normalized);
+    return { queryTokens, preparedAnchors };
+}
+
+function scoreSource(source, retrievalQuery, evidencePackage, idfStats = null, prepared = null) {
     const normalizedSource = source.normalizedText || normalizeText(source.text);
     const sourceTokenSet = new Set(source.tokens || []);
-    const queryTokens = tokenize(retrievalQuery.text);
+    const { queryTokens, preparedAnchors } = prepared || prepareQueryFeatures(retrievalQuery);
     const reasons = [];
     let score = 0;
 
@@ -94,12 +128,10 @@ function scoreSource(source, retrievalQuery, evidencePackage, idfStats = null) {
         reasons.push(reasonKind);
     }
 
-    for (const anchor of retrievalQuery.anchors || []) {
-        const normalizedAnchor = normalizeText(anchor);
-        if (normalizedAnchor && normalizedSource.includes(normalizedAnchor)) {
-            const boost = retrievalQuery.queryType === 'oib' && /^\d{11}$/.test(String(anchor)) ? 5 : 3;
-            score += boost;
-            reasons.push(`anchor:${anchor}`);
+    for (const entry of preparedAnchors) {
+        if (normalizedSource.includes(entry.normalized)) {
+            score += entry.lexicalBoost;
+            reasons.push(`anchor:${entry.anchor}`);
         }
     }
 
@@ -176,10 +208,11 @@ function retrieveEvidence(evidencePackage, options = {}) {
     const useFts = Boolean(options.runId && typeof options.analysisStore?.searchRunChunks === 'function');
 
     const results = queries.map((query) => {
+        const prepared = prepareQueryFeatures(query);
         const lexicalMatches = index.sources
             .filter((source) => !useFts || source.metadata?.sourceType !== 'chunk')
             .map((source, sourceIndex) => {
-                const scored = scoreSource(source, query, evidencePackage, index.idfStats || null);
+                const scored = scoreSource(source, query, evidencePackage, index.idfStats || null, prepared);
                 return {
                     sourceId: source.id,
                     text: source.text,
@@ -204,16 +237,14 @@ function retrieveEvidence(evidencePackage, options = {}) {
             const normalizedText = normalizeText(chunk.normalizedText || chunk.text).replace(/[^a-z0-9]+/g, ' ').trim();
             const reasons = ['fts5-bm25'];
             let anchorBoost = 0;
-            for (const anchor of query.anchors || []) {
-                const normalizedAnchor = normalizeText(anchor).replace(/[^a-z0-9]+/g, ' ').trim();
-                if (!normalizedAnchor) continue;
-                const matched = /^\d{11}$/.test(String(anchor))
-                    ? new RegExp(`(^|\\D)${String(anchor)}(?!\\d)`).test(normalizedText)
-                    : normalizedText.includes(normalizedAnchor);
+            for (const entry of prepared.preparedAnchors) {
+                if (!entry.normalizedAlnum) continue;
+                const matched = entry.oibPattern
+                    ? entry.oibPattern.test(normalizedText)
+                    : normalizedText.includes(entry.normalizedAlnum);
                 if (!matched) continue;
-                const boost = /^\d{11}$/.test(String(anchor)) ? 5 : (/[a-z].*[/-]\d|\d.*[/-]\d/i.test(String(anchor)) ? 3 : 1);
-                anchorBoost += boost;
-                reasons.push(`anchor:${anchor}`);
+                anchorBoost += entry.ftsBoost;
+                reasons.push(`anchor:${entry.anchor}`);
             }
             const rank = Number.isFinite(chunk.rank) ? chunk.rank : 0;
             return {

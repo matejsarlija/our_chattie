@@ -50,9 +50,15 @@ function createOpenRouterRoleClient(role, options = {}) {
     });
 }
 
-function outputCapWarning(role) {
+function outputCapWarning(role, context = {}) {
     const cap = resolveRoleConfig(role).maxOutputTokens;
-    return `[OpenRouter] A '${role}' completion could not be parsed as JSON — possible output truncation (role cap: maxTokens=${cap ?? 'provider default'}).`;
+    const details = [
+        context?.fileName ? `file=${context.fileName}` : null,
+        context?.segmentId ? `segment=${context.segmentId}` : null,
+        context?.runId ? `runId=${context.runId}` : null,
+    ].filter(Boolean).join(', ');
+    const suffix = details ? ` [${details}]` : '';
+    return `[OpenRouter] A '${role}' completion could not be parsed as JSON — possible output truncation (role cap: maxTokens=${cap ?? 'provider default'})${suffix}.`;
 }
 
 module.exports = {

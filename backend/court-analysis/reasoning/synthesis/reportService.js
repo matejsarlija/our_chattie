@@ -13,12 +13,26 @@ async function generateClusterReport(clusterEvidencePackage, options = {}) {
     // carry it so one run's lines isolate with a single grep.
     const runId = options.runId || null;
     const sharedUpstream = options.sharedUpstream || null;
+    const useCloyster = options.useCloyster === true
+        || (Boolean(options.analysisStore) && Boolean(runId) && options.useCloyster !== false);
     const retrieval = sharedUpstream?.retrieval
-        || retrieveEvidence(clusterEvidencePackage, {
-            ...(options.retrieval || {}),
-            analysisStore: options.analysisStore,
-            runId,
-        });
+        || (useCloyster
+            ? {
+                queries: [],
+                results: [],
+                metrics: {
+                    queryCount: 0,
+                    sourceCount: 0,
+                    matchCount: 0,
+                    sourceTypeCounts: {},
+                    skippedForCloyster: true,
+                },
+            }
+            : retrieveEvidence(clusterEvidencePackage, {
+                ...(options.retrieval || {}),
+                analysisStore: options.analysisStore,
+                runId,
+            }));
     logger.info('reportService.retrieve', 'Evidence retrieval completed', {
         runId,
         queries: Array.isArray(retrieval?.queries) ? retrieval.queries.length : 0,

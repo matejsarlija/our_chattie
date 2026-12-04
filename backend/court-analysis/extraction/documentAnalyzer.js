@@ -430,7 +430,7 @@ async function analyzeClusterDocuments(input = {}) {
     };
     let preflightManifest = null;
     let benchCandidatesInserted = 0;
-    let currentFileName = null;
+    const activeFiles = new Map();
 
     const invokeModel = async ({ taskType, messages, budget, fileName, docHash, segmentId }) => {
         throwIfSignalAborted(signal);
@@ -497,7 +497,11 @@ async function analyzeClusterDocuments(input = {}) {
 
         if (rootUnparseable || !hasUsableExtraction(validated.value)) {
             repaired = true;
-            logger.agent.warn(outputCapWarning('analysis'));
+            logger.agent.warn(outputCapWarning('analysis', {
+                fileName: file?.text || path.basename(file?.filePath || ''),
+                segmentId: segment?.id,
+                runId,
+            }));
             try {
                 const repairContent = await invokeRepair(
                     buildFullRepairPrompt({ sourceText: segment.text }),
@@ -757,8 +761,8 @@ async function analyzeClusterDocuments(input = {}) {
         }));
     };
 
-    let currentFileMeta = { caseNumber: null, entryTitle: null };
     const emitHeartbeat = () => {
+        const oldestActive = activeFiles.values().next().value || null;
         progressCallback?.({
             step: 'analyzing',
             kind: 'heartbeat',
@@ -767,9 +771,10 @@ async function analyzeClusterDocuments(input = {}) {
                 done: batchCounters.done,
                 failed: batchCounters.failed,
                 total,
-                currentFile: currentFileName,
-                caseNumber: currentFileMeta.caseNumber,
-                entryTitle: currentFileMeta.entryTitle,
+                currentFile: oldestActive?.fileName || null,
+                caseNumber: oldestActive?.caseNumber || null,
+                entryTitle: oldestActive?.entryTitle || null,
+                inFlightCount: activeFiles.size,
             },
         });
     };
@@ -794,14 +799,16 @@ async function analyzeClusterDocuments(input = {}) {
     const analyzeFile = async (file, { retried = false } = {}) => {
         throwIfSignalAborted(signal);
         const startedAt = Date.now();
-        currentFileName = file.text || path.basename(file.filePath || '');
-        currentFileMeta = {
-            caseNumber: file?.caseNumber || null,
-            entryTitle: file?.entryTitle || null,
-        };
+        const fileDisplayName = file.text || path.basename(file.filePath || '');
         const preflightDoc = preflightByFile.get(file.filePath) || null;
         let contentHash = preflightDoc?.contentHash || null;
         let docId = computeStableDocId(file, contentHash);
+        activeFiles.set(docId, {
+            fileName: fileDisplayName,
+            caseNumber: file?.caseNumber || null,
+            entryTitle: file?.entryTitle || null,
+            startedAt,
+        });
         let retrievalChunks = null;
         let tableParse = null;
         let extraction = null;
@@ -1341,6 +1348,8 @@ async function analyzeClusterDocuments(input = {}) {
                 ...(analysisChunks ? { analysisChunks } : {}),
                 ...(retrievalChunks ? { retrievalChunks } : {}),
             };
+        } finally {
+            activeFiles.delete(docId);
         }
     };
 
