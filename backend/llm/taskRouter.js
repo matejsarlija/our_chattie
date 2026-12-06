@@ -11,7 +11,7 @@ const { isCreditExhaustedError, createCreditExhaustedError } = require('./credit
 const Z_AI_PRIMARY_MODEL = 'z-ai/glm-5.3-flash';
 const GEMMA_RASTER_MODEL = 'google/gemma-4-31b-it';
 const GEMINI_FLASH_MODEL = 'google/gemini-3.1-flash-lite';
-const GEMINI_SYNTHESIS_MODEL = 'google/gemini-2.5-flash';
+const GEMINI_SYNTHESIS_MODEL = GEMINI_FLASH_MODEL;
 
 const Z_AI_PROVIDER_PREF = Object.freeze({
     order: ['Novita', 'DeepInfra', 'Z.AI'],
@@ -103,30 +103,27 @@ const TASK_ROUTES = Object.freeze({
         provider: GEMINI_PROVIDER_PREF,
     }),
     SynthesizeCase: Object.freeze({
-        model: GEMINI_SYNTHESIS_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        model: GEMINI_FLASH_MODEL,
+        fallbackModel: null,
         temperature: 0.2,
         maxTokens: 24576,
         responseFormat: { type: 'json_object' },
         provider: GEMINI_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
     }),
     InvestigateCase: Object.freeze({
-        model: GEMINI_SYNTHESIS_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        model: GEMINI_FLASH_MODEL,
+        fallbackModel: null,
         temperature: 0.2,
         maxTokens: 16384,
         provider: GEMINI_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
     }),
     VerifyReport: Object.freeze({
-        model: GEMINI_SYNTHESIS_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        model: GEMINI_FLASH_MODEL,
+        fallbackModel: null,
         temperature: 0.1,
         maxTokens: 8192,
         responseFormat: { type: 'json_object' },
         provider: GEMINI_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
     }),
     ClassifyRelevance: Object.freeze({
         model: GEMMA_RASTER_MODEL,

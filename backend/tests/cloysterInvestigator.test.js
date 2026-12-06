@@ -466,4 +466,57 @@ describe('Cloyster Investigator [R382-017]', () => {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    test('rejects placeholder chunkId ("none") and hydrates a real clickable chunk via FTS5 searchRunChunks', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloyster-cit-hydrate-'));
+        const sqliteStore = createSqliteStore({ dbPath: path.join(tmpDir, 'hydrate.db') });
+        try {
+            const run = await sqliteStore.createAnalysisRun({ queryType: 'oib', queryValue: '66124057408' });
+            sqliteStore.insertRunChunks({
+                runId: run.id,
+                chunks: [{
+                    id: 'chunk-borik-sale',
+                    docId: 'doc-borik-1',
+                    fileName: 'Izvješće o unovčenju Borik.pdf',
+                    caseNumber: 'St-2/2013',
+                    pageNumbers: [4],
+                    startIndex: 0,
+                    endIndex: 110,
+                    text: 'Unovčenje nekretnine Robna kuća Borik u Zadru ostvarilo je 7.650.840,77 EUR uz založno pravo B2 Kapitala.',
+                }],
+            });
+            const insertedChunkId = sqliteStore.searchRunChunks({ runId: run.id, docId: 'doc-borik-1', query: '' }).chunks[0].chunkId;
+            const mockRouter = {
+                invokeTask: jest.fn(async () => ({
+                    content: JSON.stringify({
+                        narrative: '### 1. Status i tijek stečajnog postupka\nSažetak.',
+                        findings: [{
+                            text: 'Robna kuća Borik u Zadru unovčena je za 7.650.840,77 EUR.',
+                            confidence: 'high',
+                            citations: [{ chunkId: 'none', text: 'Robna kuća Borik u Zadru 7.650.840,77 EUR' }],
+                        }],
+                        openQuestions: [],
+                        nextSteps: ['Provjeriti završni diobeni popis.'],
+                    }),
+                    usage_metadata: { input_tokens: 400, output_tokens: 80, total_tokens: 480 },
+                })),
+            };
+
+            const report = await investigateCaseWithCloyster(
+                { clusterId: 'St-2/2013', primaryCaseNumber: 'St-2/2013', coverage: { analyzed: 1, total: 1 } },
+                { sqliteStore, runId: run.id, taskRouter: mockRouter, maxTurns: 1 },
+            );
+
+            expect(report.findings[0].citations[0]).toMatchObject({
+                chunkId: insertedChunkId,
+                docId: 'doc-borik-1',
+                fileName: 'Izvješće o unovčenju Borik.pdf',
+                source: 'Izvješće o unovčenju Borik.pdf',
+            });
+            expect(report.findings[0].citations[0].chunkId).not.toBe('none');
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });

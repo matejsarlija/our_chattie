@@ -654,4 +654,27 @@ describe('attachAnalysesToEvidencePackage — structural entry-date fallback', (
             store.close();
         }
     });
+
+    test('deduplicates identical dual HRK+EUR or repeated cent amounts within the same doc for activeClaimTotalEur', () => {
+        const pkg = attachAnalysesToEvidencePackage(basePackage(), [{
+            analysis: {
+                individualAnalyses: [{
+                    docId: 'dual-doc-1',
+                    text: 'Diobeni popis.pdf',
+                    sourceEntryIndex: 0,
+                    docLane: 'creditor_schedule',
+                    aiResult: {
+                        caseNumber: 'St-1/2024',
+                        amounts: [
+                            { description: 'Tražbina HRK', recipientName: 'ADRIA RESORTS d.o.o.', recipientOib: '16582230172', amount: 495444849.67, currency: 'HRK', amountRole: 'line_item' },
+                            { description: 'Tražbina EUR', recipientName: 'ADRIA RESORTS d.o.o.', recipientOib: '16582230172', amount: 65756831.86, currency: 'EUR', amountRole: 'line_item' },
+                        ],
+                    },
+                }],
+            },
+        }], null);
+
+        const adria = pkg.canonicalParties.find((p) => p.oib === '16582230172');
+        expect(adria.activeClaimTotalEur).toBe(65756831.86);
+    });
 });

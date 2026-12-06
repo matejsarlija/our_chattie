@@ -208,4 +208,49 @@ describe('synthesisInputBuilder budget tiers (Phase 0.5)', () => {
             totalEur: 5000000,
         });
     });
+
+    test('deduplicates identical dual HRK+EUR or repeated cent amounts within the same document', () => {
+        const digest = buildCreditorDigest({
+            canonicalParties: [
+                { canonicalPartyId: 'oib:16582230172', canonicalName: 'ADRIA RESORTS d.o.o.', oib: '16582230172' },
+            ],
+            flows: {
+                entries: [
+                    {
+                        docId: 'doc-schedule-1',
+                        description: 'Tražbina II. višeg isplatnog reda (HRK)',
+                        recipientName: 'ADRIA RESORTS d.o.o.',
+                        recipientCanonicalPartyId: 'oib:16582230172',
+                        valueEur: 65756831.86,
+                        currency: 'HRK',
+                        amountRole: 'line_item',
+                        isplatniRed: 'II. viši isplatni red',
+                    },
+                    {
+                        docId: 'doc-schedule-1',
+                        description: 'Tražbina II. višeg isplatnog reda (EUR)',
+                        recipientName: 'ADRIA RESORTS d.o.o.',
+                        recipientCanonicalPartyId: 'oib:16582230172',
+                        valueEur: 65756831.86,
+                        currency: 'EUR',
+                        amountRole: 'line_item',
+                        isplatniRed: 'II. viši isplatni red',
+                    },
+                    {
+                        docId: 'doc-schedule-1',
+                        description: 'Ponovljeni navod u obrazloženju',
+                        recipientName: 'ADRIA RESORTS d.o.o.',
+                        recipientCanonicalPartyId: 'oib:16582230172',
+                        valueEur: 65756831.86,
+                        currency: 'EUR',
+                        amountRole: 'line_item',
+                        isplatniRed: 'II. viši isplatni red',
+                    },
+                ],
+            },
+        });
+
+        expect(digest.topCreditors[0].totalEur).toBe(65756831.86);
+        expect(digest.byIsplatniRed[0].totalEur).toBe(65756831.86);
+    });
 });

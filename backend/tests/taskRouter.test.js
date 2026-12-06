@@ -30,12 +30,12 @@ describe('TaskRouter', () => {
         expect(router.resolveTaskConfig('ClassifyRelevance').model).toBe(GEMMA_RASTER_MODEL);
         expect(router.resolveTaskConfig('EvaluateAnswer').model).toBe(GEMMA_RASTER_MODEL);
         expect(router.resolveTaskConfig('SynthesizeCase')).toMatchObject({
-            model: 'google/gemini-2.5-flash',
-            fallbackModel: GEMINI_FLASH_MODEL,
+            model: GEMINI_FLASH_MODEL,
+            fallbackModel: null,
         });
         expect(router.resolveTaskConfig('VerifyReport')).toMatchObject({
-            model: 'google/gemini-2.5-flash',
-            fallbackModel: GEMINI_FLASH_MODEL,
+            model: GEMINI_FLASH_MODEL,
+            fallbackModel: null,
         });
     });
 
@@ -149,8 +149,8 @@ describe('TaskRouter', () => {
         });
 
         expect(router.resolveTaskConfig('InvestigateCase')).toMatchObject({
-            model: GEMINI_SYNTHESIS_MODEL,
-            fallbackModel: GEMINI_FLASH_MODEL,
+            model: GEMINI_FLASH_MODEL,
+            fallbackModel: null,
         });
         expect(mapTaskToStage('InvestigateCase')).toBe('synthesis');
 

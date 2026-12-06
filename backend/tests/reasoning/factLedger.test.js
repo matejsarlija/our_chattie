@@ -317,4 +317,23 @@ describe('dedupeLedgerRows (TL-1)', () => {
         expect(rows[4].isplatniRed).toBe('drugi viši isplatni red');
         expect(rows[5].isplatniRed).toBe('nižih isplatnih redova');
     });
+
+    test('coerces aggregate class summaries and historical revenue rows without OIB to amountRole total', () => {
+        const rows = buildFactLedger([{
+            id: 'agg-summary',
+            docId: 'agg-summary',
+            fileName: 'izvjestaj.pdf',
+            amounts: [
+                { description: 'Ukupni prihod Dužnika u 2008. godini', amount: 1443630140, currency: 'HRK', amountRole: 'line_item' },
+                { description: 'Utvrđene tražbine stečajnih vjerovnika drugog višeg isplatnog reda', amount: 1118710804.01, currency: 'HRK', amountRole: 'line_item' },
+                { description: 'Vjerovnici II. višeg isplatnog reda – priznato', amount: 1010058539.75, currency: 'HRK', amountRole: 'line_item' },
+                { description: 'Tražbina ADRIA RESORTS', recipientName: 'ADRIA RESORTS d.o.o.', recipientOib: '16582230172', amount: 65756831.86, currency: 'EUR', amountRole: 'line_item' },
+            ],
+        }]);
+
+        expect(rows[0].amountRole).toBe('total');
+        expect(rows[1].amountRole).toBe('total');
+        expect(rows[2].amountRole).toBe('total');
+        expect(rows[3].amountRole).toBe('line_item');
+    });
 });

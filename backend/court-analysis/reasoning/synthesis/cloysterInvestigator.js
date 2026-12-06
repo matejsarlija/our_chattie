@@ -132,21 +132,22 @@ function buildCompactCaseBrief(evidencePackage, { sqliteStore = null, runId = nu
     const topCreditors = pkg.creditorDigest?.topCreditors || [];
     if (topCreditors.length > 0) {
         const credLines = topCreditors.slice(0, 25).map((c) => (
-            `| ${String(c.creditor || '').replace(/\|/g, '/')} | ${c.oib || '-'} | ${c.isplatniRed || '-'} | ${c.totalEur ?? 0} | ${c.paidEur ?? 0} | ${c.claimCount ?? 0} |`
+            `| ${String(c.creditor || '').replace(/\|/g, '/')} | ${c.oib || '-'} | ${c.isplatniRed || '-'} | ${c.totalEur ?? 0} | ${c.paidEur ?? 0} | ${c.claimCount ?? 0} | ${c.sourceChunkId || '-'} |`
         ));
         briefSections.push([
             `TOP CREDITORS (${topCreditors.length}):`,
-            '| Vjerovnik | OIB | Red | Utvrđeno EUR | Namireno EUR | Stavki |',
-            '|---|---|---|---|---|---|',
+            '| Vjerovnik | OIB | Red | Utvrđeno EUR | Namireno EUR | Stavki | sourceChunkId |',
+            '|---|---|---|---|---|---|---|',
             ...credLines,
         ].join('\n'));
     }
 
     const cessionChains = pkg.creditorDigest?.cessionChains || pkg.reconciliation?.valueChanges || [];
     if (cessionChains.length > 0) {
-        const chainLines = cessionChains.slice(0, 20).map((vc) => (
-            `- ${vc.description || 'Ustup tražbine'} [${vc.linkage || '-'}]: ${vc.originalValue ?? '?'} -> ${vc.latestValue ?? '?'} ${vc.currency || ''}${vc.discountPct != null ? ` (diskont ${vc.discountPct}%)` : ''}`
-        ));
+        const chainLines = cessionChains.slice(0, 20).map((vc) => {
+            const cId = vc.sourceChunkId || vc.stages?.[0]?.sourceChunkId || null;
+            return `- ${vc.description || 'Ustup tražbine'} [${vc.linkage || '-'}]: ${vc.originalValue ?? '?'} -> ${vc.latestValue ?? '?'} ${vc.currency || ''}${vc.discountPct != null ? ` (diskont ${vc.discountPct}%)` : ''}${cId ? ` [chunk:${cId}]` : ''}`;
+        });
         briefSections.push(`CESSION / CLAIM TRANSFER CHAINS (${cessionChains.length}):\n${chainLines.join('\n')}`);
     }
 
@@ -163,7 +164,8 @@ function buildCompactCaseBrief(evidencePackage, { sqliteStore = null, runId = nu
             const transfer = transferor || transferee ? ` | ${transferor || '?'} -> ${transferee || '?'}` : '';
             const val = Number.isFinite(item.valueEur) ? `${item.valueEur} EUR` : (Number.isFinite(item.value) ? `${item.value} ${item.currency || ''}` : '');
             const idPart = item.identifier ? ` [${item.identifier}]` : '';
-            return `- ${item.date || 'Nedatirano'}${idPart}: ${String(item.description || '').slice(0, 140)}${val ? ` (${val.trim()})` : ''}${transfer} [${item.fileName || item.doc?.fileName || item.docId || '-'}]`;
+            const chunkTag = item.sourceChunkId ? ` [chunk:${item.sourceChunkId}]` : '';
+            return `- ${item.date || 'Nedatirano'}${idPart}: ${String(item.description || '').slice(0, 140)}${val ? ` (${val.trim()})` : ''}${transfer} [${item.fileName || item.doc?.fileName || item.docId || '-'}]${chunkTag}`;
         });
         briefSections.push(`KEY REAL ESTATE & ASSET EVENTS (${ledgerRealEstate.length}):\n${reLines.join('\n')}`);
     }
@@ -178,7 +180,7 @@ function buildCompactCaseBrief(evidencePackage, { sqliteStore = null, runId = nu
     const outcomeCounts = pkg.proceduralOutcomes?.outcomeCounts || {};
     const outcomeEntries = Object.entries(outcomeCounts);
     if (milestones.length > 0 || outcomeEntries.length > 0) {
-        const msLines = milestones.slice(0, 15).map((m) => `- ${m.date || 'Nedatirano'} [${m.eventType || '-'}${m.outcome ? `/${m.outcome}` : ''}] ${String(m.description || '').slice(0, 140)}`);
+        const msLines = milestones.slice(0, 15).map((m) => `- ${m.date || 'Nedatirano'} [${m.eventType || '-'}${m.outcome ? `/${m.outcome}` : ''}] ${String(m.description || '').slice(0, 140)}${m.sourceChunkId ? ` [chunk:${m.sourceChunkId}]` : ''}`);
         const countSummary = outcomeEntries.length > 0
             ? [`Ishodi odluka: ${outcomeEntries.map(([k, v]) => `${k}=${v}`).join(', ')}`]
             : [];
@@ -221,7 +223,31 @@ function buildCloysterSystemPrompt() {
     ].join('\n');
 }
 
-function resolveCloysterCitations(rawCitations, { sqliteStore, runId }) {
+const PLACEHOLDER_CHUNK_RE = /^(?:none|null|n\/a|unknown|-|undefined)$/i;
+const CITATION_STOPWORDS = new Set([
+    'postoji', 'utvrđeno', 'utvrdena', 'utvrdjenih', 'stečajnog', 'stecajnog', 'stečajne', 'stecajne',
+    'postupka', 'postupku', 'vjerovnik', 'vjerovnika', 'društvo', 'drustvo', 'društvu', 'drustvu',
+    'iznosu', 'iznos', 'prema', 'odnosu', 'dijelu', 'rješenje', 'rjesenje', 'sud', 'suda', 'odluka',
+]);
+
+function extractCitationSearchQuery(rawText, findingText) {
+    const combined = `${rawText || ''} ${findingText || ''}`;
+    const tokens = combined
+        .replace(/[^\p{L}\p{N}\s.-]/gu, ' ')
+        .split(/\s+/)
+        .map((t) => t.replace(/^[.-]+|[.-]+$/g, ''))
+        .filter((t) => t.length >= 4 && !/^\d+$/.test(t) && !CITATION_STOPWORDS.has(t.toLowerCase()));
+    const dedup = [];
+    for (const token of tokens) {
+        if (!dedup.some((seen) => seen.toLowerCase() === token.toLowerCase())) {
+            dedup.push(token);
+        }
+        if (dedup.length >= 4) break;
+    }
+    return dedup.join(' ');
+}
+
+function resolveCloysterCitations(rawCitations, { sqliteStore, runId, findingText = '' } = {}) {
     if (!Array.isArray(rawCitations)) return [];
     const resolved = [];
     const seen = new Set();
@@ -229,12 +255,27 @@ function resolveCloysterCitations(rawCitations, { sqliteStore, runId }) {
     for (const raw of rawCitations) {
         if (resolved.length >= MAX_FINDING_CITATIONS) break;
         if (!raw || typeof raw !== 'object') continue;
-        const chunkId = typeof raw.chunkId === 'string' && raw.chunkId.trim() ? raw.chunkId.trim() : null;
-        const chunk = chunkId && sqliteStore?.getRunChunk && runId
+        const rawChunkStr = typeof raw.chunkId === 'string' ? raw.chunkId.trim() : '';
+        let chunkId = rawChunkStr && !PLACEHOLDER_CHUNK_RE.test(rawChunkStr) ? rawChunkStr : null;
+        let chunk = chunkId && sqliteStore?.getRunChunk && runId
             ? sqliteStore.getRunChunk({ runId, chunkId })
             : null;
+        if (!chunk && sqliteStore?.searchRunChunks && runId) {
+            const fallbackQuery = extractCitationSearchQuery(raw.text, findingText);
+            if (fallbackQuery) {
+                try {
+                    const hit = sqliteStore.searchRunChunks({ runId, query: fallbackQuery, operator: 'OR', limit: 1 })?.chunks?.[0];
+                    if (hit && hit.chunkId) {
+                        chunk = hit;
+                        chunkId = hit.chunkId;
+                    }
+                } catch {
+                    // Non-fatal fallback FTS5 lookup
+                }
+            }
+        }
         const citation = {};
-        const docId = chunk?.docId || (typeof raw.docId === 'string' ? raw.docId : null);
+        const docId = chunk?.docId || (typeof raw.docId === 'string' && !PLACEHOLDER_CHUNK_RE.test(raw.docId.trim()) ? raw.docId : null);
         if (docId) citation.docId = docId;
         const fileName = chunk?.fileName || (typeof raw.fileName === 'string' && raw.fileName.trim() ? raw.fileName.trim() : null);
         if (fileName) citation.fileName = fileName;
@@ -242,7 +283,7 @@ function resolveCloysterCitations(rawCitations, { sqliteStore, runId }) {
         if (chunkId) {
             citation.chunkId = chunkId;
             citation.source = fileName || filingReference || null;
-        } else if (typeof raw.source === 'string' && raw.source.trim()) {
+        } else if (typeof raw.source === 'string' && raw.source.trim() && !PLACEHOLDER_CHUNK_RE.test(raw.source.trim())) {
             citation.source = raw.source.trim();
         }
         const pages = chunk?.pageNumbers || (Array.isArray(raw.sourcePages) ? raw.sourcePages : null);
@@ -479,7 +520,11 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
             id: finding.id || `finding-${index + 1}`,
             text: boundedText(finding.text || finding.claim || 'Nalaz bez naslova', MAX_REPORT_FINDING_CHARS),
             confidence: ['high', 'medium', 'low'].includes(finding.confidence) ? finding.confidence : 'medium',
-            citations: resolveCloysterCitations(finding.citations, { sqliteStore, runId }),
+            citations: resolveCloysterCitations(finding.citations, {
+                sqliteStore,
+                runId,
+                findingText: finding.text || finding.claim || '',
+            }),
         })),
         { meta: { coverage: pkg.coverage || null } },
     );

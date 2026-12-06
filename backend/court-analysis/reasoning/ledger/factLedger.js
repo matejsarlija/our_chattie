@@ -92,6 +92,8 @@ function computeRowId(row, ordinal = 0) {
  * Builds normalized ledger rows from attached analyses across all 4 kinds:
  * 'amount' | 'property' | 'party' | 'procedural_outcome'.
  */
+const AGGREGATE_SUMMARY_DESCRIPTION_RE = /(?:ukupn[iaoe]\s+(?:prihod|rashod|dobit|gubitak|obvez|imovin|tra[zž]bin)|utvr[dđ]en[aeo]\s+(?:su\s+)?tra[zž]bin[ae]\s+(?:ste[cč]ajnih\s+)?vjerovnika|tra[zž]bin[ae]\s+ste[cč]ajnih\s+vjerovnika\s+(?:I+\.?|II+\.?|prvog|drugog)\s+vi[sš]eg|vjerovnici\s+(?:I+\.?|II+\.?|prvog|drugog)\s+vi[sš]eg\s+isplatnog\s+reda\s*[–-]\s*priznat)/iu;
+
 function buildFactLedger(analyses, { partyRegistry = null } = {}) {
     const list = Array.isArray(analyses) ? analyses : [];
     const registry = partyRegistry || buildCanonicalParties(list);
@@ -118,9 +120,10 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const payerIsAccounting = Boolean(payerName && ACCOUNTING_TOTAL_LABEL_RE.test(payerName));
             const recipientIsAccounting = Boolean(recipientName && ACCOUNTING_TOTAL_LABEL_RE.test(recipientName));
             const descIsAccounting = Boolean(description && ACCOUNTING_TOTAL_LABEL_RE.test(description));
+            const isAggregateSummary = Boolean(!recipientOib && description && AGGREGATE_SUMMARY_DESCRIPTION_RE.test(description));
 
             let amountRole = cleanString(raw.amountRole);
-            if ((recipientIsAccounting || descIsAccounting) && (!amountRole || amountRole === 'line_item')) {
+            if ((recipientIsAccounting || descIsAccounting || isAggregateSummary) && (!amountRole || amountRole === 'line_item')) {
                 amountRole = 'total';
             }
 

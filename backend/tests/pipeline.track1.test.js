@@ -153,6 +153,8 @@ describe('Track 1: evidence enrichment (1c)', () => {
       partialFiles: [],
       gaps: [],
       proceduralMetadataEventCount: 0,
+      skippedNoise: 0,
+      skippedNoiseFiles: [],
     });
 
   });
@@ -205,6 +207,8 @@ describe('Track 1: evidence enrichment (1c)', () => {
       partialFiles: [],
       gaps: [],
       proceduralMetadataEventCount: 0,
+      skippedNoise: 0,
+      skippedNoiseFiles: [],
     });
   });
 

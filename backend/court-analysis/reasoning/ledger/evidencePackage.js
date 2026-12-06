@@ -457,10 +457,16 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         if (!byDoc.has(docKey)) {
             byDoc.set(docKey, {
                 sum: 0,
+                seenCents: new Set(),
                 isSchedule: docId ? docLaneByDocId.get(docId) === 'creditor_schedule' : false,
             });
         }
-        byDoc.get(docKey).sum += row.valueEur;
+        const bucket = byDoc.get(docKey);
+        const centsKey = Math.round(row.valueEur * 100);
+        if (!docId || !bucket.seenCents.has(centsKey)) {
+            bucket.seenCents.add(centsKey);
+            bucket.sum += row.valueEur;
+        }
     }
 
     for (const party of partyRegistry.parties) {
@@ -562,8 +568,9 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
                 reasonCode: item.reasonCode || item.extraction?.error || null,
             } : {}),
         }));
+    const skippedNoiseItems = individualAnalyses.filter((item) => !item?.aiResult && (item?.reasonCode === 'skipped-noise' || item?.skippedNoise === true));
     const failedFiles = individualAnalyses
-        .filter((item) => !item?.aiResult)
+        .filter((item) => !item?.aiResult && item?.reasonCode !== 'skipped-noise' && item?.skippedNoise !== true)
         .map((item) => {
             const classified = classifyFileFailureDetailed(item.error);
             const reasonCode = item.reasonCode || classified.code;
@@ -588,6 +595,11 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
                 } : {}),
             };
         });
+    const skippedNoiseFiles = skippedNoiseItems.map((item) => ({
+        fileName: item.text || item.filePath || 'nepoznata datoteka',
+        docId: item.docId || null,
+        code: 'skipped-noise',
+    }));
 
     const sourceDocuments = individualAnalyses.map((item) => ({
         docId: item.docId || null,
@@ -609,16 +621,18 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
 
     const coverage = {
         analyzed,
-        failed: total - analyzed,
+        failed: failedFiles.length,
+        skippedNoise: skippedNoiseFiles.length,
         partial: partialFiles.length,
         total,
         coverageRatio: total > 0 ? Number((analyzed / total).toFixed(2)) : 0,
-        complete: total > 0 && analyzed === total && partialFiles.length === 0,
+        complete: total > 0 && (analyzed + skippedNoiseFiles.length) === total && partialFiles.length === 0,
         partialFiles,
         gaps: partialFiles.map((item) => item.degraded
             ? `Djelomična analiza odlomaka: ${item.fileName}`
             : `Djelomično izdvajanje teksta: ${item.fileName}`),
         failedFiles,
+        skippedNoiseFiles,
         ...countGroundedClaims(analyses),
         proceduralMetadataEventCount: pkg.entries.reduce((count, entry) => (
             count + (Array.isArray(entry?.proceduralEvents) ? entry.proceduralEvents.length : 0)

@@ -233,11 +233,15 @@ function buildCreditorDigest(pkg) {
                 isplatniRed: rankLabel,
                 claimByDoc: new Map(),
                 paidByDoc: new Map(),
+                seenClaimCentKeys: new Set(),
+                seenPaidCentKeys: new Set(),
+                sourceChunkId: entry.sourceChunkId || null,
                 claimCount: 0,
                 sightingDocs: new Set(),
             });
         }
         const c = byCreditor.get(creditorKey);
+        if (!c.sourceChunkId && entry.sourceChunkId) c.sourceChunkId = entry.sourceChunkId;
         if (canonicalName && c.creditor !== canonicalName) {
             c.creditor = canonicalName;
         } else if (rawPartyName && (!c.creditor || c.creditor === c.canonicalPartyId || String(c.creditor).startsWith('oib:'))) {
@@ -248,11 +252,18 @@ function buildCreditorDigest(pkg) {
             c.isplatniRed = rankLabel;
         }
         const docKey = docId || '__nodoc__';
+        const centKey = `${docKey}|${Math.round(val * 100)}`;
         if (isClaim) {
-            c.claimByDoc.set(docKey, (c.claimByDoc.get(docKey) || 0) + val);
+            if (!docId || !c.seenClaimCentKeys.has(centKey)) {
+                c.seenClaimCentKeys.add(centKey);
+                c.claimByDoc.set(docKey, (c.claimByDoc.get(docKey) || 0) + val);
+            }
             c.claimCount += 1;
         } else if (isPaid) {
-            c.paidByDoc.set(docKey, (c.paidByDoc.get(docKey) || 0) + val);
+            if (!docId || !c.seenPaidCentKeys.has(centKey)) {
+                c.seenPaidCentKeys.add(centKey);
+                c.paidByDoc.set(docKey, (c.paidByDoc.get(docKey) || 0) + val);
+            }
         }
         if (docId) c.sightingDocs.add(docId);
     }
@@ -275,6 +286,7 @@ function buildCreditorDigest(pkg) {
             paidEur,
             claimCount: c.claimCount,
             sightingDocs: c.sightingDocs.size,
+            ...(c.sourceChunkId ? { sourceChunkId: c.sourceChunkId } : {}),
         });
 
         if (!byRank.has(c.isplatniRed)) {
