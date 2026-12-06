@@ -4,6 +4,7 @@ const {
     createTaskRouter,
     Z_AI_PRIMARY_MODEL,
     GEMINI_FLASH_MODEL,
+    GEMINI_SYNTHESIS_MODEL,
     GEMMA_RASTER_MODEL,
 } = require('../llm/taskRouter');
 const { createProviderPoolRegistry } = require('../llm/providerPool');
@@ -28,8 +29,14 @@ describe('TaskRouter', () => {
         expect(router.resolveTaskConfig('VerifyExtraction').model).toBe(GEMMA_RASTER_MODEL);
         expect(router.resolveTaskConfig('ClassifyRelevance').model).toBe(GEMMA_RASTER_MODEL);
         expect(router.resolveTaskConfig('EvaluateAnswer').model).toBe(GEMMA_RASTER_MODEL);
-        expect(router.resolveTaskConfig('SynthesizeCase').model).toBe(GEMINI_FLASH_MODEL);
-        expect(router.resolveTaskConfig('VerifyReport').model).toBe(GEMINI_FLASH_MODEL);
+        expect(router.resolveTaskConfig('SynthesizeCase')).toMatchObject({
+            model: 'google/gemini-2.5-flash',
+            fallbackModel: GEMINI_FLASH_MODEL,
+        });
+        expect(router.resolveTaskConfig('VerifyReport')).toMatchObject({
+            model: 'google/gemini-2.5-flash',
+            fallbackModel: GEMINI_FLASH_MODEL,
+        });
     });
 
     test('rotates failing provider into provider.ignore before retrying', async () => {
@@ -141,7 +148,10 @@ describe('TaskRouter', () => {
             },
         });
 
-        expect(router.resolveTaskConfig('InvestigateCase').model).toBe(GEMINI_FLASH_MODEL);
+        expect(router.resolveTaskConfig('InvestigateCase')).toMatchObject({
+            model: GEMINI_SYNTHESIS_MODEL,
+            fallbackModel: GEMINI_FLASH_MODEL,
+        });
         expect(mapTaskToStage('InvestigateCase')).toBe('synthesis');
 
         const tools = [{ type: 'function', function: { name: 'query_facts', parameters: { type: 'object' } } }];

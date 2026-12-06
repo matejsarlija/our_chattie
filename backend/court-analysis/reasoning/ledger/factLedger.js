@@ -8,7 +8,34 @@
 const crypto = require('crypto');
 const { normalizeText } = require('../retrieval/indexer');
 const { parseAmount } = require('./flow');
-const { buildCanonicalParties } = require('./partyRegistry');
+const { convertToEur } = require('./currencyConversion');
+const { buildCanonicalParties, ACCOUNTING_TOTAL_LABEL_RE } = require('./partyRegistry');
+const { normalizePaymentRank } = require('./paymentRank');
+
+const EXPLICIT_EUR_MARKER_RE = /(?:\beur(?:a|o|i|ima)?\b|€)/iu;
+const EXPLICIT_HRK_MARKER_RE = /\b(?:kn|kuna|kune|hrk)\b/iu;
+const NON_RANK_ADDRESS_OR_ENTITY_RE = /(?:\b(?:zagreb|split|rijeka|osijek|zadar|pula|vara[zž]din|karlovac|slavonski\s+brod|velika\s+gorica|sisak|[sš]ibenik|dubrovnik|bjelovar|koprivnica|vukovar|ulica|ul\.|trg|cesta|put|aleja|avenija|prilaz|obala|poljana|bb)\b|d\.?\s*o\.?\s*o\.?|d\.?\s*d\.?|j\.?\s*d\.?\s*o\.?\s*o\.?|\d+\s*,)/iu;
+
+function toIsoDate(value) {
+    const cleaned = cleanString(value);
+    if (!cleaned) return null;
+    const iso = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const hr = cleaned.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})\.?$/);
+    if (hr) return `${hr[3]}-${hr[2].padStart(2, '0')}-${hr[1].padStart(2, '0')}`;
+    return null;
+}
+
+function sanitizeIsplatniRed(value) {
+    const cleaned = cleanString(value);
+    if (!cleaned) return null;
+    const rankInfo = normalizePaymentRank(cleaned);
+    if (rankInfo.rank || rankInfo.collective) return cleaned;
+    if (cleaned.length > 35 || NON_RANK_ADDRESS_OR_ENTITY_RE.test(cleaned)) {
+        return null;
+    }
+    return cleaned;
+}
 
 function cleanString(value) {
     if (typeof value !== 'string') return null;
@@ -83,28 +110,74 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
 
         for (const raw of Array.isArray(analysis?.amounts) ? analysis.amounts : []) {
             if (!raw || typeof raw !== 'object') continue;
+            const description = cleanString(raw.description);
             const payerName = cleanString(raw.payerName);
             const payerOib = cleanString(raw.payerOib);
             const recipientName = cleanString(raw.recipientName);
             const recipientOib = cleanString(raw.recipientOib);
-            const payerCanonicalPartyId = registry.resolve(payerName, payerOib);
-            const recipientCanonicalPartyId = registry.resolve(recipientName, recipientOib);
+            const payerIsAccounting = Boolean(payerName && ACCOUNTING_TOTAL_LABEL_RE.test(payerName));
+            const recipientIsAccounting = Boolean(recipientName && ACCOUNTING_TOTAL_LABEL_RE.test(recipientName));
+            const descIsAccounting = Boolean(description && ACCOUNTING_TOTAL_LABEL_RE.test(description));
+
+            let amountRole = cleanString(raw.amountRole);
+            if ((recipientIsAccounting || descIsAccounting) && (!amountRole || amountRole === 'line_item')) {
+                amountRole = 'total';
+            }
+
+            const payerCanonicalPartyId = payerIsAccounting ? null : registry.resolve(payerName, payerOib);
+            const recipientCanonicalPartyId = recipientIsAccounting ? null : registry.resolve(recipientName, recipientOib);
             const canonicalPartyId = recipientCanonicalPartyId || payerCanonicalPartyId || null;
+
+            const rawValue = parseAmount(raw.amount ?? raw.value);
+            let currency = cleanString(raw.currency);
+            const upperCurrency = currency ? currency.toUpperCase() : null;
+            const explicitEur = parseAmount(raw.amountEur ?? raw.valueEur);
+            const parsedAmountHrk = parseAmount(raw.amountHrk ?? raw.valueHrk);
+            const quote = cleanString(raw.quote);
+            const effectiveDate = toIsoDate(cleanString(raw.date) || cleanString(analysis?.decisionDate) || cleanString(analysis?.entryDate));
+
+            const value = rawValue;
+            let valueEur = explicitEur !== null ? explicitEur : convertToEur(rawValue, upperCurrency);
+            let amountHrk = parsedAmountHrk;
+            let sourceCurrency = cleanString(raw.sourceCurrency) || upperCurrency || null;
+            let sourceAmount = parseAmount(raw.sourceAmount) ?? rawValue;
+
+            if (
+                effectiveDate
+                && effectiveDate < '2023-01-01'
+                && rawValue !== null
+                && rawValue > 0
+                && (upperCurrency === 'EUR' || upperCurrency === null)
+            ) {
+                const quoteHasEur = Boolean(quote && EXPLICIT_EUR_MARKER_RE.test(quote));
+                const quoteHasHrk = Boolean(quote && EXPLICIT_HRK_MARKER_RE.test(quote));
+                const hasDualEurColumn = explicitEur !== null && (parsedAmountHrk !== null || explicitEur !== rawValue);
+                if (!quoteHasEur && !hasDualEurColumn && (quoteHasHrk || parsedAmountHrk === null)) {
+                    currency = 'HRK';
+                    valueEur = convertToEur(rawValue, 'HRK');
+                    sourceCurrency = 'HRK';
+                    sourceAmount = rawValue;
+                    if (amountHrk === null) amountHrk = rawValue;
+                }
+            }
+
             pushRow({
                 kind: 'amount',
                 docId: doc.docId,
                 doc,
-                description: cleanString(raw.description),
-                value: parseAmount(raw.amount ?? raw.value),
-                currency: cleanString(raw.currency),
-                valueEur: parseAmount(raw.amountEur ?? raw.valueEur),
-                amountHrk: parseAmount(raw.amountHrk),
+                description,
+                value,
+                currency,
+                valueEur,
+                sourceCurrency,
+                sourceAmount,
+                amountHrk,
                 date: cleanString(raw.date),
                 direction: cleanString(raw.direction),
-                amountRole: cleanString(raw.amountRole),
+                amountRole,
                 eventType: cleanString(raw.eventType),
                 valueRole: cleanString(raw.valueRole),
-                quote: cleanString(raw.quote),
+                quote,
                 crossCategoryFactId: null,
                 legalEffect: cleanString(raw.legalEffect),
                 references: Array.isArray(raw.references) ? raw.references.filter((r) => typeof r === 'string' && r.trim()) : [],
@@ -122,7 +195,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                     transferee: cleanString(raw.transferee),
                     transfereeOib: cleanString(raw.transfereeOib),
                 },
-                isplatniRed: cleanString(raw.isplatniRed),
+                isplatniRed: sanitizeIsplatniRed(raw.isplatniRed),
                 claimRegistryNumber: cleanString(raw.claimRegistryNumber),
                 filingReference: cleanString(raw.filingReference),
                 grounded: raw.grounded === true,
@@ -141,17 +214,27 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const transferorOib = cleanString(raw.transferorOib);
             const transferee = cleanString(raw.transferee);
             const transfereeOib = cleanString(raw.transfereeOib);
-            const transferorCanonicalPartyId = registry.resolve(transferor, transferorOib);
-            const transfereeCanonicalPartyId = registry.resolve(transferee, transfereeOib);
+            const transferorCanonicalPartyId = (transferor && ACCOUNTING_TOTAL_LABEL_RE.test(transferor))
+                ? null
+                : registry.resolve(transferor, transferorOib);
+            const transfereeCanonicalPartyId = (transferee && ACCOUNTING_TOTAL_LABEL_RE.test(transferee))
+                ? null
+                : registry.resolve(transferee, transfereeOib);
             const canonicalPartyId = transfereeCanonicalPartyId || transferorCanonicalPartyId || null;
+
+            const value = parseAmount(raw.value ?? raw.amount);
+            const currency = cleanString(raw.currency);
+            const explicitEur = parseAmount(raw.valueEur ?? raw.amountEur);
+            const valueEur = explicitEur !== null ? explicitEur : convertToEur(value, currency ? currency.toUpperCase() : null);
+
             pushRow({
                 kind: 'property',
                 docId: doc.docId,
                 doc,
                 description: cleanString(raw.description),
-                value: parseAmount(raw.value ?? raw.amount),
-                currency: cleanString(raw.currency),
-                valueEur: parseAmount(raw.valueEur ?? raw.amountEur),
+                value,
+                currency,
+                valueEur,
                 valueHrk: parseAmount(raw.valueHrk ?? raw.amountHrk),
                 date: cleanString(raw.date),
                 direction: cleanString(raw.direction),
@@ -180,7 +263,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 },
                 identifier: cleanString(raw.identifier),
                 assetType: cleanString(raw.assetType),
-                isplatniRed: cleanString(raw.isplatniRed),
+                isplatniRed: sanitizeIsplatniRed(raw.isplatniRed),
                 claimRegistryNumber: cleanString(raw.claimRegistryNumber),
                 filingReference: cleanString(raw.filingReference),
                 supersedes: cleanString(raw.supersedes),

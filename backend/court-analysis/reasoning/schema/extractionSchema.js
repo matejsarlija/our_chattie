@@ -5,6 +5,7 @@
 
 'use strict';
 const { validateOib } = require('../../utils/oibValidator');
+const { ACCOUNTING_TOTAL_LABEL_RE } = require('../ledger/partyRegistry');
 
 const EXTRACTION_SCHEMA_VERSION = 5;
 
@@ -355,10 +356,14 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
         const filingReference = asStringOrNull(raw.filingReference) || caseFilingReference || null;
         const date = asStringOrNull(raw.date);
         const direction = asEnumOrNull(raw.direction, AMOUNT_DIRECTIONS) || 'obveza';
+        const creditorIsAccounting = Boolean(creditor && ACCOUNTING_TOTAL_LABEL_RE.test(creditor));
+        const descIsAccounting = Boolean(description && ACCOUNTING_TOTAL_LABEL_RE.test(description));
+        const isAccountingLabel = creditorIsAccounting || descIsAccounting;
+        const effectiveCreditor = creditorIsAccounting ? null : creditor;
 
-        if (oib && quote) {
+        if (oib && quote && !isAccountingLabel) {
             documentParties.push({
-                name: creditor,
+                name: effectiveCreditor,
                 oib,
                 role,
                 quote,
@@ -373,19 +378,23 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
         const primaryCurrency = explicitCurrency || (estEur !== null ? 'EUR' : (estHrk !== null ? 'HRK' : 'EUR'));
 
         if (primaryAmount !== null) {
+            let amountRole = raw.rowKind === 'total' || raw.rowKind === 'subtotal' || raw.amountRole === 'total' ? 'total' : 'line_item';
+            if (isAccountingLabel && (amountRole === 'line_item' || !amountRole)) {
+                amountRole = 'total';
+            }
             amounts.push({
                 description,
                 amount: primaryAmount,
                 currency: primaryCurrency,
                 date,
                 direction,
-                amountRole: raw.rowKind === 'total' || raw.rowKind === 'subtotal' || raw.amountRole === 'total' ? 'total' : 'line_item',
+                amountRole,
                 legalEffect: null,
                 references: [],
                 relationshipBasis: null,
                 payerName: null,
                 payerOib: null,
-                recipientName: creditor,
+                recipientName: effectiveCreditor,
                 recipientOib: oib,
                 oibInvalid: oibInvalid || null,
                 amountEur: estEur,

@@ -216,6 +216,24 @@ describe('reconcileFlows for amount entries', () => {
         expect(result.conflicts).toHaveLength(1);
     });
 
+    test('ignores cross-filing all-EUR pairs whose ratio is 7.53450 within ±1.5% (pre-transition HRK mislabeled EUR)', () => {
+        const withinTolerance = reconcileFlows({
+            entries: [
+                entry({ amount: 1000, currency: 'EUR', description: 'Naknada upravitelju', fileName: 'a.pdf', sourceId: 's-a' }),
+                entry({ amount: 7600, currency: 'EUR', description: 'Naknada upravitelju', fileName: 'b.pdf', sourceId: 's-b' })
+            ]
+        });
+        expect(withinTolerance.conflicts).toHaveLength(0);
+
+        const outsideTolerance = reconcileFlows({
+            entries: [
+                entry({ amount: 1000, currency: 'EUR', description: 'Naknada upravitelju', fileName: 'a.pdf', sourceId: 's-a' }),
+                entry({ amount: 8000, currency: 'EUR', description: 'Naknada upravitelju', fileName: 'b.pdf', sourceId: 's-b' })
+            ]
+        });
+        expect(outsideTolerance.conflicts).toHaveLength(1);
+    });
+
     test('TL-2: amountRole total is detected without keyword markers', () => {
         const result = reconcileFlows({
             entries: [
@@ -550,6 +568,18 @@ describe('reconcileFlows (unified engine)', () => {
                 entry({ amount: 0.9, description: 'Diobni udio vjerovnika', sourceId: 'current' }),
             ],
         }, { activeFrontierDocIds: ['current'] });
+        expect(result.conflicts).toHaveLength(0);
+    });
+
+    test('skips accounting total and balance-sheet descriptions in divergent-group comparison', () => {
+        const result = reconcileFlows({
+            entries: [
+                entry({ amount: 100000, description: 'DUGOROĆNE OBVEZE', sourceId: 's-1', fileName: 'bilanca-2019.pdf' }),
+                entry({ amount: 250000, description: 'DUGOROĆNE OBVEZE', sourceId: 's-2', fileName: 'bilanca-2020.pdf' }),
+                entry({ amount: 15000, description: 'Grupa 94 - 9410 PRENESENI GUBITAK', sourceId: 's-1', fileName: 'bilanca-2019.pdf' }),
+                entry({ amount: 30000, description: 'Grupa 94 - 9410 PRENESENI GUBITAK', sourceId: 's-2', fileName: 'bilanca-2020.pdf' }),
+            ],
+        }, {});
         expect(result.conflicts).toHaveLength(0);
     });
 });

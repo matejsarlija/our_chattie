@@ -27,16 +27,21 @@ const ROLE_LABELS = {
   dužnik: 'Dužnik',
   vjerovnik: 'Vjerovnik',
   stecajni_upravitelj: 'Stečajni upravitelj',
+  bivsi_stecajni_upravitelj: 'Bivši stečajni upravitelj',
   platitelj: 'Platitelj',
   primatelj: 'Primatelj',
   prenositelj: 'Prenositelj',
   stjecatelj: 'Stjecatelj',
+  kupac: 'Kupac',
+  prodavatelj: 'Prodavatelj',
   sud: 'Sud',
 };
 
 function formatRoleLabel(role) {
-  const key = String(role || '').trim().toLowerCase();
-  return ROLE_LABELS[key] || role;
+  const raw = String(role || '').trim();
+  const key = raw.toLowerCase();
+  if (ROLE_LABELS[key]) return ROLE_LABELS[key];
+  return raw.replace(/_/g, ' ');
 }
 
 function normalizeCreditors(creditorDigest) {
@@ -71,6 +76,8 @@ function formatFactAmount(fact) {
 export default function AnalysisEntitiesExplorer({
   runId,
   canonicalParties = [],
+  partiesDirectory = null,
+  unfilteredPartiesTotal = 0,
   creditorDigest = null,
   legacyAnalyses = [],
   sourceDocuments = [],
@@ -83,6 +90,26 @@ export default function AnalysisEntitiesExplorer({
     () => (Array.isArray(canonicalParties) ? canonicalParties : []),
     [canonicalParties],
   );
+  const remoteParties = useMemo(
+    () => (Array.isArray(partiesDirectory?.parties) ? partiesDirectory.parties : []),
+    [partiesDirectory?.parties],
+  );
+  const remoteTotal = Number.isFinite(Number(partiesDirectory?.total)) ? Number(partiesDirectory.total) : 0;
+  const hasRemoteFilter = Boolean(
+    partiesDirectory?.filters?.search?.trim() || partiesDirectory?.filters?.role,
+  );
+  const hasRemoteParties = Boolean(
+    partiesDirectory
+    && (
+      remoteTotal > 0
+      || remoteParties.length > 0
+      || unfilteredPartiesTotal > 0
+      || hasRemoteFilter
+      || partiesDirectory.error
+    ),
+  );
+  const activeRoleFilter = hasRemoteParties ? (partiesDirectory?.filters?.role || '') : roleFilter;
+
   const creditors = useMemo(
     () => normalizeCreditors(creditorDigest),
     [creditorDigest],
@@ -90,13 +117,16 @@ export default function AnalysisEntitiesExplorer({
 
   const availableRoles = useMemo(() => {
     const roles = new Set();
-    for (const party of parties) {
-      for (const role of Array.isArray(party?.roles) ? party.roles : []) {
-        if (role) roles.add(String(role).toLowerCase());
+    for (const sourceList of [parties, remoteParties]) {
+      for (const party of sourceList) {
+        for (const role of Array.isArray(party?.roles) ? party.roles : []) {
+          if (role) roles.add(String(role).toLowerCase());
+        }
       }
     }
+    if (activeRoleFilter) roles.add(String(activeRoleFilter).toLowerCase());
     return Array.from(roles).sort();
-  }, [parties]);
+  }, [parties, remoteParties, activeRoleFilter]);
 
   const filteredParties = useMemo(() => {
     if (!roleFilter) return parties;
@@ -104,6 +134,28 @@ export default function AnalysisEntitiesExplorer({
       Array.isArray(party?.roles) && party.roles.some((r) => String(r).toLowerCase() === roleFilter)
     ));
   }, [parties, roleFilter]);
+
+  const displayedParties = hasRemoteParties ? remoteParties : filteredParties;
+  const headerPartyCount = hasRemoteParties ? remoteTotal : parties.length;
+  const allPillCount = hasRemoteParties
+    ? (unfilteredPartiesTotal > 0 ? unfilteredPartiesTotal : remoteTotal)
+    : parties.length;
+
+  const handleToggleRoleFilter = (nextRole) => {
+    if (hasRemoteParties) {
+      partiesDirectory.setFilter('role', activeRoleFilter === nextRole ? '' : nextRole);
+    } else {
+      setRoleFilter((prev) => (prev === nextRole ? '' : nextRole));
+    }
+  };
+
+  const handleClearRoleFilter = () => {
+    if (hasRemoteParties) {
+      partiesDirectory.setFilter('role', '');
+    } else {
+      setRoleFilter('');
+    }
+  };
 
   const {
     facts,
@@ -132,6 +184,8 @@ export default function AnalysisEntitiesExplorer({
 
   // Legacy pre-[R100-026b] fallback when neither canonicalParties nor /facts exist.
   const shouldShowLegacyFallback = parties.length === 0
+    && !hasRemoteParties
+    && !partiesDirectory?.loading
     && creditors.length === 0
     && !loading
     && !error
@@ -193,31 +247,50 @@ export default function AnalysisEntitiesExplorer({
                 Stranke u predmetu
               </h2>
             </div>
-            <Badge tone="neutral">{parties.length}</Badge>
+            <Badge tone="neutral">{headerPartyCount}</Badge>
           </div>
+
+          {hasRemoteParties ? (
+            <div className="mt-3 flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <Input
+                  type="search"
+                  aria-label="Pretraži imenik stranaka"
+                  placeholder="Ime stranke ili OIB…"
+                  value={partiesDirectory?.filters?.search || ''}
+                  onChange={(e) => partiesDirectory.setFilter('search', e.target.value)}
+                />
+              </div>
+              {partiesDirectory?.filters?.search ? (
+                <Button variant="ghost" size="sm" onClick={() => partiesDirectory.setFilter('search', '')}>
+                  Očisti
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
 
           {availableRoles.length > 0 ? (
             <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtriraj stranke po ulozi">
               <button
                 type="button"
-                onClick={() => setRoleFilter('')}
-                aria-pressed={roleFilter === ''}
+                onClick={handleClearRoleFilter}
+                aria-pressed={activeRoleFilter === ''}
                 className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  roleFilter === ''
+                  activeRoleFilter === ''
                     ? 'border-accent bg-info-surface text-ink'
                     : 'border-line bg-surface-muted text-ink-muted hover:text-ink'
                 }`}
               >
-                Sve ({parties.length})
+                Sve ({allPillCount})
               </button>
               {availableRoles.map((role) => (
                 <button
                   key={role}
                   type="button"
-                  onClick={() => setRoleFilter((prev) => (prev === role ? '' : role))}
-                  aria-pressed={roleFilter === role}
+                  onClick={() => handleToggleRoleFilter(role)}
+                  aria-pressed={activeRoleFilter === role}
                   className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    roleFilter === role
+                    activeRoleFilter === role
                       ? 'border-accent bg-info-surface text-ink'
                       : 'border-line bg-surface-muted text-ink-muted hover:text-ink'
                   }`}
@@ -228,64 +301,115 @@ export default function AnalysisEntitiesExplorer({
             </div>
           ) : null}
 
-          {filteredParties.length === 0 ? (
+          {hasRemoteParties && partiesDirectory?.loading ? (
+            <p className="mt-4 text-sm text-ink-muted" aria-busy="true" data-testid="canonical-parties-loading">
+              Učitavam imenik stranaka…
+            </p>
+          ) : hasRemoteParties && partiesDirectory?.error ? (
+            <p className="mt-4 text-sm text-danger" role="alert" data-testid="canonical-parties-error">
+              {partiesDirectory.error}
+            </p>
+          ) : displayedParties.length === 0 ? (
             <p className="mt-4 text-sm text-ink-muted">
-              {parties.length === 0
+              {headerPartyCount === 0 && !hasRemoteFilter
                 ? 'Kanonske stranke nisu izdvojene za ovaj predmet.'
-                : 'Nema stranaka za odabranu ulogu.'}
+                : 'Nema stranaka za odabrane filtere.'}
             </p>
           ) : (
-            <ul className="mt-3 max-h-96 divide-y divide-line overflow-y-auto" data-testid="canonical-parties-list">
-              {filteredParties.map((party) => {
-                const isSelected = Boolean(party.canonicalPartyId && filters.partyId === party.canonicalPartyId);
-                const aliasCount = Array.isArray(party.aliases) ? party.aliases.length : 0;
-                const docCount = party.documentCount ?? party.factCount ?? 0;
+            <>
+              <ul className="mt-3 max-h-96 divide-y divide-line overflow-y-auto" data-testid="canonical-parties-list">
+                {displayedParties.map((party, idx) => {
+                  const partyId = party.partyId || party.canonicalPartyId || party.name || party.canonicalName;
+                  const partyName = party.canonicalName || party.name || partyId;
+                  const isSelected = Boolean(partyId && filters.partyId === partyId);
+                  const aliasCount = Array.isArray(party.aliases) ? party.aliases.length : 0;
+                  const docCount = party.documentCount ?? null;
+                  const factCount = party.factCount ?? null;
+                  const claimEur = Number.isFinite(Number(party.activeClaimTotalEur))
+                    ? Number(party.activeClaimTotalEur)
+                    : null;
 
-                return (
-                  <li key={party.canonicalPartyId || party.name}>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectParty(party.canonicalPartyId, party.name)}
-                      aria-pressed={isSelected}
-                      className={`w-full rounded-md px-2.5 py-2.5 text-left transition-colors ${
-                        isSelected
-                          ? 'bg-info-surface'
-                          : 'bg-surface hover:bg-surface-muted'
-                      }`}
+                  return (
+                    <li key={partyId || `${partyName}-${idx}`}>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectParty(partyId, partyName)}
+                        aria-pressed={isSelected}
+                        className={`w-full rounded-md px-2.5 py-2.5 text-left transition-colors ${
+                          isSelected
+                            ? 'bg-info-surface'
+                            : 'bg-surface hover:bg-surface-muted'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-ink">{partyName}</p>
+                            {party.oib ? (
+                              <p className="mt-0.5 font-mono text-xs tabular-nums text-ink-muted">
+                                OIB {party.oib}
+                              </p>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-xs tabular-nums text-ink-muted">
+                            {claimEur !== null && claimEur > 0 ? (
+                              <>
+                                <span className="font-mono font-medium text-ink">{formatEur(claimEur)}</span>
+                                <span aria-hidden="true">·</span>
+                              </>
+                            ) : null}
+                            {aliasCount > 1 ? (
+                              <>
+                                <span>{aliasCount} naziva</span>
+                                <span aria-hidden="true">·</span>
+                              </>
+                            ) : null}
+                            {docCount !== null ? (
+                              <span>{docCount} dok.</span>
+                            ) : factCount !== null ? (
+                              <span>{factCount} činjenica</span>
+                            ) : null}
+                          </div>
+                        </div>
+                        {Array.isArray(party.roles) && party.roles.length > 0 ? (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {party.roles.map((role) => (
+                              <Badge key={role} tone="neutral" className="px-2 py-0.5 text-xs">
+                                {formatRoleLabel(role)}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : null}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {hasRemoteParties && (partiesDirectory.hasPrev || partiesDirectory.hasNext) ? (
+                <nav aria-label="Navigacija stranica imenika" className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs text-ink-muted">
+                  <span className="tabular-nums">
+                    Prikaz {partiesDirectory.offset + 1}–{partiesDirectory.offset + displayedParties.length} od {remoteTotal}
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={partiesDirectory.prevPage}
+                      disabled={!partiesDirectory.hasPrev}
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-ink">{party.name || party.canonicalPartyId}</p>
-                          {party.oib ? (
-                            <p className="mt-0.5 font-mono text-xs tabular-nums text-ink-muted">
-                              OIB {party.oib}
-                            </p>
-                          ) : null}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-xs tabular-nums text-ink-muted">
-                          {aliasCount > 1 ? (
-                            <>
-                              <span>{aliasCount} naziva</span>
-                              <span aria-hidden="true">·</span>
-                            </>
-                          ) : null}
-                          <span>{docCount} dok.</span>
-                        </div>
-                      </div>
-                      {Array.isArray(party.roles) && party.roles.length > 0 ? (
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {party.roles.map((role) => (
-                            <Badge key={role} tone="neutral" className="px-2 py-0.5 text-xs">
-                              {formatRoleLabel(role)}
-                            </Badge>
-                          ))}
-                        </div>
-                      ) : null}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                      Prethodna
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={partiesDirectory.nextPage}
+                      disabled={!partiesDirectory.hasNext}
+                    >
+                      Sljedeća
+                    </Button>
+                  </div>
+                </nav>
+              ) : null}
+            </>
           )}
         </section>
 

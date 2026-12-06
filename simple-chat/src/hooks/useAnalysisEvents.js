@@ -110,6 +110,7 @@ export function useAnalysisEvents(events) {
       for (let i = counterEvents.length - 2; i >= 0; i -= 1) {
         const meta = counterEvents[i]?.metadata;
         if (!meta || meta.stage !== activeStage) break;
+        if (meta.unit && unit && meta.unit !== unit) continue;
         if (knownTotal === null && isFiniteNum(meta.total)) {
           knownTotal = Number(meta.total);
         }
@@ -161,17 +162,45 @@ export function useAnalysisEvents(events) {
     });
 
     let lanes = null;
-    for (let i = all.length - 1; i >= 0; i -= 1) {
+    let lastOcrDocs = null;
+    const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    for (let i = 0; i < all.length; i += 1) {
       const candidate = all[i]?.metadata?.lanes;
-      if (candidate && typeof candidate === 'object') {
-        lanes = {
-          download: candidate.download || null,
-          preflight: candidate.preflight || null,
-          ocr: candidate.ocr || null,
-          extract: candidate.extract || null,
-        };
-        break;
+      if (!candidate || typeof candidate !== 'object') continue;
+      let ocrLane = candidate.ocr || null;
+      if (ocrLane && typeof ocrLane === 'object') {
+        const hasDocs = isNum(ocrLane.docsDone);
+        const hasDocTotal = isNum(ocrLane.docsTotal);
+        if (hasDocs || (ocrLane.unit !== 'stranica' && isNum(ocrLane.done))) {
+          const nextDocsDone = hasDocs ? Number(ocrLane.docsDone) : Number(ocrLane.done);
+          const nextDocsTotal = hasDocTotal
+            ? Number(ocrLane.docsTotal)
+            : (ocrLane.unit !== 'stranica' && isNum(ocrLane.total)
+              ? Number(ocrLane.total)
+              : (lastOcrDocs?.docsTotal ?? null));
+          const monotonicDocsDone = (
+            lastOcrDocs
+            && nextDocsTotal !== null
+            && lastOcrDocs.docsTotal === nextDocsTotal
+          ) ? Math.max(lastOcrDocs.docsDone, nextDocsDone) : nextDocsDone;
+          lastOcrDocs = { docsDone: monotonicDocsDone, docsTotal: nextDocsTotal };
+          if (hasDocs && monotonicDocsDone !== Number(ocrLane.docsDone)) {
+            ocrLane = { ...ocrLane, docsDone: monotonicDocsDone };
+          }
+        } else if (ocrLane.unit === 'stranica' && lastOcrDocs) {
+          ocrLane = {
+            ...ocrLane,
+            docsDone: lastOcrDocs.docsDone,
+            ...(lastOcrDocs.docsTotal !== null ? { docsTotal: lastOcrDocs.docsTotal } : {}),
+          };
+        }
       }
+      lanes = {
+        download: candidate.download || null,
+        preflight: candidate.preflight || null,
+        ocr: ocrLane,
+        extract: candidate.extract || null,
+      };
     }
 
     return {

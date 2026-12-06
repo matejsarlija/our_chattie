@@ -163,14 +163,14 @@ describe('AnalyzeDocumentsTool', () => {
                 progressCallback: (event) => events.push(event),
             });
 
-            const counters = events.filter((event) => event?.metadata?.kind === 'stage-counter');
-            expect(counters.length).toBeGreaterThanOrEqual(2);
-            expect(counters[0].metadata).toEqual(expect.objectContaining({
+            const reasoningCounters = events.filter((event) => event?.metadata?.kind === 'stage-counter' && event?.metadata?.stage === 'reasoning');
+            expect(reasoningCounters.length).toBeGreaterThanOrEqual(2);
+            expect(reasoningCounters[0].metadata).toEqual(expect.objectContaining({
                 stage: 'reasoning',
                 unit: 'dokument',
                 total: 2,
             }));
-            const last = counters[counters.length - 1];
+            const last = reasoningCounters[reasoningCounters.length - 1];
             expect(last.metadata.done).toBe(2);
         } finally {
             fs.unlinkSync(fileA);

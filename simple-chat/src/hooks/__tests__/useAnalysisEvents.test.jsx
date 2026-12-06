@@ -342,4 +342,68 @@ describe('useAnalysisEvents canonical stage parity', () => {
       extract: { done: 1, total: 5, failed: 0 },
     });
   });
+
+  test('does not mix dokument and stranica units in headerCounter and preserves ocr docsDone on stranica lanes', () => {
+    let latest = null;
+
+    render(
+      <Harness
+        events={[
+          {
+            id: 'c1',
+            event_type: 'ocr',
+            message: '',
+            created_at: '2026-08-21T10:00:01.000Z',
+            metadata: {
+              kind: 'stage-counter',
+              stage: 'ocr',
+              done: 266,
+              total: 283,
+              unit: 'dokument',
+              lanes: {
+                ocr: { done: 266, total: 283, unit: 'dokument', failed: 0 },
+              },
+            },
+          },
+          {
+            id: 'c2',
+            event_type: 'ocr',
+            message: '',
+            created_at: '2026-08-21T10:00:02.000Z',
+            metadata: {
+              kind: 'stage-counter',
+              stage: 'ocr',
+              done: 30,
+              total: 48,
+              unit: 'stranica',
+              lanes: {
+                ocr: { done: 30, total: 48, unit: 'stranica', pagesDone: 30, pagesTotal: 48, failed: 0 },
+              },
+            },
+          },
+        ]}
+        onValue={(value) => {
+          latest = value;
+        }}
+      />,
+    );
+
+    expect(latest.headerCounter).toEqual({
+      done: 30,
+      failed: 0,
+      total: 48,
+      unit: 'stranica',
+      stage: 'ocr',
+    });
+    expect(latest.lanes.ocr).toEqual({
+      done: 30,
+      total: 48,
+      unit: 'stranica',
+      pagesDone: 30,
+      pagesTotal: 48,
+      failed: 0,
+      docsDone: 266,
+      docsTotal: 283,
+    });
+  });
 });

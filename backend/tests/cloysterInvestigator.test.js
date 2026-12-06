@@ -196,6 +196,7 @@ describe('Cloyster Investigator [R382-017]', () => {
             expect(report.findings).toHaveLength(1);
             expect(report.findings[0].citations[0]).toMatchObject({
                 chunkId: 'chunk-real-1',
+                source: 'Diobeni popis v2.pdf',
                 docId: 'doc-dioba-v2',
                 fileName: 'Diobeni popis v2.pdf',
                 sourcePages: [1, 2],
@@ -373,6 +374,93 @@ describe('Cloyster Investigator [R382-017]', () => {
             });
             const { traces } = sqliteStore.listRunTraces({ runId: run.id });
             expect(traces.length).toBeGreaterThanOrEqual(1);
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('nudges once when model stops with <2 tool calls, and preserves nextSteps and human-readable citation.source', async () => {
+        const { tmpDir, sqliteStore } = setupTempDb();
+        try {
+            const run = await sqliteStore.createAnalysisRun({
+                queryType: 'oib',
+                queryValue: '66124057408',
+                scanDepth: 'balanced',
+            });
+            seedRunWithCatalog(sqliteStore, run.id);
+
+            let turn = 0;
+            const mockRouter = {
+                invokeTask: jest.fn(async (_taskType, messages) => {
+                    turn += 1;
+                    if (turn === 1) {
+                        return {
+                            content: '',
+                            tool_calls: [
+                                { id: 'tc-1', type: 'function', function: { name: 'read_chunk', arguments: '{"chunkId":"chunk-real-1"}' } },
+                            ],
+                            usage_metadata: { input_tokens: 400, output_tokens: 30, total_tokens: 430 },
+                        };
+                    }
+                    if (turn === 2) {
+                        // Model prematurely attempts to emit JSON after only 1 tool call
+                        return {
+                            content: JSON.stringify({
+                                narrative: 'Preuranjeni sažetak.',
+                                findings: [],
+                                openQuestions: [],
+                                nextSteps: ['Korak 1'],
+                            }),
+                            usage_metadata: { input_tokens: 500, output_tokens: 40, total_tokens: 540 },
+                        };
+                    }
+                    if (turn === 3) {
+                        // Should have received the depth nudge in messages
+                        const lastUser = messages[messages.length - 1];
+                        expect(lastUser.role).toBe('user');
+                        expect(lastUser.content).toMatch(/najmanje 2 različita poziva alata/i);
+                        return {
+                            content: '',
+                            tool_calls: [
+                                { id: 'tc-2', type: 'function', function: { name: 'query_diffs', arguments: '{}' } },
+                            ],
+                            usage_metadata: { input_tokens: 600, output_tokens: 30, total_tokens: 630 },
+                        };
+                    }
+                    return {
+                        content: JSON.stringify({
+                            narrative: 'Potpuni izvještaj nakon višestruke provjere.',
+                            findings: [
+                                {
+                                    text: 'Utvrđena tražbina INA d.d.',
+                                    confidence: 'high',
+                                    citations: [{ chunkId: 'chunk-real-1', text: 'utvrđena tražbina 1.200.000,00 EUR' }],
+                                },
+                            ],
+                            openQuestions: ['Je li pravomoćna odluka VTS-a?'],
+                            nextSteps: [
+                                'Provjeriti pravomoćnost rješenja o diobi.',
+                                'Zatražiti uvid u popis unovčenih nekretnina.',
+                                'Pratiti status žalbe na VTS-u.',
+                            ],
+                        }),
+                        usage_metadata: { input_tokens: 700, output_tokens: 100, total_tokens: 800 },
+                    };
+                }),
+            };
+
+            const report = await investigateCaseWithCloyster(
+                { clusterId: '4 St-2/2013', primaryCaseNumber: '4 St-2/2013-747', coverage: { analyzed: 1, total: 1 } },
+                { sqliteStore, runId: run.id, taskRouter: mockRouter },
+            );
+
+            expect(mockRouter.invokeTask).toHaveBeenCalledTimes(4);
+            expect(report.narrative).toContain('Potpuni izvještaj');
+            expect(report.nextSteps).toHaveLength(3);
+            expect(report.findings[0].citations[0].source).toBe('Diobeni popis v2.pdf');
+            expect(report.findings[0].citations[0].source).not.toBe('chunk-real-1');
+            expect(report.meta.cloyster.distinctToolsUsed).toEqual(['read_chunk', 'query_diffs']);
         } finally {
             sqliteStore.close();
             fs.rmSync(tmpDir, { recursive: true, force: true });

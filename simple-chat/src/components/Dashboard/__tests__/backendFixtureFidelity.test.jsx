@@ -89,7 +89,7 @@ describe('Backend-fixture fidelity checks', () => {
 
     expect(screen.getByText('5/5')).toBeInTheDocument();
     expect(screen.getByText('10/10')).toBeInTheDocument();
-    expect(screen.getByText('2/4 · 14/28 str.')).toBeInTheDocument();
+    expect(screen.getByText('2/4 dok. · 14/28 str.')).toBeInTheDocument();
     expect(screen.getByText('3/10')).toBeInTheDocument();
   });
 

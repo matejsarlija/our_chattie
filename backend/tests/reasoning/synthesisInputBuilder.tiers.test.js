@@ -136,13 +136,76 @@ describe('synthesisInputBuilder budget tiers (Phase 0.5)', () => {
                 entries: [
                     { description: 'Creditor row', recipientName: 'Creditor', value: 100, amountRole: 'line_item' },
                     { description: 'UKUPNO', recipientName: null, value: 100, amountRole: 'total' },
+                    { description: 'Međuzbroj', recipientName: 'Međuzbroj', value: 50, amountRole: 'subtotal' },
+                    { description: 'Trošak postupka', recipientName: 'Sud', value: 25, amountRole: 'cost' },
+                    { description: 'Naknada', recipientName: 'FINA', value: 10, amountRole: 'fee' },
                 ],
             },
         });
 
         expect(digest.byIsplatniRed).toEqual([
-            { isplatniRed: 'neklasificirano', count: 1, totalEur: 100 },
+            { isplatniRed: 'Neklasificirano', count: 1, totalEur: 100, paidEur: 0 },
         ]);
         expect(digest.topCreditors).toHaveLength(1);
+    });
+
+    test('creditor digest resolves canonical party names over noisy role strings and excludes accounting/debtor-side asset lines', () => {
+        const digest = buildCreditorDigest({
+            query: { type: 'oib', value: '66124057408' },
+            canonicalParties: [
+                { canonicalPartyId: 'oib:49803335555', canonicalName: 'B2 KAPITAL d.o.o.', name: 'B2 KAPITAL d.o.o.', oib: '49803335555' },
+            ],
+            flows: {
+                entries: [
+                    {
+                        description: 'Ustupljena tražbina',
+                        recipientName: 'Cesionar (primatelj tražbina)',
+                        recipientCanonicalPartyId: 'oib:49803335555',
+                        valueEur: 5000000,
+                        amountRole: 'line_item',
+                    },
+                    {
+                        description: 'Potraživanje od kupaca',
+                        recipientName: 'Potraživanje od kupaca',
+                        recipientCanonicalPartyId: null,
+                        valueEur: 285000000,
+                        direction: 'potraživanje',
+                        amountRole: 'line_item',
+                    },
+                    {
+                        description: 'Dugoročne obveze bilanca',
+                        recipientName: 'Dugoročne financijske obveze',
+                        recipientCanonicalPartyId: null,
+                        valueEur: 90000000,
+                        amountRole: 'line_item',
+                    },
+                    {
+                        description: 'Potraživanje dužnika prema trećem',
+                        recipientName: 'Kupci u zemlji',
+                        recipientCanonicalPartyId: null,
+                        payerOib: '11111111111',
+                        direction: 'potraživanje',
+                        valueEur: 12000000,
+                        amountRole: 'line_item',
+                    },
+                    {
+                        description: 'Tražbina dužnika',
+                        recipientName: 'Kerum d.o.o.',
+                        recipientOib: '66124057408',
+                        direction: 'potraživanje',
+                        valueEur: 1000000,
+                        amountRole: 'line_item',
+                    },
+                ],
+            },
+        });
+
+        expect(digest.topCreditors).toHaveLength(1);
+        expect(digest.topCreditors[0]).toMatchObject({
+            creditor: 'B2 KAPITAL d.o.o.',
+            canonicalPartyId: 'oib:49803335555',
+            oib: '49803335555',
+            totalEur: 5000000,
+        });
     });
 });

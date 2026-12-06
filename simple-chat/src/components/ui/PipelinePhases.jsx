@@ -92,6 +92,7 @@ export default function PipelinePhases({ stages, isErrored = false, runStatus, c
   const analyzed = isNum(coverage?.analyzed) ? coverage.analyzed : null;
   const total = isNum(coverage?.total) ? coverage.total : null;
   const failed = isNum(coverage?.failed) ? coverage.failed : null;
+  const skippedNoise = isNum(coverage?.skippedNoise) && coverage.skippedNoise > 0 ? coverage.skippedNoise : null;
   const matches = isNum(retrieval?.metrics?.matchCount) ? retrieval.metrics.matchCount : null;
 
   const terminalStatus = String(runStatus || '').toLowerCase();
@@ -119,8 +120,10 @@ export default function PipelinePhases({ stages, isErrored = false, runStatus, c
     if (key === 'discovery' && captured !== null) return `${captured.toLocaleString('hr-HR')} objava pronađeno`;
     if (key === 'documents') {
       if (analyzed === null && total === null) return null;
-      const base = `${analyzed ?? '—'} / ${total ?? '—'}`;
-      return failed ? `${base} · ${failed} neuspjelo` : base;
+      const parts = [`${analyzed ?? '—'} / ${total ?? '—'}`];
+      if (skippedNoise) parts.push(`${skippedNoise} preskočeno`);
+      if (failed) parts.push(`${failed} neuspjelo`);
+      return parts.join(' · ');
     }
     if (key === 'evidence' && matches !== null) {
       return `${matches.toLocaleString('hr-HR')} podudaranja`;

@@ -68,4 +68,66 @@ describe('supersessionGraph', () => {
         expect(graph.edges).toEqual([]);
         expect(graph.activeFrontierDocIds).toEqual(expect.arrayContaining(['ruling', 'podnesak']));
     });
+
+    test('guards amends edges between court_ruling documents with different dispositive topics unless explicit amendment targets the other', () => {
+        const unlinkedGraph = buildSupersessionGraph([
+            {
+                id: 'ruling-rociste',
+                docId: 'ruling-rociste',
+                docLane: 'court_ruling',
+                fileName: 'Rješenje.pdf',
+                entryTitle: 'Rješenje o određivanju ročišta',
+                summary: 'Određuje se ispitno ročište.',
+                proceduralEvents: [{ filingReference: 'St-2/2013-100' }],
+                amounts: [{ description: 'Trošak ročišta', amount: 200, currency: 'EUR' }],
+            },
+            {
+                id: 'ruling-prigovor',
+                docId: 'ruling-prigovor',
+                docLane: 'court_ruling',
+                fileName: 'Rješenje.pdf',
+                entryTitle: 'Rješenje - odbijen prigovor',
+                summary: 'Odbija se prigovor vjerovnika na ispravak diobenog popisa uz poziv na raniju objavu.',
+                proceduralEvents: [{
+                    eventType: 'decision',
+                    filingReference: 'St-2/2013-101',
+                    citedFilingReferences: ['St-2/2013-100'],
+                }],
+                amounts: [{ description: 'Trošak prigovora', amount: 400, currency: 'EUR' }],
+            },
+        ]);
+
+        expect(unlinkedGraph.edges).toEqual([]);
+        expect(unlinkedGraph.activeFrontierDocIds).toEqual(expect.arrayContaining(['ruling-rociste', 'ruling-prigovor']));
+
+        const explicitCorrectionGraph = buildSupersessionGraph([
+            {
+                id: 'ruling-rociste',
+                docId: 'ruling-rociste',
+                docLane: 'court_ruling',
+                fileName: 'Rješenje.pdf',
+                entryTitle: 'Rješenje o određivanju ročišta',
+                proceduralEvents: [{ filingReference: 'St-2/2013-100' }],
+                amounts: [{ claimRegistryNumber: '1', description: 'Trošak ročišta', amount: 200, currency: 'EUR' }],
+            },
+            {
+                id: 'ruling-ispravak',
+                docId: 'ruling-ispravak',
+                docLane: 'court_ruling',
+                fileName: 'Ispravak rješenja.pdf',
+                entryTitle: 'Rješenje o ispravku',
+                proceduralEvents: [{
+                    eventType: 'correction',
+                    filingReference: 'St-2/2013-102',
+                    targetFilingReference: 'St-2/2013-100',
+                }],
+                amounts: [{ claimRegistryNumber: '1', description: 'Trošak ročišta', amount: 250, currency: 'EUR' }],
+            },
+        ]);
+
+        expect(explicitCorrectionGraph.edges).toEqual([
+            expect.objectContaining({ type: 'amends', fromDocId: 'ruling-ispravak', toDocId: 'ruling-rociste' }),
+        ]);
+        expect(explicitCorrectionGraph.currentState[0].snapshot.amounts[0].amount).toBe(250);
+    });
 });

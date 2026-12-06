@@ -35,8 +35,32 @@ function createAnalysisReportRetryHandler({ store, regenerate, composeNarrative 
     if (!evidencePackage) {
       return res.status(409).json({ error: 'Nema sačuvanih dokaza za ponovnu izradu izvještaja.' });
     }
-    if (stored.report && stored.report.generationMode !== 'deterministic_fallback') {
+    const canRetryReport = !stored.report
+      || stored.report.generationMode === 'deterministic_fallback'
+      || stored.report?.meta?.scope?.analysisStatus === 'discovery_only'
+      || String(run?.status || '').toLowerCase() === 'error';
+    if (!canRetryReport) {
       return res.status(409).json({ error: 'Stručni izvještaj već postoji.' });
+    }
+
+    const hasCoverageMetadata = evidencePackage?.coverage != null && typeof evidencePackage.coverage === 'object';
+    const hasAnalyzedCoverage = Number(evidencePackage?.coverage?.analyzed) > 0;
+    let factCount = 0;
+    if (typeof store.listRunFacts === 'function') {
+      try {
+        factCount = store.listRunFacts({ runId: run.id, limit: 1 })?.total || 0;
+      } catch {
+        factCount = 0;
+      }
+    }
+    const isErrorWithoutFacts = String(run?.status || '').toLowerCase() === 'error'
+      && !hasAnalyzedCoverage
+      && factCount === 0;
+    const isZeroAnalyzedWithCoverage = hasCoverageMetadata && !hasAnalyzedCoverage && factCount === 0;
+    if (isErrorWithoutFacts || isZeroAnalyzedWithCoverage) {
+      return res.status(409).json({
+        error: 'Analiza dokumenata nije dovršena za ovaj zapis; pokrenite novu analizu predmeta.',
+      });
     }
 
     let hydratedPackage = evidencePackage;

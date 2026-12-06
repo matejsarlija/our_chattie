@@ -9,6 +9,7 @@ const {
     verifyReport,
     tryDeterministicVerify,
     buildEvidencePool,
+    checkNarrativeNumericSanity,
 } = require('../../court-analysis/reasoning/synthesis/verifier');
 
 // Mock retry helper
@@ -512,5 +513,100 @@ describe('Verifier evidence diet', () => {
         expect(pool.pipeTableLines.join('\\n')).toEqual(expect.stringContaining('Vjerovnik'));
         expect(pool.pipeTableLines.join('\\n')).toEqual(expect.stringContaining('Rješenje'));
         expect(pool.pipeTableLines.join('\\n')).toEqual(expect.stringContaining('Razlika'));
+    });
+
+    test('hydrates cited run chunks via sqliteStore.getRunChunk during deterministic verification', async () => {
+        const mockGetRunChunk = jest.fn(({ chunkId }) => (
+            chunkId === 'chunk-cloyster-1'
+                ? {
+                    chunkId: 'chunk-cloyster-1',
+                    docId: 'doc-cloyster-1',
+                    text: 'Rješenjem Trgovačkog suda u Splitu utvrđena je tražbina vjerovnika Alfa d.o.o. u iznosu od 12.500,00 EUR dana 15.02.2024.',
+                }
+                : null
+        ));
+        const report = {
+            schemaVersion: SCHEMA_VERSION,
+            claims: [],
+            findings: [{
+                id: 'f-chunk-hydrated',
+                text: 'Tražbina vjerovnika Alfa d.o.o. utvrđena je u iznosu od 12.500,00 EUR dana 15.02.2024.',
+                confidence: 'high',
+                citations: [{ docId: 'doc-cloyster-1', chunkId: 'chunk-cloyster-1', text: '12.500,00 EUR' }],
+            }],
+            openQuestions: [],
+            conflicts: [],
+            meta: {},
+        };
+
+        const result = await verifyReport(report, {
+            timeline: [],
+            claims: [],
+            factLedger: [],
+            flows: { entries: [] },
+            meta: {},
+        }, {
+            runId: 'run-chunk-test',
+            sqliteStore: { getRunChunk: mockGetRunChunk },
+        });
+
+        expect(mockGetRunChunk).toHaveBeenCalledWith({ runId: 'run-chunk-test', chunkId: 'chunk-cloyster-1' });
+        expect(mockInvoke).not.toHaveBeenCalled();
+        expect(result.findings[0]).toMatchObject({
+            verificationStatus: 'verified_deterministic',
+        });
+    });
+
+    test('flags narrative claim totals exceeding 2.5x creditorDigest + factLedger bounds in meta.verification.narrativeWarnings and openQuestions', async () => {
+        const report = {
+            schemaVersion: SCHEMA_VERSION,
+            narrative: 'Ukupne prijavljene tražbine u predmetu iznose 2,8 milijardi EUR, dok je najveći vjerovnik potraživao 100 milijuna EUR.',
+            claims: [],
+            findings: [{
+                id: 'f-det',
+                text: 'Vjerovnik B2 KAPITAL d.o.o. (OIB 49803335555) ima tražbinu od 134.000.000,00 EUR.',
+                confidence: 'medium',
+                citations: [{ docId: 'doc-1', text: '134.000.000,00 EUR' }],
+            }],
+            openQuestions: [],
+            conflicts: [],
+            meta: {},
+        };
+        const evidence = {
+            timeline: [],
+            claims: [],
+            creditorDigest: {
+                byIsplatniRed: [{ isplatniRed: 'I. viši isplatni red', count: 10, totalEur: 134000000, paidEur: 0 }],
+                topCreditors: [{ creditor: 'B2 KAPITAL d.o.o.', totalEur: 134000000, claimCount: 1 }],
+            },
+            factLedger: [{
+                id: 'fact-1',
+                kind: 'amount',
+                docId: 'doc-1',
+                value: 134000000,
+                valueEur: 134000000,
+                currency: 'EUR',
+                grounded: true,
+                parties: { recipientName: 'B2 KAPITAL d.o.o.', recipientOib: '49803335555' },
+            }],
+            meta: {},
+        };
+
+        const result = await verifyReport(report, evidence);
+        expect(mockInvoke).not.toHaveBeenCalled();
+        expect(result.meta.verification.narrativeWarnings).toHaveLength(1);
+        expect(result.meta.verification.narrativeWarnings[0]).toMatchObject({
+            kind: 'narrative_amount_outlier',
+            rawMatch: '2,8 milijardi EUR',
+            narrativeEur: 2800000000,
+            referenceMaxEur: 134000000,
+        });
+        expect(result.openQuestions.some((q) => q.includes('2,8 milijardi EUR') && q.includes('Upozorenje'))).toBe(true);
+
+        const cleanCheck = checkNarrativeNumericSanity(
+            { narrative: 'Ukupne tražbine iznose oko 134 milijuna EUR.' },
+            evidence,
+        );
+        expect(cleanCheck.warnings).toEqual([]);
     });
 });

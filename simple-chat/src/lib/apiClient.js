@@ -168,9 +168,9 @@ export const getRunParties = (runId, { search, role, limit, offset } = {}, { sig
   { signal },
 );
 
-export const searchRunChunks = (runId, { q, limit, offset } = {}, { signal } = {}) => apiFetch(
-  `/api/analysis/runs/${encodeURIComponent(runId)}/chunks${buildQueryString({ q, limit, offset })}`,
-  { signal },
+export const searchRunChunks = (runId, { q, docId, limit, offset, signal: paramSignal } = {}, { signal } = {}) => apiFetch(
+  `/api/analysis/runs/${encodeURIComponent(runId)}/chunks${buildQueryString({ q, docId: docId || undefined, limit, offset })}`,
+  { signal: signal ?? paramSignal },
 );
 
 export const getRunChunk = (runId, chunkId, { signal } = {}) => apiFetch(

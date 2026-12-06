@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 
 import StatusBadge from "../ui/StatusBadge";
@@ -19,7 +19,6 @@ import AnalysisScopeCard from "./AnalysisScopeCard";
 import AnalysisEntitiesExplorer from "./AnalysisEntitiesExplorer";
 import AnalysisFlowsSection from "./AnalysisFlowsSection";
 import OuterCataloguePanel from "./OuterCataloguePanel";
-import PartiesDirectoryPanel from "./PartiesDirectoryPanel";
 import AnalysisUsageSummary from "./AnalysisUsageSummary";
 import SecondaryClustersSection from "./SecondaryClustersSection";
 import DocketSearchPanel from "./DocketSearchPanel";
@@ -32,6 +31,7 @@ import { useAnalysisRunDetail } from "../../hooks/useAnalysisRunDetail";
 import { useAnalysisEvents } from "../../hooks/useAnalysisEvents";
 import { useEvidenceDrawer } from "../../hooks/useEvidenceDrawer";
 import { useChangeDetection } from "../../hooks/useChangeDetection";
+import { useRunParties } from "../../hooks/useRunParties";
 import { retryAnalysisReport } from "../../lib/apiClient";
 import { env } from "../../lib/env";
 import { formatDateTime } from "../ui/format";
@@ -205,6 +205,10 @@ export default function AnalysisRunDetailPage() {
     };
   }, [parsedResult]);
   const flowEntryCount = Array.isArray(flows?.flows?.entries) ? flows.flows.entries.length : 0;
+  const evidencePackage = parsedResult?.clusterEvidencePackage || null;
+  const flowsTabCount = evidencePackage?.factLedgerCount
+    || evidencePackage?.flows?.count
+    || flowEntryCount;
   const hasFlowData = flowEntryCount > 0 || (Array.isArray(flows?.reconciliation?.valueChanges) && flows.reconciliation.valueChanges.length > 0);
   const sourceDocuments = useMemo(() => {
     const pkg = parsedResult?.clusterEvidencePackage;
@@ -237,6 +241,19 @@ export default function AnalysisRunDetailPage() {
     () => (Array.isArray(parsedResult?.canonicalParties) ? parsedResult.canonicalParties : []),
     [parsedResult?.canonicalParties],
   );
+  const runParties = useRunParties(id, { limit: 30, enabled: Boolean(id && run) });
+  const [unfilteredPartiesTotal, setUnfilteredPartiesTotal] = useState(0);
+  useEffect(() => {
+    setUnfilteredPartiesTotal(0);
+  }, [id]);
+  useEffect(() => {
+    if (!runParties.filters.search && !runParties.filters.role && runParties.total > 0) {
+      setUnfilteredPartiesTotal(runParties.total);
+    }
+  }, [runParties.filters.search, runParties.filters.role, runParties.total]);
+  const partiesBadgeCount = unfilteredPartiesTotal > 0
+    ? unfilteredPartiesTotal
+    : (runParties.total > 0 ? runParties.total : canonicalParties.length);
   const creditorDigest = useMemo(
     () => parsedResult?.creditorDigest || report?.meta?.creditorDigest || null,
     [parsedResult?.creditorDigest, report?.meta?.creditorDigest],
@@ -251,7 +268,13 @@ export default function AnalysisRunDetailPage() {
     !isRunning
     && !loading
     && hasEvidencePackage
-    && (!report || report.generationMode === "deterministic_fallback");
+    && (
+      report?.generationMode === "deterministic_fallback"
+      || report?.meta?.scope?.analysisStatus === "discovery_only"
+      || (run?.status === "error"
+        ? Number(coverage?.analyzed) > 0
+        : !report)
+    );
 
   const handleRetryReport = async () => {
     if (!canRetryReport || retryState.loading) return;
@@ -399,17 +422,17 @@ export default function AnalysisRunDetailPage() {
                   <TabsTrigger value="overview">Pregled</TabsTrigger>
                   <TabsTrigger value="parties">
                     Stranke i vjerovnici
-                    {canonicalParties.length > 0 ? (
+                    {partiesBadgeCount > 0 ? (
                       <span className="ml-1.5 rounded-full bg-surface-muted px-1.5 py-0.5 text-xs tabular-nums text-ink-muted">
-                        {canonicalParties.length}
+                        {partiesBadgeCount}
                       </span>
                     ) : null}
                   </TabsTrigger>
                   <TabsTrigger value="flows">
                     Tražbine i imovina
-                    {flowEntryCount > 0 ? (
+                    {flowsTabCount > 0 ? (
                       <span className="ml-1.5 rounded-full bg-surface-muted px-1.5 py-0.5 text-xs tabular-nums text-ink-muted">
-                        {flowEntryCount}
+                        {flowsTabCount}
                       </span>
                     ) : null}
                   </TabsTrigger>
@@ -537,12 +560,13 @@ export default function AnalysisRunDetailPage() {
                   <AnalysisEntitiesExplorer
                     runId={id}
                     canonicalParties={canonicalParties}
+                    partiesDirectory={runParties}
+                    unfilteredPartiesTotal={unfilteredPartiesTotal}
                     creditorDigest={creditorDigest}
                     legacyAnalyses={legacyAnalyses}
                     sourceDocuments={sourceDocuments}
                     onOpenEvidence={evidenceDrawer.openEvidence}
                   />
-                  <PartiesDirectoryPanel runId={id} />
                 </TabsContent>
 
                 <TabsContent value="flows" className="space-y-4">

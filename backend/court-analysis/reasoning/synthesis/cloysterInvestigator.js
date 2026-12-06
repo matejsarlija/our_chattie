@@ -23,7 +23,8 @@ const MAX_INPUT_TOKENS = 180_000;
 const CASE_BRIEF_MAX_CHARS = 25_000;
 const MAX_FINDING_CITATIONS = 6;
 const MAX_CITATION_TEXT_CHARS = 400;
-const MAX_REPORT_NARRATIVE_CHARS = 2500;
+const MAX_REPORT_NARRATIVE_CHARS = 6000;
+const MAX_REPORT_FINDINGS = 16;
 const MAX_REPORT_FINDING_CHARS = 1200;
 
 function boundedText(value, maxChars) {
@@ -58,7 +59,7 @@ function loadSupersessionContext(evidencePackage, { sqliteStore, runId }) {
             // Fall through to package supersession
         }
     }
-    const sup = evidencePackage?.supersession || {};
+    const sup = evidencePackage?.supersessionGraph || evidencePackage?.supersession || {};
     return {
         currentState: Array.isArray(sup.currentState) ? sup.currentState : [],
         revisionDiffs: Array.isArray(sup.revisionDiffs) ? sup.revisionDiffs : [],
@@ -80,25 +81,32 @@ function buildCompactCaseBrief(evidencePackage, { sqliteStore = null, runId = nu
     const briefSections = [];
     const caseNumber = pkg.primaryCaseNumber || pkg.clusterId || 'Nepoznat predmet';
     const parties = (pkg.identity?.participantNames || []).slice(0, 40);
+    const participantOibs = Array.isArray(pkg.identity?.participantOibs) ? pkg.identity.participantOibs : [];
     const cov = pkg.coverage || {};
+    const queryIsDebtorOib = pkg.query?.type === 'oib' && pkg.query?.value;
+    const debtorNote = queryIsDebtorOib
+        ? `Napomena: Traženi OIB ${pkg.query.value} je subjekt/dužnik stečajnog postupka — analiziraj cjelokupan stečajni predmet (status, sve vjerovnike, diobe, ustupe, nekretnine i žalbe).`
+        : null;
 
     briefSections.push([
         `CASE BRIEF: ${caseNumber}`,
         `Query: ${pkg.query?.type || '-'} = ${pkg.query?.value || '-'}`,
+        `Subject / Participant OIBs: ${participantOibs.join(', ') || 'Nepoznato'}`,
+        ...(debtorNote ? [debtorNote] : []),
         `Coverage: analyzed=${cov.analyzed ?? 0}/${cov.total ?? 0}, failed=${cov.failed ?? 0}, partial=${cov.partial ?? 0}, skippedNoise=${cov.skippedNoise ?? 0}`,
         `Parties (${parties.length}): ${parties.join(', ') || 'Nepoznato'}`,
     ].join('\n'));
 
     if (currentState.length > 0) {
         const stateLines = currentState.slice(0, 25).map((s) => (
-            `- [${s.trackKey}] doc=${s.docId} ref=${s.filingReference || '-'} status=${s.status || 'active'} rows=${s.activeRowCount ?? s.rowCount ?? '-'}`
+            `- [${s.trackKey}] doc=${s.docId} ref=${s.filingReference || '-'} status=${s.status || 'active'} rows=${s.activeRowCount ?? s.amountRowCount ?? s.rowCount ?? '-'}`
         ));
         briefSections.push(`ACTIVE FRONTIER (current_state, ${currentState.length} tracks):\n${stateLines.join('\n')}`);
     }
 
     if (revisionDiffs.length > 0) {
         const diffLines = revisionDiffs.slice(0, 20).map((d) => (
-            `- [${d.trackKey}] ${d.baseDocId?.slice(0, 12)} -> ${d.docId?.slice(0, 12)}: ${d.summary || JSON.stringify(d.delta || d.changes || {}).slice(0, 180)}`
+            `- [${d.trackKey}] ${d.baseFileName || d.baseDocId?.slice(0, 12) || '-'} -> ${d.fileName || d.docId?.slice(0, 12) || '-'}: ${d.summary || JSON.stringify(d.delta || d.changes || {}).slice(0, 180)}`
         ));
         briefSections.push(`REVISION DIFFS (${revisionDiffs.length}):\n${diffLines.join('\n')}`);
     }
@@ -108,17 +116,56 @@ function buildCompactCaseBrief(evidencePackage, { sqliteStore = null, runId = nu
         briefSections.push(`OPEN APPEALS (${openAppeals.length}):\n${appealLines.join('\n')}`);
     }
 
+    const byRank = pkg.creditorDigest?.byIsplatniRed || [];
+    if (byRank.length > 0) {
+        const rankLines = byRank.slice(0, 10).map((r) => (
+            `| ${String(r.isplatniRed || '-').replace(/\|/g, '/')} | ${r.count ?? 0} | ${r.totalEur ?? 0} | ${r.paidEur ?? 0} |`
+        ));
+        briefSections.push([
+            `CLAIMS BY ISPLATNI RED (${byRank.length}):`,
+            '| Isplatni red | Vjerovnika | Utvrđeno EUR | Namireno EUR |',
+            '|---|---|---|---|',
+            ...rankLines,
+        ].join('\n'));
+    }
+
     const topCreditors = pkg.creditorDigest?.topCreditors || [];
     if (topCreditors.length > 0) {
         const credLines = topCreditors.slice(0, 25).map((c) => (
-            `| ${String(c.creditor || '').replace(/\|/g, '/')} | ${c.isplatniRed || '-'} | ${c.totalEur} | ${c.claimCount} |`
+            `| ${String(c.creditor || '').replace(/\|/g, '/')} | ${c.oib || '-'} | ${c.isplatniRed || '-'} | ${c.totalEur ?? 0} | ${c.paidEur ?? 0} | ${c.claimCount ?? 0} |`
         ));
         briefSections.push([
             `TOP CREDITORS (${topCreditors.length}):`,
-            '| Vjerovnik | Red | EUR | Stavki |',
-            '|---|---|---|---|',
+            '| Vjerovnik | OIB | Red | Utvrđeno EUR | Namireno EUR | Stavki |',
+            '|---|---|---|---|---|---|',
             ...credLines,
         ].join('\n'));
+    }
+
+    const cessionChains = pkg.creditorDigest?.cessionChains || pkg.reconciliation?.valueChanges || [];
+    if (cessionChains.length > 0) {
+        const chainLines = cessionChains.slice(0, 20).map((vc) => (
+            `- ${vc.description || 'Ustup tražbine'} [${vc.linkage || '-'}]: ${vc.originalValue ?? '?'} -> ${vc.latestValue ?? '?'} ${vc.currency || ''}${vc.discountPct != null ? ` (diskont ${vc.discountPct}%)` : ''}`
+        ));
+        briefSections.push(`CESSION / CLAIM TRANSFER CHAINS (${cessionChains.length}):\n${chainLines.join('\n')}`);
+    }
+
+    const flowRealEstate = (Array.isArray(pkg.flows?.entries) ? pkg.flows.entries : [])
+        .filter((e) => e && e.assetType === 'nekretnina');
+    const ledgerRealEstate = flowRealEstate.length > 0
+        ? flowRealEstate
+        : (Array.isArray(pkg.factLedger) ? pkg.factLedger : [])
+            .filter((r) => r && r.kind === 'property' && r.assetType === 'nekretnina');
+    if (ledgerRealEstate.length > 0) {
+        const reLines = ledgerRealEstate.slice(0, 15).map((item) => {
+            const transferor = item.transferor || item.parties?.transferor || null;
+            const transferee = item.transferee || item.parties?.transferee || null;
+            const transfer = transferor || transferee ? ` | ${transferor || '?'} -> ${transferee || '?'}` : '';
+            const val = Number.isFinite(item.valueEur) ? `${item.valueEur} EUR` : (Number.isFinite(item.value) ? `${item.value} ${item.currency || ''}` : '');
+            const idPart = item.identifier ? ` [${item.identifier}]` : '';
+            return `- ${item.date || 'Nedatirano'}${idPart}: ${String(item.description || '').slice(0, 140)}${val ? ` (${val.trim()})` : ''}${transfer} [${item.fileName || item.doc?.fileName || item.docId || '-'}]`;
+        });
+        briefSections.push(`KEY REAL ESTATE & ASSET EVENTS (${ledgerRealEstate.length}):\n${reLines.join('\n')}`);
     }
 
     const conflicts = pkg.reconciliation?.conflicts || [];
@@ -128,9 +175,14 @@ function buildCompactCaseBrief(evidencePackage, { sqliteStore = null, runId = nu
     }
 
     const milestones = pkg.proceduralOutcomes?.milestoneEvents || [];
-    if (milestones.length > 0) {
-        const msLines = milestones.slice(0, 15).map((m) => `- ${m.date || 'Nedatirano'} [${m.eventType || '-'}] ${String(m.description || '').slice(0, 140)}`);
-        briefSections.push(`PHASE SUMMARY / MILESTONES:\n${msLines.join('\n')}`);
+    const outcomeCounts = pkg.proceduralOutcomes?.outcomeCounts || {};
+    const outcomeEntries = Object.entries(outcomeCounts);
+    if (milestones.length > 0 || outcomeEntries.length > 0) {
+        const msLines = milestones.slice(0, 15).map((m) => `- ${m.date || 'Nedatirano'} [${m.eventType || '-'}${m.outcome ? `/${m.outcome}` : ''}] ${String(m.description || '').slice(0, 140)}`);
+        const countSummary = outcomeEntries.length > 0
+            ? [`Ishodi odluka: ${outcomeEntries.map(([k, v]) => `${k}=${v}`).join(', ')}`]
+            : [];
+        briefSections.push(`PHASE SUMMARY / MILESTONES:\n${[...countSummary, ...msLines].join('\n')}`);
     }
 
     const combined = briefSections.join('\n\n');
@@ -142,14 +194,30 @@ function buildCompactCaseBrief(evidencePackage, { sqliteStore = null, runId = nu
 function buildCloysterSystemPrompt() {
     return [
         'You are Cloyster, a bounded legal investigator for Croatian court and bankruptcy records.',
-        'You start from a compact Case Brief (Active Frontier current_state, revision_diffs, open appeals, phase summary).',
-        'Use the provided SQLite/FTS5 tools to inspect specific creditors, revision diffs, facts, and source chunks on demand.',
+        'You start from a compact Case Brief (Active Frontier current_state, revision_diffs, claims by isplatni red, top creditors, cessions, real-estate events, open appeals, phase summary).',
+        'MANDATORY MULTI-ANGLE INVESTIGATION DEPTH: before writing the final JSON report, execute at least 2 distinct tool calls (across query_facts, query_creditor, query_diffs, fts_search, read_chunk) covering all key angles of the case:',
+        '  (a) latest "diobeni popis" & distribution rounds ("djelomična / završna dioba", payment ranks)',
+        '  (b) top creditors & claim assignments / cessions ("ustupi tražbina / cesije")',
+        '  (c) real-estate liquidation ("unovčenje nekretnina": valuations, auctions/sales, achieved prices, buyers)',
+        '  (d) 2025–2026 appellate rulings ("žalbe i odluke Visokog trgovačkog suda — VTS")',
+        'Do NOT stop after a single read_chunk or single tool call. Investigate systematically across 5 areas using the provided SQLite/FTS5 tools (query_facts, query_creditor, query_diffs, fts_search, read_chunk, inspect_page_vision):',
+        '1. Procedural status and timeline of the bankruptcy case',
+        '2. Established claims ("utvrđene tražbine") and executed distributions ("diobe")',
+        '3. Key creditors and claim assignments / cessions ("ustupi tražbina")',
+        '4. Liquidation of real estate and bankruptcy estate assets ("unovčenje nekretnina i stečajne mase")',
+        '5. Appeals, revisions, and open legal issues ("žalbe, revizije i otvorena pitanja")',
         'Budget discipline: at most 4 tool calls per turn. Cite exact run_chunks.chunk_id values returned by fts_search, read_chunk, or query_facts.',
         'Never invent chunk_id, docId, or numbers. Write the final report in CROATIAN.',
         'Return strictly a JSON object with keys:',
-        '- "narrative": concise Croatian legal summary (max 2500 chars)',
-        '- "findings": array of { "text": string, "confidence": "high"|"medium"|"low", "citations": [{ "chunkId": string, "docId"?: string, "sourcePages"?: number[], "fileName"?: string, "text": string }] }',
-        '- "openQuestions": array of concise strings',
+        `- "narrative": structured Croatian Markdown report (max ${MAX_REPORT_NARRATIVE_CHARS} chars) with these exact 5 headings:`,
+        '  "### 1. Status i tijek stečajnog postupka"',
+        '  "### 2. Utvrđene tražbine i provedene diobe"',
+        '  "### 3. Ključni vjerovnici i ustupi tražbina"',
+        '  "### 4. Unovčenje nekretnina i stečajne mase"',
+        '  "### 5. Žalbe, revizije i otvorena pitanja"',
+        `- "findings": 10 to ${MAX_REPORT_FINDINGS} concrete findings of { "text": string, "confidence": "high"|"medium"|"low", "citations": [{ "chunkId": string, "docId"?: string, "sourcePages"?: number[], "fileName"?: string, "text": string }] } with real chunkId citations`,
+        '- "openQuestions": array of concise Croatian strings',
+        '- "nextSteps": 3 to 5 concrete, actionable Croatian legal next steps (non-empty array of strings; never return [])',
     ].join('\n');
 }
 
@@ -166,16 +234,17 @@ function resolveCloysterCitations(rawCitations, { sqliteStore, runId }) {
             ? sqliteStore.getRunChunk({ runId, chunkId })
             : null;
         const citation = {};
+        const docId = chunk?.docId || (typeof raw.docId === 'string' ? raw.docId : null);
+        if (docId) citation.docId = docId;
+        const fileName = chunk?.fileName || (typeof raw.fileName === 'string' && raw.fileName.trim() ? raw.fileName.trim() : null);
+        if (fileName) citation.fileName = fileName;
+        const filingReference = chunk?.filingReference || (typeof raw.filingReference === 'string' && raw.filingReference.trim() ? raw.filingReference.trim() : null);
         if (chunkId) {
             citation.chunkId = chunkId;
-            citation.source = chunkId;
+            citation.source = fileName || filingReference || null;
         } else if (typeof raw.source === 'string' && raw.source.trim()) {
             citation.source = raw.source.trim();
         }
-        const docId = chunk?.docId || (typeof raw.docId === 'string' ? raw.docId : null);
-        if (docId) citation.docId = docId;
-        const fileName = chunk?.fileName || (typeof raw.fileName === 'string' ? raw.fileName : null);
-        if (fileName) citation.fileName = fileName;
         const pages = chunk?.pageNumbers || (Array.isArray(raw.sourcePages) ? raw.sourcePages : null);
         if (Array.isArray(pages) && pages.length > 0) citation.sourcePages = pages;
         if (Number.isInteger(chunk?.sourceEntryIndex)) citation.sourceEntryIndex = chunk.sourceEntryIndex;
@@ -258,6 +327,9 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
 
     let cumulativeInputTokens = 0;
     let turnsCompleted = 0;
+    let totalToolCallsExecuted = 0;
+    const distinctToolsUsed = new Set();
+    let hasNudgedForDepth = false;
     let finalParsed = null;
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
@@ -288,7 +360,7 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
         if (isFinalTurn && turn > 1) {
             messages.push({
                 role: 'user',
-                content: 'Ovo je završni korak. Bez daljnjih alata vrati isključivo konačni JSON izvještaj s realnim chunkId citatima.',
+                content: 'Ovo je završni korak. Bez daljnjih alata vrati isključivo konačni JSON izvještaj (narrative, findings, openQuestions, nextSteps s 3–5 konkretnih koraka) s realnim chunkId citatima.',
             });
         }
 
@@ -340,6 +412,8 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
                     continue;
                 }
                 const toolName = tc.function?.name;
+                if (toolName) distinctToolsUsed.add(toolName);
+                totalToolCallsExecuted += 1;
                 let parsedArgs = {};
                 let argError = null;
                 if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
@@ -362,6 +436,19 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
         }
 
         const parsed = extractJsonBlock(response?.content || '');
+        const needsDepthNudge = !hasNudgedForDepth
+            && !isFinalTurn
+            && CLOYSTER_TOOL_DEFINITIONS.length > 0
+            && (totalToolCallsExecuted < 2 || distinctToolsUsed.size < 2);
+        if (needsDepthNudge && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            hasNudgedForDepth = true;
+            messages.push({ role: 'assistant', content: response?.content || '' });
+            messages.push({
+                role: 'user',
+                content: 'Prije zaključenja izvještaja obvezno izvrši najmanje 2 različita poziva alata (query_facts, query_creditor, query_diffs, fts_search, read_chunk) kako bi provjerio: (1) najnoviji diobeni popis i runde dioba, (2) najveće vjerovnike i cesije, (3) unovčenje nekretnina (procjene, prodaje, cijene, kupce), i (4) žalbene odluke VTS-a iz 2025.–2026.',
+            });
+            continue;
+        }
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             finalParsed = parsed;
             break;
@@ -374,7 +461,7 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
             });
         }
         messages.push({ role: 'assistant', content: response?.content || '' });
-        messages.push({ role: 'user', content: 'Vrati strogo valjani JSON objekt s ključevima narrative, findings, openQuestions.' });
+        messages.push({ role: 'user', content: 'Vrati strogo valjani JSON objekt s ključevima narrative, findings, openQuestions, nextSteps.' });
     }
 
     if (!finalParsed) {
@@ -385,7 +472,7 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
     }
 
     const rawFindings = Array.isArray(finalParsed.findings)
-        ? finalParsed.findings.filter((f) => f && typeof f === 'object')
+        ? finalParsed.findings.filter((f) => f && typeof f === 'object').slice(0, MAX_REPORT_FINDINGS)
         : [];
     const findings = applyCoverageConfidenceGuard(
         rawFindings.map((finding, index) => ({
@@ -401,6 +488,11 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
         .filter((q) => typeof q === 'string' && q.trim())
         .slice(0, 12)
         .map((q) => boundedText(q.trim(), 400));
+
+    const nextSteps = (Array.isArray(finalParsed.nextSteps) ? finalParsed.nextSteps : [])
+        .filter((s) => typeof s === 'string' && s.trim())
+        .slice(0, 6)
+        .map((s) => boundedText(s.trim(), 400));
 
     const timeline = buildTimeline((pkg.entries || []).slice(0, 60).map((entry, index) => ({
         date: entry.date || null,
@@ -420,7 +512,7 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
         generationMode: 'llm',
         narrative: boundedText(finalParsed.narrative || '', MAX_REPORT_NARRATIVE_CHARS),
         openQuestions,
-        nextSteps: [],
+        nextSteps,
         conflicts: [...(pkg.reconciliation?.conflicts || [])],
         claims: [],
         findings,
@@ -435,6 +527,8 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
             cloyster: {
                 turnsCompleted,
                 maxTurns,
+                toolCallsExecuted: totalToolCallsExecuted,
+                distinctToolsUsed: [...distinctToolsUsed],
                 cumulativeInputTokens,
                 visionPagesUsed: toolExecutor.getVisionPagesUsed(),
                 caseBriefChars: caseBrief.length,

@@ -51,9 +51,15 @@ const GEMINI_PROVIDER_PREF = Object.freeze({
 const OCR_BATCH_MARKER_RE = /^===\s*STRANICA\s+(\d+)\s*===/gim;
 const OCR_PAGE_CACHE_MAX_ENTRIES = 400;
 const ocrPageCache = new Map();
+let mistralFilesBalanceExhausted = false;
 
 function resetOcrPageCacheForTests() {
     ocrPageCache.clear();
+    mistralFilesBalanceExhausted = false;
+}
+
+function isMistralFilesBalanceExhausted() {
+    return mistralFilesBalanceExhausted;
 }
 
 function resolveBatchWindowPages() {
@@ -626,25 +632,37 @@ async function transcribeDocumentViaStageT({
         });
     }
 
-    // Whole-document SQLite transcript cache hit check
+    const targetOcrPages = Array.isArray(preflightDoc?.ocrPages) && preflightDoc.ocrPages.length > 0
+        ? preflightDoc.ocrPages
+        : Array.from({ length: totalDocPages }, (_, idx) => idx + 1);
+    const { selectedPages, skippedPageRanges, truncated } = selectOcrPages(targetOcrPages);
+
+    // Whole-document SQLite transcript cache hit check (covers scanned_full and hybrid_mixed)
     const cachedTranscript = sqliteStore?.getOcrTranscript?.({ contentHash });
-    if (cachedTranscript && cachedTranscript.text && !preflightDoc?.digitalPages?.length) {
+    if (cachedTranscript && cachedTranscript.text) {
         const pageMap = cachedTranscript.pageMap || {};
         const pageNums = Object.keys(pageMap).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
-        const pageRanges = pageNums.length > 0
-            ? buildPageRanges(pageNums.map((p) => String(pageMap[p] || '')), pageNums)
-            : [];
-        return buildExtractionResult({
-            text: cachedTranscript.text,
-            method: 'ocr',
-            ocrEngine: cachedTranscript.engine,
-            fromCache: true,
-            pages: cachedTranscript.pageCount || pageNums.length || 1,
-            pageRanges,
-            truncated: Boolean(cachedTranscript.truncated),
-            skippedPageRanges: [],
-            error: null,
-        });
+        const hasDigitalPages = Boolean(preflightDoc?.digitalPages?.length);
+        const coversSelected = !hasDigitalPages
+            || !cachedTranscript.truncated
+            || pageNums.length === 0
+            || selectedPages.every((p) => Object.hasOwn(pageMap, p) || Object.hasOwn(pageMap, String(p)));
+        if (coversSelected) {
+            const pageRanges = pageNums.length > 0
+                ? buildPageRanges(pageNums.map((p) => String(pageMap[p] || '')), pageNums)
+                : [];
+            return buildExtractionResult({
+                text: cachedTranscript.text,
+                method: preflightDoc?.docClass === 'hybrid_mixed' ? 'hybrid' : 'ocr',
+                ocrEngine: cachedTranscript.engine,
+                fromCache: true,
+                pages: cachedTranscript.pageCount || pageNums.length || 1,
+                pageRanges,
+                truncated: Boolean(cachedTranscript.truncated),
+                skippedPageRanges: cachedTranscript.truncated ? skippedPageRanges : [],
+                error: null,
+            });
+        }
     }
 
     // Build initial digital page map for hybrid_mixed documents
@@ -656,11 +674,6 @@ async function transcribeDocumentViaStageT({
             }
         }
     }
-
-    const targetOcrPages = Array.isArray(preflightDoc?.ocrPages) && preflightDoc.ocrPages.length > 0
-        ? preflightDoc.ocrPages
-        : Array.from({ length: totalDocPages }, (_, idx) => idx + 1);
-    const { selectedPages, skippedPageRanges, truncated } = selectOcrPages(targetOcrPages);
     const pageOverlaps = [];
     for (const pageNumber of selectedPages) {
         const page = preflightDoc?.pageAnalyses?.find((candidate) => candidate.pageNumber === pageNumber);
@@ -690,6 +703,7 @@ async function transcribeDocumentViaStageT({
     let firstFailure = null;
     const ocrProviderMode = String(process.env.OCR_PROVIDER || 'auto').toLowerCase();
     const canTryMistral = ocrProviderMode !== 'raster'
+        && !mistralFilesBalanceExhausted
         && (Boolean(clients.mistralOcr) || Boolean(process.env.OPENROUTER_API_KEY));
 
     const emitOcrProgress = () => {
@@ -712,7 +726,7 @@ async function transcribeDocumentViaStageT({
         let unresolved = [...window.pageNumbers];
 
         // Tier 1: or-mistral-ocr on sliced <=15p / <=5MB window
-        if (canTryMistral && unresolved.length > 0) {
+        if (canTryMistral && !mistralFilesBalanceExhausted && unresolved.length > 0) {
             try {
                 const { mapped } = await runMistralOcrWindow({
                     window,
@@ -743,12 +757,19 @@ async function transcribeDocumentViaStageT({
                 }
             } catch (err) {
                 if (signal?.aborted) throw err;
-                firstFailure = firstFailure || err;
-                if (isCreditExhaustedError(err)) {
-                    creditLatch?.guard(err);
-                    throw err;
+                const status = Number(err?.status ?? err?.response?.status ?? err?.response?.data?.error?.code);
+                const msg = String(err?.message || err?.response?.data?.error?.message || '');
+                if (status === 402 && /balance for files/i.test(msg)) {
+                    mistralFilesBalanceExhausted = true;
+                    logger.agent.warn(`[Stage T] Mistral OCR skipped due to OpenRouter file-balance gate; falling back to JPEG raster... (${msg})`);
+                } else {
+                    firstFailure = firstFailure || err;
+                    if (isCreditExhaustedError(err)) {
+                        creditLatch?.guard(err);
+                        throw err;
+                    }
+                    logger.agent.warn(`[Stage T] Mistral OCR failed on ${fileName} pages [${window.pageNumbers.join(',')}]: ${err.message}`);
                 }
-                logger.agent.warn(`[Stage T] Mistral OCR failed on ${fileName} pages [${window.pageNumbers.join(',')}]: ${err.message}`);
             }
         }
 
@@ -819,7 +840,13 @@ async function transcribeDocumentViaStageT({
                 unresolved = unresolved.filter((p) => !geminiRes.pageMap.has(p));
                 emitOcrProgress();
             }
-            if (geminiRes.error) firstFailure = firstFailure || geminiRes.error;
+            if (geminiRes.error) {
+                firstFailure = firstFailure || geminiRes.error;
+                if (isCreditExhaustedError(geminiRes.error)) {
+                    creditLatch?.guard(geminiRes.error);
+                    throw geminiRes.error;
+                }
+            }
         }
     }
 
@@ -1084,6 +1111,228 @@ async function extractTextViaOCR(filePath, progressCallback, options = {}) {
     }
 }
 
+function resolveImageMimeType(filePath) {
+    const ext = path.extname(String(filePath || '')).toLowerCase();
+    if (ext === '.png') return 'image/png';
+    return 'image/jpeg';
+}
+
+async function transcribeImageViaStageT({
+    filePath,
+    progressCallback = null,
+    sqliteStore = null,
+    runId = null,
+    tracker = null,
+    onUsage = null,
+    signal = null,
+    taskRouter = null,
+    clients = {},
+    creditLatch = null,
+} = {}) {
+    creditLatch?.assertNotTripped();
+    throwIfSignalAborted(signal);
+    const fileName = path.basename(filePath || 'image.jpg');
+    if (!filePath || !fs.existsSync(filePath)) {
+        return buildExtractionResult({
+            method: 'ocr',
+            error: EXTRACTION_ERROR_CODES.FILE_NOT_FOUND,
+        });
+    }
+
+    const fileBytes = fs.readFileSync(filePath);
+    if (fileBytes.length === 0) {
+        return buildExtractionResult({
+            method: 'ocr',
+            pages: 0,
+            error: EXTRACTION_ERROR_CODES.EMPTY_DOCUMENT,
+        });
+    }
+    if (fileBytes.length > resolvePdfMaxBytes()) {
+        return buildExtractionResult({
+            method: 'ocr',
+            pages: 0,
+            error: EXTRACTION_ERROR_CODES.PDF_TOO_LARGE,
+        });
+    }
+
+    const contentHash = crypto.createHash('sha256').update(fileBytes).digest('hex');
+    const cachedTranscript = sqliteStore?.getOcrTranscript?.({ contentHash });
+    if (cachedTranscript && cachedTranscript.text) {
+        return buildExtractionResult({
+            text: cachedTranscript.text,
+            method: 'ocr',
+            ocrEngine: cachedTranscript.engine,
+            fromCache: true,
+            pages: 1,
+            pageRanges: buildPageRanges([cachedTranscript.text], [1]),
+            truncated: false,
+            skippedPageRanges: [],
+            error: null,
+        });
+    }
+
+    const cachedPage = readCachedPage(contentHash, 1, sqliteStore);
+    if (cachedPage !== null) {
+        return buildExtractionResult({
+            text: cachedPage,
+            method: 'ocr',
+            ocrEngine: 'cache',
+            fromCache: true,
+            pages: 1,
+            pageRanges: buildPageRanges([cachedPage], [1]),
+            truncated: false,
+            skippedPageRanges: [],
+            error: null,
+        });
+    }
+
+    const mimeType = resolveImageMimeType(filePath);
+    const dataUrl = `data:${mimeType};base64,${fileBytes.toString('base64')}`;
+    const messages = [{
+        role: 'user',
+        content: [
+            { type: 'image_url', image_url: { url: dataUrl } },
+            { type: 'text', text: buildOcrSinglePagePrompt() },
+        ],
+    }];
+
+    progressCallback?.({
+        step: 'ocr',
+        message: `OCR: slika (${fileName})...`,
+    });
+
+    let lastError = null;
+    let text = '';
+    let ocrEngine = 'gemma-raster';
+    let modelIdUsed = GEMMA_RASTER_MODEL;
+
+    if (taskRouter?.invokeTask) {
+        try {
+            const response = await taskRouter.invokeTask('TranscribePage', messages, {
+                maxTokens: 4096,
+                docHash: contentHash,
+                segmentId: 'page-1',
+                promptHash: `ocr_raster_v${OCR_PROMPT_VERSION}`,
+                tracker,
+                onUsage,
+                signal,
+            });
+            if (isRecitationOrBlockedResponse(response)) {
+                lastError = new Error(`OCR recitation block on ${fileName}`);
+            } else {
+                text = modelContentToText(response?.content).trim();
+                const actualModel = String(response?.response_metadata?.model || response?.model || '');
+                if (/gemini/i.test(actualModel)) {
+                    ocrEngine = 'gemini-raster';
+                    modelIdUsed = GEMINI_RASTER_MODEL;
+                } else {
+                    ocrEngine = 'gemma-raster';
+                    modelIdUsed = GEMMA_RASTER_MODEL;
+                }
+            }
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            if (isCreditExhaustedError(err)) {
+                creditLatch?.guard(err);
+                throw err;
+            }
+            lastError = err;
+        }
+    } else {
+        const tiers = [
+            { engine: 'gemma-raster', modelId: GEMMA_RASTER_MODEL, providerPref: GEMMA_PROVIDER_PREF, invokeClient: clients.gemmaRaster },
+            { engine: 'gemini-raster', modelId: GEMINI_RASTER_MODEL, providerPref: GEMINI_PROVIDER_PREF, invokeClient: clients.geminiRaster },
+        ];
+        for (const tier of tiers) {
+            if (text) break;
+            throwIfSignalAborted(signal);
+            const client = tier.invokeClient
+                ? { invoke: tier.invokeClient }
+                : createOpenRouterClient({
+                    model: tier.modelId,
+                    temperature: 0.1,
+                    maxTokens: 4096,
+                    provider: tier.providerPref,
+                    traceStore: sqliteStore,
+                    runId,
+                    docHash: contentHash,
+                    taskType: 'TranscribePage',
+                    promptHash: `ocr_raster_v${OCR_PROMPT_VERSION}`,
+                });
+            try {
+                const response = await withGeminiRetry(
+                    () => withGeminiTimeout(
+                        (reqSignal) => trackUsageInvoke(client, messages, {
+                            signal: reqSignal || signal,
+                            tracker,
+                            onUsage,
+                        }),
+                        { timeoutMs: resolveOcrTimeoutMs() },
+                    ),
+                );
+                if (isRecitationOrBlockedResponse(response)) {
+                    lastError = new Error(`OCR recitation block on ${tier.modelId}`);
+                    continue;
+                }
+                const candidateText = modelContentToText(response?.content).trim();
+                if (candidateText) {
+                    text = candidateText;
+                    ocrEngine = tier.engine;
+                    modelIdUsed = tier.modelId;
+                    break;
+                }
+            } catch (err) {
+                if (signal?.aborted) throw err;
+                if (isCreditExhaustedError(err)) {
+                    creditLatch?.guard(err);
+                    throw err;
+                }
+                lastError = err;
+            }
+        }
+    }
+
+    if (!text) {
+        const isTimeout = /abort|timed out|timeout/i.test(String(lastError?.message || ''));
+        return buildExtractionResult({
+            method: 'ocr',
+            pages: 0,
+            error: isTimeout ? EXTRACTION_ERROR_CODES.OCR_TIMEOUT : EXTRACTION_ERROR_CODES.OCR_FAILED,
+        });
+    }
+
+    writeCachedPage(contentHash, 1, text, sqliteStore, modelIdUsed);
+    if (sqliteStore?.putOcrTranscript) {
+        try {
+            sqliteStore.putOcrTranscript({
+                contentHash,
+                engine: ocrEngine,
+                taskType: 'TranscribePage',
+                promptVersion: OCR_PROMPT_VERSION,
+                modelId: modelIdUsed,
+                pageCount: 1,
+                text,
+                pageMap: { 1: text },
+                truncated: false,
+            });
+        } catch {
+            // Non-fatal persistence error.
+        }
+    }
+
+    return buildExtractionResult({
+        text,
+        method: 'ocr',
+        ocrEngine,
+        fromCache: false,
+        pages: 1,
+        pageRanges: buildPageRanges([text], [1]),
+        truncated: false,
+        skippedPageRanges: [],
+        error: null,
+    });
+}
+
 module.exports = {
     DEFAULT_BATCH_WINDOW_PAGES,
     DEFAULT_MAX_DOC_OCR_PAGES,
@@ -1098,8 +1347,10 @@ module.exports = {
     buildOcrBatchInstruction,
     splitBatchedOcrPages,
     transcribeDocumentViaStageT,
+    transcribeImageViaStageT,
     extractTextViaOCR,
     resetOcrPageCacheForTests,
+    isMistralFilesBalanceExhausted,
     resolveBatchWindowPages,
     resolveMaxDocOcrPages,
     resolveOcrMaxPages,

@@ -174,6 +174,14 @@ function sniffFileMagic(buffer, filePath = '') {
         return { kind: 'doc', valid: true, reasonCode: null };
     }
 
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        return { kind: 'image', valid: true, reasonCode: null };
+    }
+
+    if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+        return { kind: 'image', valid: true, reasonCode: null };
+    }
+
     if (ext === '.pdf') {
         return { kind: 'corrupt-pdf', valid: false, reasonCode: EXTRACTION_ERROR_CODES.PDF_CORRUPT };
     }
@@ -524,12 +532,49 @@ async function extractTextFromFile(filePath) {
                 pages: 1,
             });
         }
+        if (lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg') || lowerPath.endsWith('.png')) {
+            const fileBytes = fs.readFileSync(filePath);
+            if (fileBytes.length === 0) {
+                return buildExtractionResult({ error: EXTRACTION_ERROR_CODES.EMPTY_DOCUMENT });
+            }
+            return buildExtractionResult({
+                text: '',
+                method: 'image',
+                pages: 1,
+            });
+        }
+        if (lowerPath.endsWith('.html') || lowerPath.endsWith('.htm')) {
+            const htmlEntities = {
+                '&nbsp;': ' ',
+                '&amp;': '&',
+                '&quot;': '"',
+                '&apos;': "'",
+                '&#39;': "'",
+                '&lt;': '<',
+                '&gt;': '>',
+            };
+            const text = fs.readFileSync(filePath, 'utf8')
+                .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<!--[\s\S]*?-->/g, ' ')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/&(?:nbsp|amp|quot|apos|#39|lt|gt);/gi, (entity) => htmlEntities[entity.toLowerCase()] || entity)
+                .replace(/\s+/g, ' ')
+                .trim();
+            return buildExtractionResult({
+                text,
+                method: 'html',
+                pages: 1,
+            });
+        }
     } catch {
         let errorCode = EXTRACTION_ERROR_CODES.UNSUPPORTED_TYPE;
         if (lowerPath.endsWith('.pdf')) errorCode = EXTRACTION_ERROR_CODES.PDF_PARSE_FAILED;
         else if (lowerPath.endsWith('.docx')) errorCode = EXTRACTION_ERROR_CODES.DOCX_PARSE_FAILED;
         else if (lowerPath.endsWith('.doc')) errorCode = EXTRACTION_ERROR_CODES.DOC_PARSE_FAILED;
-        else if (lowerPath.endsWith('.txt')) errorCode = EXTRACTION_ERROR_CODES.TXT_READ_FAILED;
+        else if (lowerPath.endsWith('.txt') || lowerPath.endsWith('.html') || lowerPath.endsWith('.htm')) {
+            errorCode = EXTRACTION_ERROR_CODES.TXT_READ_FAILED;
+        }
         return buildExtractionResult({ error: errorCode });
     }
     return buildExtractionResult({ error: EXTRACTION_ERROR_CODES.UNSUPPORTED_TYPE });

@@ -241,23 +241,25 @@ CREATE TABLE IF NOT EXISTS run_documents (
 );
 CREATE INDEX IF NOT EXISTS idx_run_documents_track ON run_documents(run_id, track_key);
 CREATE TABLE IF NOT EXISTS document_edges (
-  id TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   from_doc_id TEXT NOT NULL,
   to_doc_id TEXT NOT NULL,
   edge_type TEXT NOT NULL CHECK(edge_type IN ('supersedes','amends','appeals','overturns','upholds')),
   details_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_document_edges_run ON document_edges(run_id, from_doc_id, to_doc_id);
 CREATE TABLE IF NOT EXISTS revision_diffs (
-  id TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   doc_id TEXT NOT NULL,
   base_doc_id TEXT NOT NULL,
   track_key TEXT NOT NULL,
   diff_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, id)
 );
 CREATE INDEX IF NOT EXISTS idx_revision_diffs_run ON revision_diffs(run_id, track_key);
 CREATE TABLE IF NOT EXISTS current_state (
@@ -308,8 +310,15 @@ function normalizeScanDepth(value) {
   if (value === 'standard') return 'balanced';
   return value === 'full' ? 'full' : 'balanced';
 }
+function normalizeCroatianForFts(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[đĐ]/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
 function buildFtsMatchQuery(value, operator = 'AND') {
-  const normalized = String(value || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+  const normalized = normalizeCroatianForFts(value);
   const terms = normalized.match(/[a-z0-9]+/g) || [];
   const joiner = operator === 'OR' ? ' OR ' : ' AND ';
   return terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(joiner);
@@ -470,7 +479,7 @@ function createSqliteStore(options = {}) {
         start_index: chunk.start_index ?? chunk.startIndex ?? null,
         end_index: chunk.end_index ?? chunk.endIndex ?? null,
         page_numbers_json: stringify(chunk.page_numbers ?? chunk.pageNumbers), text,
-        normalized_text: String(chunk.normalized_text ?? chunk.normalizedText ?? text),
+        normalized_text: normalizeCroatianForFts(chunk.normalized_text ?? chunk.normalizedText ?? text),
       });
     }
   }
@@ -630,6 +639,42 @@ function createSqliteStore(options = {}) {
     `);
     db.pragma('user_version = 5');
   }
+  if (db.pragma('user_version', { simple: true }) < 6) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE document_edges_new (
+          id TEXT NOT NULL,
+          run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+          from_doc_id TEXT NOT NULL,
+          to_doc_id TEXT NOT NULL,
+          edge_type TEXT NOT NULL CHECK(edge_type IN ('supersedes','amends','appeals','overturns','upholds')),
+          details_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (run_id, id)
+        );
+        INSERT OR IGNORE INTO document_edges_new SELECT * FROM document_edges;
+        DROP TABLE document_edges;
+        ALTER TABLE document_edges_new RENAME TO document_edges;
+        CREATE INDEX IF NOT EXISTS idx_document_edges_run ON document_edges(run_id, from_doc_id, to_doc_id);
+
+        CREATE TABLE revision_diffs_new (
+          id TEXT NOT NULL,
+          run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+          doc_id TEXT NOT NULL,
+          base_doc_id TEXT NOT NULL,
+          track_key TEXT NOT NULL,
+          diff_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (run_id, id)
+        );
+        INSERT OR IGNORE INTO revision_diffs_new SELECT * FROM revision_diffs;
+        DROP TABLE revision_diffs;
+        ALTER TABLE revision_diffs_new RENAME TO revision_diffs;
+        CREATE INDEX IF NOT EXISTS idx_revision_diffs_run ON revision_diffs(run_id, track_key);
+      `);
+    })();
+    db.pragma('user_version = 6');
+  }
 
   const store = {
     dataDir,
@@ -685,8 +730,12 @@ function createSqliteStore(options = {}) {
       const hasUpgradedLlmReport = Boolean(
         bounded?.report && bounded.report.generationMode !== 'deterministic_fallback',
       );
-      const nextStatus = hasUpgradedLlmReport && run.status === 'partial' ? 'done' : run.status;
-      const nextPartialReason = hasUpgradedLlmReport ? null : run.partial_reason;
+      const canUpgradeStatus = hasUpgradedLlmReport
+        && ['partial', 'error'].includes(run.status)
+        && bounded?.report?.meta?.scope?.analysisStatus !== 'discovery_only';
+      const nextStatus = canUpgradeStatus ? 'done' : run.status;
+      const nextPartialReason = canUpgradeStatus ? null : run.partial_reason;
+      const nextErrorMessage = canUpgradeStatus ? null : run.error_message;
       const nextSummary = buildRunSummary({
         run: { ...run, status: nextStatus, partial_reason: nextPartialReason },
         resultJson: bounded,
@@ -696,8 +745,8 @@ function createSqliteStore(options = {}) {
         db.prepare(`INSERT INTO run_artifacts (run_id, result_text, result_json) VALUES (?, ?, ?)
           ON CONFLICT(run_id) DO UPDATE SET result_text = COALESCE(excluded.result_text, run_artifacts.result_text), result_json = excluded.result_json`)
           .run(analysisId, resultText ?? run.result_text ?? null, stringify(bounded));
-        db.prepare(`UPDATE runs SET status = ?, partial_reason = ?, summary_json = ?, scorecard_json = ?, updated_at = ? WHERE id = ?`)
-          .run(nextStatus, nextPartialReason, stringify(nextSummary), nextScorecard, nowIso(), analysisId);
+        db.prepare(`UPDATE runs SET status = ?, partial_reason = ?, error_message = ?, summary_json = ?, scorecard_json = ?, updated_at = ? WHERE id = ?`)
+          .run(nextStatus, nextPartialReason, nextErrorMessage, stringify(nextSummary), nextScorecard, nowIso(), analysisId);
       })();
       return requireRun(analysisId);
     },
@@ -816,36 +865,90 @@ function createSqliteStore(options = {}) {
     },
     persistSupersessionGraph({ runId, documents = [], edges = [], revisionDiffs = [], currentState = [] }) {
       requireRun(runId);
+      const dedupDocs = new Map();
+      for (const doc of Array.isArray(documents) ? documents : []) {
+        if (!doc || !doc.docId) continue;
+        const prev = dedupDocs.get(doc.docId);
+        if (!prev) {
+          dedupDocs.set(doc.docId, doc);
+        } else {
+          dedupDocs.set(doc.docId, {
+            ...prev,
+            ...doc,
+            sourceEntryIndex: prev.sourceEntryIndex ?? doc.sourceEntryIndex ?? null,
+            filingReference: prev.filingReference || doc.filingReference || null,
+            trackKey: prev.trackKey || doc.trackKey,
+            docLane: prev.docLane || doc.docLane || doc.snapshot?.docLane || null,
+            fileName: prev.fileName || doc.fileName || doc.snapshot?.fileName || null,
+            date: prev.date || doc.date || doc.snapshot?.date || null,
+            entryTitle: prev.entryTitle || doc.entryTitle || doc.snapshot?.entryTitle || null,
+            pageOverlaps: (Array.isArray(prev.pageOverlaps) && prev.pageOverlaps.length)
+              ? prev.pageOverlaps
+              : (doc.pageOverlaps || []),
+          });
+        }
+      }
+      const cleanDocuments = Array.from(dedupDocs.values());
+      const cleanEdges = (Array.isArray(edges) ? edges : [])
+        .filter((edge) => edge && edge.fromDocId && edge.toDocId && edge.fromDocId !== edge.toDocId);
+      const cleanDiffs = (Array.isArray(revisionDiffs) ? revisionDiffs : [])
+        .filter((diff) => diff && diff.docId);
+      const dedupState = new Map();
+      for (const state of Array.isArray(currentState) ? currentState : []) {
+        if (state && state.trackKey) dedupState.set(state.trackKey, state);
+      }
+      const cleanState = Array.from(dedupState.values());
+
       const persist = db.transaction(() => {
         for (const table of ['current_state', 'revision_diffs', 'document_edges', 'run_documents']) {
           db.prepare(`DELETE FROM ${table} WHERE run_id = ?`).run(runId);
         }
         const now = nowIso();
-        const insertDocument = db.prepare(`INSERT INTO run_documents
+        const insertDocument = db.prepare(`INSERT OR REPLACE INTO run_documents
           (run_id, doc_id, source_entry_index, filing_reference, track_key, snapshot_json, page_overlaps_json, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-        for (const document of documents) {
+        for (const document of cleanDocuments) {
+          const compactSnapshot = {
+            docLane: document.docLane || document.snapshot?.docLane || null,
+            fileName: document.fileName || document.snapshot?.fileName || null,
+            date: document.date || document.snapshot?.date || null,
+            docKind: document.docKind || document.snapshot?.docKind || null,
+            entryTitle: document.entryTitle || document.snapshot?.entryTitle || null,
+            amountRowCount: document.snapshot?.amounts?.length ?? document.amountRowCount ?? 0,
+            propertyRowCount: document.snapshot?.propertyFlow?.length ?? document.propertyRowCount ?? 0,
+          };
           insertDocument.run(runId, document.docId, document.sourceEntryIndex ?? null, document.filingReference ?? null,
-            document.trackKey, stringify(document.snapshot || {}), stringify(document.pageOverlaps || []), now);
+            document.trackKey, stringify(compactSnapshot), stringify(document.pageOverlaps || []), now);
         }
-        const insertEdge = db.prepare(`INSERT INTO document_edges
+        const insertEdge = db.prepare(`INSERT OR REPLACE INTO document_edges
           (id, run_id, from_doc_id, to_doc_id, edge_type, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-        for (const edge of edges) {
+        for (const edge of cleanEdges) {
           insertEdge.run(edge.id || createId(), runId, edge.fromDocId, edge.toDocId, edge.type, stringify(edge.details || {}), now);
         }
-        const insertDiff = db.prepare(`INSERT INTO revision_diffs
+        const insertDiff = db.prepare(`INSERT OR REPLACE INTO revision_diffs
           (id, run_id, doc_id, base_doc_id, track_key, diff_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-        for (const diff of revisionDiffs) {
+        for (const diff of cleanDiffs) {
           insertDiff.run(diff.id || createId(), runId, diff.docId, diff.baseDocId, diff.trackKey, stringify(diff), now);
         }
-        const insertState = db.prepare(`INSERT INTO current_state
+        const insertState = db.prepare(`INSERT OR REPLACE INTO current_state
           (run_id, track_key, doc_id, state_json, updated_at) VALUES (?, ?, ?, ?, ?)`);
-        for (const state of currentState) {
-          insertState.run(runId, state.trackKey, state.docId, stringify(state), now);
+        for (const state of cleanState) {
+          const compactState = {
+            trackKey: state.trackKey,
+            docId: state.docId,
+            filingReference: state.filingReference || null,
+            fileName: state.fileName || null,
+            date: state.date || null,
+            status: state.status || 'active',
+            activeDocIds: Array.isArray(state.activeDocIds) ? state.activeDocIds : [state.docId],
+            amountRowCount: state.snapshot?.amounts?.length ?? state.amountRowCount ?? 0,
+            propertyRowCount: state.snapshot?.propertyFlow?.length ?? state.propertyRowCount ?? 0,
+          };
+          insertState.run(runId, state.trackKey, state.docId, stringify(compactState), now);
         }
       });
       persist();
-      return { documents: documents.length, edges: edges.length, revisionDiffs: revisionDiffs.length, currentState: currentState.length };
+      return { documents: cleanDocuments.length, edges: cleanEdges.length, revisionDiffs: cleanDiffs.length, currentState: cleanState.length };
     },
     getSupersessionGraph({ runId }) {
       requireRun(runId);
@@ -884,6 +987,28 @@ function createSqliteStore(options = {}) {
     },
     listRunCatalogDocuments({ runId, docLane, isActiveHead, search, limit = 20, offset = 0 }) {
       requireRun(runId);
+      const activePredicate = `CASE
+        WHEN d.track_key IS NOT NULL AND EXISTS (
+          SELECT 1 FROM current_state cs_any
+          WHERE cs_any.run_id = d.run_id AND cs_any.track_key = d.track_key
+        ) THEN EXISTS (
+          SELECT 1 FROM current_state cs
+          WHERE cs.run_id = d.run_id
+            AND cs.track_key = d.track_key
+            AND (
+              cs.doc_id = d.doc_id
+              OR EXISTS (
+                SELECT 1 FROM json_each(cs.state_json, '$.activeDocIds') j
+                WHERE j.value = d.doc_id
+              )
+            )
+        )
+        ELSE d.doc_id NOT IN (
+          SELECT to_doc_id FROM document_edges WHERE run_id = d.run_id AND edge_type IN ('supersedes', 'overturns')
+          UNION
+          SELECT from_doc_id FROM document_edges WHERE run_id = d.run_id AND edge_type = 'amends'
+        )
+      END`;
       const clauses = ['d.run_id = ?'];
       const params = [runId];
       if (docLane) {
@@ -891,9 +1016,9 @@ function createSqliteStore(options = {}) {
         params.push(docLane);
       }
       if (isActiveHead === true) {
-        clauses.push('cs.doc_id IS NOT NULL');
+        clauses.push(activePredicate);
       } else if (isActiveHead === false) {
-        clauses.push('cs.doc_id IS NULL');
+        clauses.push(`NOT (${activePredicate})`);
       }
       if (search) {
         const pattern = `%${String(search).toLowerCase()}%`;
@@ -904,13 +1029,13 @@ function createSqliteStore(options = {}) {
       const total = db.prepare(`
         SELECT COUNT(*) AS total
         FROM run_documents d
-        LEFT JOIN current_state cs ON cs.run_id = d.run_id AND cs.track_key = d.track_key AND cs.doc_id = d.doc_id
         WHERE ${where}
       `).get(...params).total;
       const documents = db.prepare(`
-        SELECT d.*, (cs.doc_id IS NOT NULL) AS is_active_head
+        SELECT d.*,
+          (${activePredicate}) AS is_active_head,
+          (SELECT c.chunk_id FROM run_chunks c WHERE c.run_id = d.run_id AND c.doc_id = d.doc_id ORDER BY c.rowid ASC LIMIT 1) AS first_chunk_id
         FROM run_documents d
-        LEFT JOIN current_state cs ON cs.run_id = d.run_id AND cs.track_key = d.track_key AND cs.doc_id = d.doc_id
         WHERE ${where}
         ORDER BY COALESCE(d.source_entry_index, 999999) ASC, d.doc_id ASC
         LIMIT ? OFFSET ?
@@ -925,6 +1050,8 @@ function createSqliteStore(options = {}) {
           fileName: snapshot?.fileName || null,
           date: snapshot?.date || null,
           docKind: snapshot?.docKind || null,
+          entryTitle: snapshot?.entryTitle || null,
+          firstChunkId: row.first_chunk_id || null,
           isActiveHead: Boolean(row.is_active_head),
           pageOverlaps: parseJson(row.page_overlaps_json, []),
           snapshot,
@@ -1031,10 +1158,33 @@ function createSqliteStore(options = {}) {
         clauses.push('grounded = ?');
         params.push(grounded ? 1 : 0);
       }
-      const hasCurrentState = db.prepare('SELECT 1 FROM current_state WHERE run_id = ? LIMIT 1').get(runId);
-      if (activeOnly === true && hasCurrentState) {
-        clauses.push(`COALESCE(json_extract(raw_json, '$.docId'), json_extract(raw_json, '$.doc.docId'), doc_hash) IN (SELECT doc_id FROM current_state WHERE run_id = ?)`);
-        params.push(runId);
+      if (activeOnly === true) {
+        const factDocExpr = "COALESCE(json_extract(raw_json, '$.docId'), json_extract(raw_json, '$.doc.docId'), doc_hash)";
+        clauses.push(`(CASE
+          WHEN EXISTS (
+            SELECT 1 FROM run_documents d_f
+            JOIN current_state cs_any ON cs_any.run_id = d_f.run_id AND cs_any.track_key = d_f.track_key
+            WHERE d_f.run_id = ? AND d_f.doc_id = ${factDocExpr}
+          ) THEN EXISTS (
+            SELECT 1 FROM run_documents d_f
+            JOIN current_state cs ON cs.run_id = d_f.run_id AND cs.track_key = d_f.track_key
+            WHERE d_f.run_id = ?
+              AND d_f.doc_id = ${factDocExpr}
+              AND (
+                cs.doc_id = d_f.doc_id
+                OR EXISTS (
+                  SELECT 1 FROM json_each(cs.state_json, '$.activeDocIds') j
+                  WHERE j.value = d_f.doc_id
+                )
+              )
+          )
+          ELSE ${factDocExpr} NOT IN (
+            SELECT to_doc_id FROM document_edges WHERE run_id = ? AND edge_type IN ('supersedes', 'overturns')
+            UNION
+            SELECT from_doc_id FROM document_edges WHERE run_id = ? AND edge_type = 'amends'
+          )
+        END)`);
+        params.push(runId, runId, runId, runId);
       }
       if (q) {
         clauses.push("(COALESCE(description, '') LIKE ? OR raw_json LIKE ?)");
@@ -1098,20 +1248,48 @@ function createSqliteStore(options = {}) {
         text: row.text,
       };
     },
-    searchRunChunks({ runId, query, operator = 'AND', limit = 20, offset = 0 }) {
+    searchRunChunks({ runId, query, docId = null, operator = 'AND', limit = 20, offset = 0 }) {
       requireRun(runId);
       const match = buildFtsMatchQuery(query, operator);
-      if (!match) return { chunks: [], total: 0 };
-      const where = 'run_chunks_fts MATCH ? AND c.run_id = ?';
+      if (!match) {
+        if (!docId) return { chunks: [], total: 0 };
+        const total = db.prepare('SELECT COUNT(*) AS total FROM run_chunks WHERE run_id = ? AND doc_id = ?')
+          .get(runId, docId).total;
+        const rows = db.prepare(`SELECT chunk_id, doc_id, file_name, case_number, source_entry_index,
+          page_numbers_json, start_index, end_index, text, normalized_text
+          FROM run_chunks WHERE run_id = ? AND doc_id = ? ORDER BY rowid ASC LIMIT ? OFFSET ?`)
+          .all(runId, docId, limit, offset)
+          .map((row) => ({
+            chunkId: row.chunk_id,
+            docId: row.doc_id,
+            fileName: row.file_name,
+            caseNumber: row.case_number,
+            sourceEntryIndex: row.source_entry_index,
+            pageNumbers: parseJson(row.page_numbers_json, []),
+            startIndex: row.start_index,
+            endIndex: row.end_index,
+            text: row.text,
+            normalizedText: row.normalized_text,
+            snippet: null,
+            rank: 0,
+          }));
+        return { chunks: rows, total };
+      }
+      const ftsParams = [match, runId];
+      let where = 'run_chunks_fts MATCH ? AND c.run_id = ?';
+      if (docId) {
+        where += ' AND c.doc_id = ?';
+        ftsParams.push(docId);
+      }
       const total = db.prepare(`SELECT COUNT(*) AS total FROM run_chunks_fts
-        JOIN run_chunks c ON c.rowid = run_chunks_fts.rowid WHERE ${where}`).get(match, runId).total;
+        JOIN run_chunks c ON c.rowid = run_chunks_fts.rowid WHERE ${where}`).get(...ftsParams).total;
       const rows = db.prepare(`SELECT c.chunk_id, c.doc_id, c.file_name, c.case_number, c.source_entry_index,
         c.page_numbers_json, c.start_index, c.end_index, c.text, c.normalized_text,
         snippet(run_chunks_fts, 0, '<mark>', '</mark>', '…', 18) AS snippet,
         bm25(run_chunks_fts) AS rank
         FROM run_chunks_fts JOIN run_chunks c ON c.rowid = run_chunks_fts.rowid
         WHERE ${where} ORDER BY rank ASC, c.rowid ASC LIMIT ? OFFSET ?`)
-        .all(match, runId, limit, offset)
+        .all(...ftsParams, limit, offset)
         .map((row) => ({
           chunkId: row.chunk_id,
           docId: row.doc_id,
@@ -1553,4 +1731,6 @@ module.exports = {
   createSqliteStore,
   DEFAULT_DATA_DIR,
   SCHEMA_SQL,
+  normalizeCroatianForFts,
+  buildFtsMatchQuery,
 };

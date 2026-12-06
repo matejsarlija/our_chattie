@@ -144,6 +144,14 @@ describe('Section 4.10 run & change-detection helpers', () => {
       expect.objectContaining({ method: 'GET' }),
     );
 
+    mockOk({ chunks: [], total: 0 });
+    const controller = new AbortController();
+    await searchRunChunks('r1', { docId: 'doc-123', limit: 1, signal: controller.signal });
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      '/api/analysis/runs/r1/chunks?docId=doc-123&limit=1',
+      expect.objectContaining({ method: 'GET', signal: controller.signal }),
+    );
+
     mockOk({ id: 'c1', text: 'izvadak' });
     await getRunChunk('r1', 'chunk/1');
     expect(global.fetch).toHaveBeenLastCalledWith(

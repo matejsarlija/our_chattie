@@ -17,6 +17,9 @@ function boundStr(value, maxChars) {
 }
 
 function mapProcessedCase(processedCase, { omitAnalysis = false } = {}) {
+    const rawFiles = Array.isArray(processedCase?.files)
+        ? processedCase.files.map((file) => ({ url: file.url, text: file.text }))
+        : [];
     return {
         caseResult: {
             title: processedCase?.caseResult?.title,
@@ -27,13 +30,12 @@ function mapProcessedCase(processedCase, { omitAnalysis = false } = {}) {
             entryDisplayId: deriveEntryDisplayId(processedCase?.caseResult?.detailLink),
             participants: processedCase?.caseResult?.participants,
         },
-        files: Array.isArray(processedCase?.files)
-            ? processedCase.files.map((file) => ({ url: file.url, text: file.text }))
-            : [],
+        files: rawFiles.length > 60 ? rawFiles.slice(0, 60) : rawFiles,
+        ...(rawFiles.length > 60 ? { filesCount: rawFiles.length } : {}),
         ...(omitAnalysis ? {} : {
             analysis: {
                 individualAnalyses: Array.isArray(processedCase?.analysis?.individualAnalyses)
-                    ? processedCase.analysis.individualAnalyses.map((item) => ({
+                    ? processedCase.analysis.individualAnalyses.slice(0, 60).map((item) => ({
                         fileName: item.text,
                         error: item.error,
                         ...(item.docId !== undefined ? { docId: item.docId } : {}),
@@ -82,6 +84,7 @@ function slimFlowEntryForArtifact(entry) {
         canonicalPartyId: entry.canonicalPartyId ?? null,
         assetType: entry.assetType ?? null,
         description: boundStr(entry.description, 200),
+        quote: boundStr(entry.quote, 220),
         value: entry.value ?? null,
         valueEur: entry.valueEur ?? null,
         sourceAmount: entry.sourceAmount ?? null,
@@ -91,6 +94,9 @@ function slimFlowEntryForArtifact(entry) {
         date: entry.date ?? null,
         direction: entry.direction ?? null,
         eventType: entry.eventType ?? null,
+        valueRole: entry.valueRole ?? null,
+        payerName: entry.payerName ?? null,
+        recipientName: entry.recipientName ?? null,
         transferor: entry.transferor ?? null,
         transferee: entry.transferee ?? null,
         isplatniRed: entry.isplatniRed ?? null,
@@ -122,9 +128,66 @@ function slimConflictForArtifact(c) {
     return {
         finding: boundStr(c.finding, 300),
         reason: boundStr(c.reason, 300),
-        sources: Array.isArray(c.sources) ? c.sources.slice(0, 8) : [],
+        sources: Array.isArray(c.sources)
+            ? c.sources.slice(0, 6).map((s) => (
+                typeof s === 'object' && s !== null
+                    ? {
+                        id: s.id ?? null,
+                        docId: s.docId ?? null,
+                        fileName: boundStr(s.fileName, 140),
+                        sourceEntryIndex: s.sourceEntryIndex ?? null,
+                        sourceChunkId: s.sourceChunkId ?? null,
+                    }
+                    : s
+            ))
+            : [],
         source: c.source ?? 'reconciliation',
         kind: c.kind ?? 'arithmetic',
+    };
+}
+
+function slimPartyForArtifact(party) {
+    if (!party || typeof party !== 'object') return party;
+    return {
+        canonicalPartyId: party.canonicalPartyId ?? party.partyId ?? null,
+        ...(party.canonicalName !== undefined ? { canonicalName: boundStr(party.canonicalName, 160) } : {}),
+        ...(party.name !== undefined ? { name: boundStr(party.name, 160) } : {}),
+        oib: party.oib ?? null,
+        roles: Array.isArray(party.roles) ? party.roles.slice(0, 6) : [],
+        aliases: Array.isArray(party.aliases) ? party.aliases.slice(0, 4).map((a) => boundStr(a, 120)) : [],
+        activeClaimTotalEur: party.activeClaimTotalEur ?? 0,
+        factCount: party.factCount ?? 0,
+    };
+}
+
+function slimSupersessionForArtifact(graph) {
+    if (!graph || typeof graph !== 'object') return graph;
+    const activeFrontier = Array.isArray(graph.activeFrontierDocIds) ? graph.activeFrontierDocIds : [];
+    const edges = Array.isArray(graph.edges) ? graph.edges : [];
+    const diffs = Array.isArray(graph.revisionDiffs) ? graph.revisionDiffs : [];
+    const currentState = Array.isArray(graph.currentState) ? graph.currentState : [];
+    return {
+        activeFrontierCount: activeFrontier.length,
+        activeFrontierDocIds: activeFrontier.slice(0, 60),
+        edgeCount: edges.length,
+        edges: edges.slice(0, 25),
+        revisionDiffCount: diffs.length,
+        revisionDiffs: diffs.slice(0, 20).map((diff) => ({
+            ...diff,
+            summary: boundStr(diff?.summary, 180),
+        })),
+        currentStateCount: currentState.length,
+        currentState: currentState.slice(0, 25),
+    };
+}
+
+function slimProceduralOutcomesForArtifact(outcomes) {
+    if (!outcomes || typeof outcomes !== 'object') return outcomes;
+    const milestoneEvents = Array.isArray(outcomes.milestoneEvents) ? outcomes.milestoneEvents : [];
+    return {
+        ...outcomes,
+        milestoneEventsCount: milestoneEvents.length,
+        milestoneEvents: milestoneEvents.slice(0, 25),
     };
 }
 
@@ -253,6 +316,8 @@ function mapClusterEvidencePackage(pkg) {
         sourceDocuments,
         coverage,
         creditorDigest,
+        supersessionGraph,
+        proceduralOutcomes,
         ...rest
     } = pkg;
     const mapped = { ...rest };
@@ -324,7 +389,13 @@ function mapClusterEvidencePackage(pkg) {
     }
     if (coverage !== undefined) mapped.coverage = mapCoverageForArtifact(coverage);
     if (Array.isArray(canonicalParties)) {
-        mapped.canonicalParties = canonicalParties.slice(0, MAX_ARTIFACT_PARTIES);
+        mapped.canonicalParties = canonicalParties.slice(0, MAX_ARTIFACT_PARTIES).map(slimPartyForArtifact);
+    }
+    if (supersessionGraph !== undefined) {
+        mapped.supersessionGraph = slimSupersessionForArtifact(supersessionGraph);
+    }
+    if (proceduralOutcomes !== undefined) {
+        mapped.proceduralOutcomes = slimProceduralOutcomesForArtifact(proceduralOutcomes);
     }
     if (flows !== undefined) {
         mapped.flows = slimFlowsForArtifact(flows);
@@ -403,7 +474,7 @@ function buildCourtAnalysisPayload(finalResult) {
         usage: finalResult?.usage || null,
     };
     const canonicalParties = finalResult?.canonicalParties || evidencePackage?.canonicalParties;
-    if (Array.isArray(canonicalParties)) mapped.canonicalParties = canonicalParties.slice(0, MAX_ARTIFACT_PARTIES);
+    if (Array.isArray(canonicalParties)) mapped.canonicalParties = canonicalParties.slice(0, MAX_ARTIFACT_PARTIES).map(slimPartyForArtifact);
     const creditorDigest = finalResult?.creditorDigest || evidencePackage?.creditorDigest || finalResult?.report?.meta?.creditorDigest;
     if (creditorDigest) mapped.creditorDigest = mapCreditorDigest(creditorDigest);
     return mapped;

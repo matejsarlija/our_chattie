@@ -1,10 +1,11 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { useEvidenceDrawer } from '../../../hooks/useEvidenceDrawer';
 import EvidenceDrawer from '../EvidenceDrawer';
-import { getRunChunk } from '../../../lib/apiClient';
+import { getRunChunk, searchRunChunks } from '../../../lib/apiClient';
 
 vi.mock('../../../lib/apiClient', () => ({
   getRunChunk: vi.fn(),
+  searchRunChunks: vi.fn(),
 }));
 
 describe('useEvidenceDrawer', () => {
@@ -68,6 +69,63 @@ describe('useEvidenceDrawer', () => {
       await result.current.openEvidence({ chunkId: 'missing-1', fileName: 'Missing.pdf' });
     });
     expect(result.current.error).toMatch(/nije pronađen/i);
+  });
+
+  test('falls back to searchRunChunks({ docId }) -> getRunChunk when chunkId is omitted and caches both keys', async () => {
+    searchRunChunks.mockResolvedValueOnce({
+      chunks: [{ chunkId: 'c-doc-1' }],
+      total: 1,
+    });
+    getRunChunk.mockResolvedValueOnce({
+      id: 'c-doc-1',
+      fileName: 'Rjesenje.pdf',
+      text: 'Sadržaj prvog isječka dokumenta.',
+    });
+
+    const { result } = renderHook(() => useEvidenceDrawer('run-1'));
+
+    await act(async () => {
+      await result.current.openEvidence({ docId: 'doc-42', fileName: 'Rjesenje.pdf' });
+    });
+
+    expect(searchRunChunks).toHaveBeenCalledWith(
+      'run-1',
+      expect.objectContaining({ docId: 'doc-42', limit: 1, signal: expect.any(AbortSignal) }),
+    );
+    expect(getRunChunk).toHaveBeenCalledWith(
+      'run-1',
+      'c-doc-1',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(result.current.chunk?.id).toBe('c-doc-1');
+    expect(result.current.error).toBe('');
+
+    // Reopening by docId uses `${runId}:doc:${docId}` cache
+    await act(async () => {
+      await result.current.openEvidence({ docId: 'doc-42' });
+    });
+    expect(searchRunChunks).toHaveBeenCalledTimes(1);
+    expect(getRunChunk).toHaveBeenCalledTimes(1);
+
+    // Reopening by resolved chunkId uses `${runId}:${firstChunkId}` cache
+    await act(async () => {
+      await result.current.openEvidence({ chunkId: 'c-doc-1' });
+    });
+    expect(getRunChunk).toHaveBeenCalledTimes(1);
+  });
+
+  test('shows not-found error when searchRunChunks finds no chunk for docId', async () => {
+    searchRunChunks.mockResolvedValueOnce({ chunks: [], total: 0 });
+
+    const { result } = renderHook(() => useEvidenceDrawer('run-1'));
+
+    await act(async () => {
+      await result.current.openEvidence({ docId: 'doc-empty' });
+    });
+
+    expect(getRunChunk).not.toHaveBeenCalled();
+    expect(result.current.chunk).toBeNull();
+    expect(result.current.error).toBe('Izvorni isječak dokumenta nije pronađen.');
   });
 });
 

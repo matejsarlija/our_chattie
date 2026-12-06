@@ -2,10 +2,28 @@ import React, { useState } from 'react';
 
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
 
+const isOpaqueHash = (value) => typeof value === 'string' && /^[a-f0-9]{24,64}$/i.test(value.trim());
+
 const formatCitationLine = (citation) => {
   const chunks = [];
-  if (citation.source) chunks.push(String(citation.source));
-  if (citation.fileName) chunks.push(String(citation.fileName));
+  const rawSource = citation.source ? String(citation.source).trim() : '';
+  const hasFileName = Boolean(citation.fileName && String(citation.fileName).trim());
+  const hasLocationOrPage = Boolean(
+    citation.page
+    || citation.pageNumber
+    || (citation.location && String(citation.location).trim()),
+  );
+
+  if (rawSource) {
+    if (isOpaqueHash(rawSource)) {
+      if (!hasFileName && !hasLocationOrPage) {
+        chunks.push(rawSource.slice(0, 8));
+      }
+    } else {
+      chunks.push(rawSource);
+    }
+  }
+  if (hasFileName) chunks.push(String(citation.fileName));
 
   if (citation.page || citation.pageNumber) {
     const page = citation.page || citation.pageNumber;

@@ -9,6 +9,7 @@ const {
     selectOcrPages,
     transcribeDocumentViaStageT,
     resetOcrPageCacheForTests,
+    isMistralFilesBalanceExhausted,
     GEMMA_RASTER_MODEL,
 } = require('../court-analysis/extraction/ocrRouter');
 
@@ -174,6 +175,19 @@ describe('Stage T ocrRouter', () => {
         expect(result.text.indexOf('Digital str 1')).toBeLessThan(result.text.indexOf('Digital str 3'));
         expect(result.text.indexOf('Digital str 3')).toBeLessThan(result.text.indexOf('OCR str 4'));
         expect(result.text.indexOf('OCR str 4')).toBeLessThan(result.text.indexOf('OCR str 12'));
+
+        // Warm rerun on hybrid_mixed hits whole-document SQLite ocr_transcripts cache at $0
+        const warm = await transcribeDocumentViaStageT({
+            preflightDoc,
+            sqliteStore,
+            clients: { mistralOcr },
+        });
+        expect(mistralOcr).toHaveBeenCalledTimes(1);
+        expect(warm.fromCache).toBe(true);
+        expect(warm.method).toBe('hybrid');
+        expect(warm.ocrEngine).toBe(result.ocrEngine);
+        expect(warm.pages).toBe(12);
+        expect(warm.text).toBe(result.text);
     });
     test('reuses a SimHash-matched re-filed page without invoking OCR', async () => {
         const { computePageSimHash } = require('../court-analysis/extraction/pageSimHash');
@@ -312,5 +326,85 @@ describe('Stage T ocrRouter', () => {
         expect(creditLatch.isTripped()).toBe(true);
         expect(gemmaRaster).not.toHaveBeenCalled();
         expect(geminiRaster).not.toHaveBeenCalled();
+    });
+
+    test('latches mistralFilesBalanceExhausted across subsequent docs without tripping creditLatch', async () => {
+        const pdfDoc1 = await PDFDocument.create();
+        pdfDoc1.addPage([200, 300]);
+        const pdfPath1 = path.join(tmpDir, 'balance-doc1.pdf');
+        fs.writeFileSync(pdfPath1, Buffer.from(await pdfDoc1.save()));
+
+        const pdfDoc2 = await PDFDocument.create();
+        pdfDoc2.addPage([200, 300]);
+        pdfDoc2.addPage([200, 300]);
+        const pdfPath2 = path.join(tmpDir, 'balance-doc2.pdf');
+        fs.writeFileSync(pdfPath2, Buffer.from(await pdfDoc2.save()));
+
+        const balanceError = Object.assign(new Error('Insufficient balance for files on OpenRouter'), { status: 402 });
+        const mistralOcr = jest.fn().mockRejectedValue(balanceError);
+        const gemmaRaster = jest.fn(async (messages) => {
+            const imageCount = messages[0].content.filter((part) => part.type === 'image_url').length;
+            if (imageCount === 1) {
+                return {
+                    content: 'Gemma doc1 page 1',
+                    response_metadata: { model: GEMMA_RASTER_MODEL, finish_reason: 'stop' },
+                };
+            }
+            return {
+                content: '=== STRANICA 1 ===\nGemma doc2 page 1\n=== STRANICA 2 ===\nGemma doc2 page 2',
+                response_metadata: { model: GEMMA_RASTER_MODEL, finish_reason: 'stop' },
+            };
+        });
+        const mockWorkerPool = {
+            run: jest.fn(async (_type, payload) => payload.pageNumbers.map((pageNumber) => ({
+                pageNumber,
+                buffer: Buffer.from(`jpeg-${pageNumber}`),
+            }))),
+        };
+        const { createCreditExhaustedLatch } = require('../llm/creditLatch');
+        const creditLatch = createCreditExhaustedLatch();
+
+        const res1 = await transcribeDocumentViaStageT({
+            preflightDoc: {
+                filePath: pdfPath1,
+                fileName: 'balance-doc1.pdf',
+                docClass: 'scanned_full',
+                pageCount: 1,
+                ocrPages: [1],
+                pageAnalyses: [],
+            },
+            sqliteStore,
+            workerPool: mockWorkerPool,
+            creditLatch,
+            clients: { mistralOcr, gemmaRaster },
+        });
+
+        expect(mistralOcr).toHaveBeenCalledTimes(1);
+        expect(isMistralFilesBalanceExhausted()).toBe(true);
+        expect(creditLatch.isTripped()).toBe(false);
+        expect(res1.ocrEngine).toBe('gemma-raster');
+        expect(res1.text).toContain('Gemma doc1 page 1');
+
+        const res2 = await transcribeDocumentViaStageT({
+            preflightDoc: {
+                filePath: pdfPath2,
+                fileName: 'balance-doc2.pdf',
+                docClass: 'scanned_full',
+                pageCount: 2,
+                ocrPages: [1, 2],
+                pageAnalyses: [],
+            },
+            sqliteStore,
+            workerPool: mockWorkerPool,
+            creditLatch,
+            clients: { mistralOcr, gemmaRaster },
+        });
+
+        // Mistral OCR must NOT be retried on subsequent docs once latched
+        expect(mistralOcr).toHaveBeenCalledTimes(1);
+        expect(creditLatch.isTripped()).toBe(false);
+        expect(res2.ocrEngine).toBe('gemma-raster');
+        expect(res2.text).toContain('Gemma doc2 page 1');
+        expect(res2.text).toContain('Gemma doc2 page 2');
     });
 });

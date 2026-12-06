@@ -47,8 +47,50 @@ describe('LiveRunControlBar', () => {
     expect(screen.getByText('3')).toBeInTheDocument();
     expect(screen.getByText('12')).toBeInTheDocument();
     expect(screen.getByTestId('lane-progress-grid')).toBeInTheDocument();
-    expect(screen.getByText('1/3 · 4/12 str.')).toBeInTheDocument();
+    expect(screen.getByText('1/3 dok. · 4/12 str.')).toBeInTheDocument();
     expect(screen.getByText('2/7 (1✗)')).toBeInTheDocument();
+  });
+
+  test('keeps OCR lane document denominator stable when stranica unit events arrive without docsDone', () => {
+    const { rerender } = render(
+      <LiveRunControlBar
+        isRunning
+        run={{ id: 'run-1', status: 'running' }}
+        lanes={{
+          ocr: { done: 266, total: 283, unit: 'dokument', failed: 0 },
+        }}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('266/283 dok.')).toBeInTheDocument();
+
+    rerender(
+      <LiveRunControlBar
+        isRunning
+        run={{ id: 'run-1', status: 'running' }}
+        lanes={{
+          ocr: { done: 30, total: 48, unit: 'stranica', docsDone: 266, docsTotal: 283, pagesDone: 30, pagesTotal: 48, failed: 0 },
+        }}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('266/283 dok. · 30/48 str.')).toBeInTheDocument();
+
+    rerender(
+      <LiveRunControlBar
+        isRunning
+        run={{ id: 'run-1', status: 'running' }}
+        lanes={{
+          ocr: { done: 30, total: 48, unit: 'stranica', failed: 0 },
+        }}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('30/48 str.')).toBeInTheDocument();
+    expect(screen.queryByText(/30\/48 dok\./)).not.toBeInTheDocument();
   });
 
   test('confirms cancel and handles 409 Conflict gracefully', async () => {

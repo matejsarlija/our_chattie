@@ -7,7 +7,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import AnalysisRunDetailPage from '../AnalysisRunDetailPage';
 import { useAnalysisRunDetail } from '../../../hooks/useAnalysisRunDetail';
 import { useAnalysisEvents } from '../../../hooks/useAnalysisEvents';
-import { retryAnalysisReport } from '../../../lib/apiClient';
+import { retryAnalysisReport, getRunParties } from '../../../lib/apiClient';
 
 vi.mock('../../../hooks/useAnalysisRunDetail', () => ({
   useAnalysisRunDetail: vi.fn(),
@@ -1211,6 +1211,7 @@ describe('AnalysisRunDetailPage report retry', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    window.history.replaceState({}, '', '/dashboard/runs/run-1');
     useAnalysisEvents.mockReturnValue({
       timeline: [],
       stages: [],
@@ -1336,5 +1337,178 @@ describe('AnalysisRunDetailPage report retry', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ispis sažetka' }));
     expect(printSpy).toHaveBeenCalledTimes(1);
     printSpy.mockRestore();
+  });
+
+  test('offers report retry for discovery_only scope runs', () => {
+    mockDetail({
+      ...baseRun,
+      status: 'partial',
+      result_json: {
+        ...baseRun.result_json,
+        report: {
+          narrative: 'Samo otkrivanje.',
+          findings: [],
+          meta: {
+            scope: { analysisStatus: 'discovery_only' },
+          },
+        },
+      },
+    });
+    render(<AnalysisRunDetailPage />);
+
+    expect(screen.getByRole('button', { name: 'Ponovi izradu izvještaja' })).toBeInTheDocument();
+  });
+
+  test('hides report retry for errored runs with 0 analyzed documents and no fallback report', () => {
+    mockDetail({
+      ...baseRun,
+      status: 'error',
+      error: 'Preuzimanje dokumenata nije uspjelo.',
+      result_json: {
+        ...baseRun.result_json,
+        processedCases: [
+          {
+            groupMetadata: { selectedForReasoning: true },
+            analysis: { coverage: { analyzed: 0, failed: 3, total: 3 } },
+          },
+        ],
+        report: null,
+      },
+    });
+    render(<AnalysisRunDetailPage />);
+
+    expect(screen.queryByRole('button', { name: 'Ponovi izradu izvještaja' })).not.toBeInTheDocument();
+  });
+
+  test('offers report retry for errored runs when at least 1 document was analyzed', () => {
+    mockDetail({
+      ...baseRun,
+      status: 'error',
+      error: 'Sinteza izvještaja nije uspjela.',
+      result_json: {
+        ...baseRun.result_json,
+        processedCases: [
+          {
+            groupMetadata: { selectedForReasoning: true },
+            analysis: { coverage: { analyzed: 2, failed: 1, total: 3 } },
+          },
+        ],
+        report: null,
+      },
+    });
+    render(<AnalysisRunDetailPage />);
+
+    expect(screen.getByRole('button', { name: 'Ponovi izradu izvještaja' })).toBeInTheDocument();
+  });
+
+  test('uses SQLite /parties total on Tab 2 badge and full factLedgerCount on Tab 3 badge', async () => {
+    getRunParties.mockResolvedValue({
+      parties: [
+        {
+          partyId: 'oib:11111111111',
+          canonicalName: 'Puni Vjerovnik d.o.o.',
+          oib: '11111111111',
+          roles: ['vjerovnik'],
+          aliases: ['Puni Vjerovnik d.o.o.'],
+          activeClaimTotalEur: 9000,
+          factCount: 5,
+        },
+      ],
+      total: 1296,
+    });
+
+    mockDetail({
+      ...baseRun,
+      result_json: {
+        ...baseRun.result_json,
+        canonicalParties: Array.from({ length: 60 }, (_, idx) => ({
+          canonicalPartyId: `p-${idx}`,
+          name: `Preview Stranka ${idx}`,
+          roles: ['vjerovnik'],
+        })),
+        clusterEvidencePackage: {
+          clusterId: 'ST-2/2013',
+          factLedgerCount: 412,
+          flows: {
+            count: 310,
+            entries: Array.from({ length: 25 }, (_, idx) => ({
+              id: `flow-${idx}`,
+              kind: 'amount',
+              description: `Stavka ${idx}`,
+              amountEur: 100,
+              grounded: true,
+            })),
+          },
+        },
+      },
+    });
+
+    render(<AnalysisRunDetailPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /Stranke i vjerovnici\s*1296/i })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('tab', { name: /Tražbine i imovina\s*412/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Stranke i vjerovnici/i }));
+    expect(screen.getByText('Puni Vjerovnik d.o.o.')).toBeInTheDocument();
+    expect(screen.queryByText('Preview Stranka 0')).not.toBeInTheDocument();
+  });
+
+  test('falls back to canonicalParties.length on Tab 2 badge and flows.count on Tab 3 badge', () => {
+    getRunParties.mockResolvedValue({ parties: [], total: 0 });
+    mockDetail({
+      ...baseRun,
+      result_json: {
+        ...baseRun.result_json,
+        canonicalParties: [
+          { canonicalPartyId: 'p-1', name: 'Mock Stranka 1', roles: ['dužnik'] },
+          { canonicalPartyId: 'p-2', name: 'Mock Stranka 2', roles: ['vjerovnik'] },
+        ],
+        clusterEvidencePackage: {
+          clusterId: 'ST-2/2013',
+          flows: {
+            count: 84,
+            entries: [{ id: 'flow-1', kind: 'amount', description: 'Stavka 1', amountEur: 50 }],
+          },
+        },
+      },
+    });
+
+    render(<AnalysisRunDetailPage />);
+
+    expect(screen.getByRole('tab', { name: /Stranke i vjerovnici\s*2/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Tražbine i imovina\s*84/i })).toBeInTheDocument();
+  });
+
+  test('displays skippedNoise separately from failed files in coverage banner', () => {
+    mockDetail({
+      ...baseRun,
+      result_json: {
+        ...baseRun.result_json,
+        processedCases: [
+          {
+            groupMetadata: { selectedForReasoning: true },
+            analysis: {
+              coverage: {
+                analyzed: 740,
+                skippedNoise: 12,
+                skippedNoiseFiles: [{ fileName: 'Potvrda_dostave.pdf', docId: 'doc-noise-1', reason: 'Prilog bez sadržaja' }],
+                failed: 1,
+                failedFiles: [{ fileName: 'Osteceni.pdf', docId: 'doc-fail-1', reason: 'Nečitljiv PDF' }],
+                total: 753,
+                coverageRatio: 1,
+              },
+            },
+          },
+        ],
+      },
+    });
+
+    render(<AnalysisRunDetailPage />);
+
+    expect(screen.getByText(/740 od 753 dokumenata · 12 preskočeno priloga · 1 nije uspjelo/)).toBeInTheDocument();
+    expect(screen.getByText('Preskočeni prilozi (1)')).toBeInTheDocument();
+    expect(screen.getByText('Dokumenti koji nisu analizirani (1)')).toBeInTheDocument();
   });
 });

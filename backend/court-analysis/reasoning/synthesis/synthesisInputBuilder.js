@@ -1,5 +1,10 @@
 const { normalizeReasoningEvidence } = require('./synthesizer');
 const { normalizeText } = require('../retrieval/indexer');
+const { normalizePaymentRank } = require('../ledger/paymentRank');
+const { ACCOUNTING_TOTAL_LABEL_RE, NON_PARTY_ACCOUNT_LABEL_RE, isAccountingTotalLabel } = require('../ledger/partyRegistry');
+
+const DIGEST_NON_PARTY_FALLBACK_RE = /^(?:potra[zž]ivanj|dugoro|kratkoro|grupa\s+\d+|prihodi|rashodi|gubici|odgo[dđ]eni|dug\.|dev\.|rezerv)/i;
+const EXCLUDED_DIGEST_AMOUNT_ROLES = new Set(['total', 'subtotal', 'cost', 'fee']);
 
 // --- RLM Symbolic Case Environment synthesis budget (64,000 chars) ----------
 // 25% protected floor for ledger-driven FTS5 BM25 ground-truth excerpts (never evicted)
@@ -121,7 +126,19 @@ function truncateDigest(text, chars = DIGEST_SUMMARY_CHARS) {
 
 function buildCreditorDigest(pkg) {
     const flows = Array.isArray(pkg?.flows?.entries) ? pkg.flows.entries : [];
-    const byRank = new Map();
+    const canonicalParties = Array.isArray(pkg?.canonicalParties) ? pkg.canonicalParties : [];
+    const canonicalById = new Map();
+    for (const party of canonicalParties) {
+        if (party?.canonicalPartyId) {
+            canonicalById.set(party.canonicalPartyId, party);
+        }
+    }
+    const activeFrontier = Array.isArray(pkg?.supersessionGraph?.activeFrontierDocIds)
+        ? new Set(pkg.supersessionGraph.activeFrontierDocIds)
+        : null;
+    const queryDebtorOib = pkg?.query?.type === 'oib' && pkg?.query?.value
+        ? String(pkg.query.value).trim()
+        : null;
     const byCreditor = new Map();
     const cessionChains = Array.isArray(pkg?.reconciliation?.valueChanges)
         ? pkg.reconciliation.valueChanges.slice(0, 20).map((vc) => ({
@@ -135,33 +152,142 @@ function buildCreditorDigest(pkg) {
         : [];
 
     for (const entry of flows) {
-        if (!entry || entry.amountRole === 'total') continue;
-        const val = Number.isFinite(entry.valueEur) ? entry.valueEur : (Number.isFinite(entry.value) ? entry.value : null);
-        const rank = entry.isplatniRed || 'neklasificirano';
-        if (!byRank.has(rank)) byRank.set(rank, { isplatniRed: rank, count: 0, totalEur: 0 });
-        const rankBucket = byRank.get(rank);
-        rankBucket.count += 1;
-        if (Number.isFinite(val)) rankBucket.totalEur = Number((rankBucket.totalEur + val).toFixed(2));
+        if (!entry || EXCLUDED_DIGEST_AMOUNT_ROLES.has(entry.amountRole) || entry.direction === 'rejected') continue;
+        if (entry.kind && entry.kind !== 'amount') continue;
+        const docId = entry.docId || entry.sourceId || null;
+        if (activeFrontier && docId && !activeFrontier.has(docId)) continue;
 
-        const creditorKey = entry.canonicalPartyId || entry.transferee || entry.recipientName || entry.description || null;
-        if (creditorKey && Number.isFinite(val)) {
-            if (!byCreditor.has(creditorKey)) {
-                byCreditor.set(creditorKey, {
-                    creditor: entry.transferee || entry.recipientName || creditorKey,
-                    canonicalPartyId: entry.canonicalPartyId || null,
-                    isplatniRed: entry.isplatniRed || null,
-                    totalEur: 0,
-                    claimCount: 0,
-                });
-            }
-            const c = byCreditor.get(creditorKey);
-            c.totalEur = Number((c.totalEur + val).toFixed(2));
-            c.claimCount += 1;
+        const partyId = entry.recipientCanonicalPartyId || entry.canonicalPartyId || null;
+        const canonicalParty = partyId ? canonicalById.get(partyId) : null;
+        const canonicalName = canonicalParty ? (canonicalParty.canonicalName || canonicalParty.name || null) : null;
+        const rawPartyName = entry.recipientName || entry.transferee || null;
+        const creditorKey = partyId || rawPartyName || null;
+        if (!creditorKey) continue;
+
+        if (!partyId && (
+            isAccountingTotalLabel?.(rawPartyName)
+            || ACCOUNTING_TOTAL_LABEL_RE.test(rawPartyName || '')
+            || NON_PARTY_ACCOUNT_LABEL_RE?.test(rawPartyName || '')
+            || DIGEST_NON_PARTY_FALLBACK_RE.test(rawPartyName || '')
+        )) {
+            continue;
         }
+        if (!canonicalName && rawPartyName && (
+            ACCOUNTING_TOTAL_LABEL_RE.test(rawPartyName)
+            || NON_PARTY_ACCOUNT_LABEL_RE?.test(rawPartyName)
+        )) {
+            continue;
+        }
+        if (entry.description && (
+            ACCOUNTING_TOTAL_LABEL_RE.test(entry.description)
+            || NON_PARTY_ACCOUNT_LABEL_RE?.test(entry.description)
+        )) {
+            continue;
+        }
+
+        const entryOib = entry.recipientOib
+            || entry.transfereeOib
+            || canonicalParty?.oib
+            || (partyId && String(partyId).startsWith('oib:') ? String(partyId).slice(4) : null);
+        if (queryDebtorOib && (
+            entryOib === queryDebtorOib
+            || entry.canonicalPartyId === `oib:${queryDebtorOib}`
+            || entry.recipientCanonicalPartyId === `oib:${queryDebtorOib}`
+        )) {
+            continue;
+        }
+
+        // Exclude debtor-side receivables / asset lines where a third party is payer (not the debtor).
+        if (entry.direction === 'potraživanje') {
+            const payerIsThirdParty = queryDebtorOib && (
+                (entry.payerOib && entry.payerOib !== queryDebtorOib)
+                || (entry.payerCanonicalPartyId && entry.payerCanonicalPartyId !== `oib:${queryDebtorOib}`)
+            );
+            const looksLikeAssetLine = Boolean(
+                NON_PARTY_ACCOUNT_LABEL_RE?.test(rawPartyName || '')
+                || NON_PARTY_ACCOUNT_LABEL_RE?.test(entry.description || '')
+                || DIGEST_NON_PARTY_FALLBACK_RE.test(rawPartyName || '')
+                || DIGEST_NON_PARTY_FALLBACK_RE.test(entry.description || '')
+            );
+            if ((payerIsThirdParty && (!partyId || looksLikeAssetLine)) || (!canonicalName && looksLikeAssetLine)) {
+                continue;
+            }
+        }
+
+        const val = Number.isFinite(entry.valueEur) ? entry.valueEur : (Number.isFinite(entry.value) ? entry.value : null);
+        if (!Number.isFinite(val)) continue;
+
+        const isPaid = entry.amountRole === 'paid' || entry.eventType === 'namirenje';
+        const isClaim = !isPaid && (!entry.amountRole || entry.amountRole === 'line_item' || entry.amountRole === 'principal');
+        if (!isPaid && !isClaim) continue;
+
+        const rankInfo = normalizePaymentRank(entry.isplatniRed);
+        const rankLabel = rankInfo.label || (rankInfo.collective ? 'Niži isplatni redovi' : 'Neklasificirano');
+        const displayName = canonicalName || rawPartyName || creditorKey;
+
+        if (!byCreditor.has(creditorKey)) {
+            byCreditor.set(creditorKey, {
+                creditor: displayName,
+                canonicalPartyId: partyId,
+                oib: entryOib || null,
+                isplatniRed: rankLabel,
+                claimByDoc: new Map(),
+                paidByDoc: new Map(),
+                claimCount: 0,
+                sightingDocs: new Set(),
+            });
+        }
+        const c = byCreditor.get(creditorKey);
+        if (canonicalName && c.creditor !== canonicalName) {
+            c.creditor = canonicalName;
+        } else if (rawPartyName && (!c.creditor || c.creditor === c.canonicalPartyId || String(c.creditor).startsWith('oib:'))) {
+            c.creditor = rawPartyName;
+        }
+        if (entryOib && !c.oib) c.oib = entryOib;
+        if (rankLabel !== 'Neklasificirano' && c.isplatniRed === 'Neklasificirano') {
+            c.isplatniRed = rankLabel;
+        }
+        const docKey = docId || '__nodoc__';
+        if (isClaim) {
+            c.claimByDoc.set(docKey, (c.claimByDoc.get(docKey) || 0) + val);
+            c.claimCount += 1;
+        } else if (isPaid) {
+            c.paidByDoc.set(docKey, (c.paidByDoc.get(docKey) || 0) + val);
+        }
+        if (docId) c.sightingDocs.add(docId);
     }
 
-    const topCreditors = [...byCreditor.values()]
-        .sort((a, b) => b.totalEur - a.totalEur)
+    const byRank = new Map();
+    const creditors = [];
+    for (const c of byCreditor.values()) {
+        const totalEur = c.claimByDoc.size > 0
+            ? Number(Math.max(...c.claimByDoc.values()).toFixed(2))
+            : 0;
+        const paidEur = c.paidByDoc.size > 0
+            ? Number(Math.max(...c.paidByDoc.values()).toFixed(2))
+            : 0;
+        creditors.push({
+            creditor: c.creditor,
+            canonicalPartyId: c.canonicalPartyId,
+            oib: c.oib,
+            isplatniRed: c.isplatniRed,
+            totalEur,
+            paidEur,
+            claimCount: c.claimCount,
+            sightingDocs: c.sightingDocs.size,
+        });
+
+        if (!byRank.has(c.isplatniRed)) {
+            byRank.set(c.isplatniRed, { isplatniRed: c.isplatniRed, count: 0, totalEur: 0, paidEur: 0 });
+        }
+        const rankBucket = byRank.get(c.isplatniRed);
+        rankBucket.count += 1;
+        rankBucket.totalEur = Number((rankBucket.totalEur + totalEur).toFixed(2));
+        rankBucket.paidEur = Number((rankBucket.paidEur + paidEur).toFixed(2));
+    }
+
+    const topCreditors = creditors
+        .sort((a, b) => b.totalEur - a.totalEur || b.paidEur - a.paidEur)
         .slice(0, 25);
 
     return {
@@ -319,33 +445,44 @@ function applyBudgetTiers(claims, retrieval) {
             : claim
     ));
 
-    const totalChars = () => sized.reduce((sum, c) => sum + claimRenderedLength(c), 0);
-    if (totalChars() > SYNTHESIS_INPUT_CHAR_BUDGET) {
-        sized = sized.map((claim) => (
-            claim.digest ? { ...claim, text: truncateDigest(claim.text, 120), digest: true } : claim
-        ));
+    let total = 0;
+    let bm25Total = 0;
+    for (const claim of sized) {
+        const len = claimRenderedLength(claim);
+        total += len;
+        if (String(claim.id || '').startsWith('retrieved-')) bm25Total += len;
     }
 
-    // Evict non-BM25 claims first so the 25% BM25 floor is never evicted by flow rows.
-    const bm25Chars = () => sized
-        .filter((c) => String(c.id || '').startsWith('retrieved-'))
-        .reduce((sum, c) => sum + claimRenderedLength(c), 0);
+    if (total > SYNTHESIS_INPUT_CHAR_BUDGET) {
+        total = 0;
+        bm25Total = 0;
+        sized = sized.map((claim) => {
+            const next = claim.digest ? { ...claim, text: truncateDigest(claim.text, 120), digest: true } : claim;
+            const len = claimRenderedLength(next);
+            total += len;
+            if (String(next.id || '').startsWith('retrieved-')) bm25Total += len;
+            return next;
+        });
+    }
 
-    while (totalChars() > SYNTHESIS_INPUT_CHAR_BUDGET) {
-        const nonBm25Idx = sized.findLastIndex((c) => !String(c.id || '').startsWith('retrieved-'));
-        if (nonBm25Idx >= 0) {
-            // Prefer keeping chronological spread by dropping from dense unthreaded flow/analysis tails
-            sized.splice(nonBm25Idx, 1);
-            continue;
+    // Evict non-BM25 claims first in O(N) backward passes so the 25% BM25 floor is never evicted by flow rows.
+    if (total > SYNTHESIS_INPUT_CHAR_BUDGET) {
+        const evicted = new Set();
+        for (let i = sized.length - 1; i >= 0 && total > SYNTHESIS_INPUT_CHAR_BUDGET; i -= 1) {
+            if (String(sized[i].id || '').startsWith('retrieved-')) continue;
+            evicted.add(i);
+            total -= claimRenderedLength(sized[i]);
         }
-        if (bm25Chars() > PROTECTED_BM25_BUDGET) {
-            const lastBm25 = sized.findLastIndex((c) => String(c.id || '').startsWith('retrieved-'));
-            if (lastBm25 >= 0) {
-                sized.splice(lastBm25, 1);
-                continue;
-            }
+        for (let i = sized.length - 1; i >= 0 && total > SYNTHESIS_INPUT_CHAR_BUDGET && bm25Total > PROTECTED_BM25_BUDGET; i -= 1) {
+            if (evicted.has(i) || !String(sized[i].id || '').startsWith('retrieved-')) continue;
+            const len = claimRenderedLength(sized[i]);
+            evicted.add(i);
+            total -= len;
+            bm25Total -= len;
         }
-        break;
+        if (evicted.size > 0) {
+            sized = sized.filter((_, index) => !evicted.has(index));
+        }
     }
 
     return sized;

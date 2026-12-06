@@ -443,4 +443,55 @@ describe('buildCourtAnalysisPayload', () => {
         expect(payload.creditorDigest.topCreditors).toHaveLength(25);
         expect(payload.clusterEvidencePackage.factLedgerCount).toBe(9272);
     });
+
+    test('slims 772-doc supersessionGraph, 1350 canonicalParties, conflict sources, and processedCases.files strictly < 300 KB', () => {
+        const docs = Array.from({ length: 772 }, (_, i) => `doc-${i}`);
+        const payload = buildCourtAnalysisPayload({
+            processedCases: [{
+                caseResult: { title: 'Kerum d.o.o.', caseNumber: 'ST-2/2013' },
+                files: docs.map((d) => ({ url: `https://example.test/files/${d}`, text: `${d}.pdf`, filePath: `/tmp/${d}.pdf` })),
+            }],
+            clusterEvidencePackage: {
+                clusterId: 'ST-2/2013',
+                supersessionGraph: {
+                    activeFrontierDocIds: docs.slice(0, 500),
+                    edges: docs.slice(0, 150).map((d, i) => ({ id: `e-${i}`, fromDocId: d, toDocId: `prev-${d}`, type: 'supersedes' })),
+                    revisionDiffs: docs.slice(0, 80).map((d, i) => ({ id: `diff-${i}`, docId: d, baseDocId: `prev-${d}`, summary: 'S'.repeat(600), changeCount: 3 })),
+                    currentState: docs.slice(0, 300).map((d, i) => ({ trackKey: `track-${i}`, docId: d, activeDocIds: [d], amountRowCount: 5, propertyRowCount: 1 })),
+                },
+                canonicalParties: Array.from({ length: 1350 }, (_, i) => ({
+                    canonicalPartyId: `oib:${10000000000 + i}`,
+                    canonicalName: `Vjerovnik ${i} d.o.o.`,
+                    oib: String(10000000000 + i),
+                    roles: ['vjerovnik', 'razlucni_vjerovnik', 'stecajni_vjerovnik', 'primatelj', 'extra1', 'extra2', 'extra3'],
+                    aliases: Array.from({ length: 10 }, (__, a) => `Alias ${i}-${a} ${'A'.repeat(40)}`),
+                    activeClaimTotalEur: 1000 + i,
+                    factCount: 5,
+                })),
+                reconciliation: {
+                    conflicts: Array.from({ length: 40 }, (_, i) => ({
+                        finding: `Razlika ${i}`,
+                        reason: 'Detalji '.repeat(20),
+                        sources: Array.from({ length: 12 }, (__, s) => ({
+                            id: `src-${s}`,
+                            docId: `doc-${s}`,
+                            fileName: `Doc_${s}.pdf`,
+                            quote: 'Q'.repeat(400),
+                            raw: { huge: 'X'.repeat(500) },
+                        })),
+                    })),
+                },
+            },
+        });
+
+        const bytes = Buffer.byteLength(JSON.stringify(payload));
+        expect(bytes).toBeLessThan(300 * 1024);
+        expect(payload.processedCases[0].files).toHaveLength(60);
+        expect(payload.processedCases[0].filesCount).toBe(772);
+        expect(payload.canonicalParties).toHaveLength(60);
+        expect(payload.canonicalParties[0].aliases).toHaveLength(4);
+        expect(payload.clusterEvidencePackage.supersessionGraph.activeFrontierCount).toBe(500);
+        expect(payload.clusterEvidencePackage.supersessionGraph.activeFrontierDocIds).toHaveLength(60);
+        expect(payload.clusterEvidencePackage.reconciliation.conflicts[0].sources[0].raw).toBeUndefined();
+    });
 });

@@ -12,6 +12,7 @@ const {
     analyzeClusterDocuments,
     checkTotalVsPartsClosure,
     buildCheckpointKey,
+    buildAnalysisCoverage,
 } = require('../court-analysis/extraction/documentAnalyzer');
 
 describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_candidates', () => {
@@ -324,5 +325,250 @@ describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_c
             expect(chunk).toBeDefined();
             expect(chunk.text.slice(fact.sourceStartIndex, fact.sourceEndIndex)).toBe(fact.quote);
         }
+    });
+
+    test('deduplicates identical concurrent .html files via inFlightByHash and handles 0-segment duplicate-page docs without throwing', async () => {
+        const htmlPathA = path.join(tmpDir, 'objava-a.html');
+        const htmlPathB = path.join(tmpDir, 'objava-b.html');
+        const dupSchedPathA = path.join(tmpDir, 'diobeni-a.txt');
+        const dupSchedPathB = path.join(tmpDir, 'diobeni-b.txt');
+        const htmlContent = '<html><body><h1>Sudska objava St-2/2013</h1><p>Stečajni upravitelj predaje obračun diobe za vjerovnika Alfa d.o.o. u iznosu od 5.000,00 EUR.</p></body></html>';
+        const schedBody = Array.from({ length: 12 }, (_, idx) => `Vjerovnik ${idx + 1} d.o.o. prijavljena tražbina ${(idx + 1) * 1000},00 EUR u I. viši isplatni red.`).join('\n');
+        fs.writeFileSync(htmlPathA, htmlContent, 'utf8');
+        fs.writeFileSync(htmlPathB, htmlContent, 'utf8');
+        fs.writeFileSync(dupSchedPathA, `--- Stranica 1 ---\n${schedBody}`, 'utf8');
+        // Different contentHash (extra space) so Stage T page-SimHash duplicate masking leaves 0 analysis segments
+        fs.writeFileSync(dupSchedPathB, `--- Stranica 1 ---\n${schedBody} `, 'utf8');
+
+        const run = await sqliteStore.createAnalysisRun({ queryType: 'oib', queryValue: '66124057408', scanDepth: 'balanced' });
+        const invokeTask = jest.fn(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            return {
+                content: JSON.stringify({
+                    caseNumber: 'St-2/2013',
+                    decisionDate: '2025-02-01',
+                    summary: 'Obračun diobe.',
+                    decisionOutcome: null,
+                    documentParties: [],
+                    amounts: [],
+                    propertyFlow: [],
+                    proceduralEvents: [],
+                    citedFilingReferences: [],
+                }),
+                usage_metadata: { input_tokens: 50, output_tokens: 20, total_tokens: 70 },
+                response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.0005 } },
+            };
+        });
+
+        const htmlRes = await analyzeClusterDocuments({
+            files: [
+                { filePath: htmlPathA, text: 'objava-a.html', role: 'ruling', sourceEntryIndex: 0 },
+                { filePath: htmlPathB, text: 'objava-b.html', role: 'ruling', sourceEntryIndex: 1 },
+            ],
+            caseInfo: { participants: [] },
+            runId: run.id,
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+        expect(invokeTask).toHaveBeenCalledTimes(1);
+        expect(htmlRes.individualAnalyses[0].error).toBeUndefined();
+        expect(htmlRes.individualAnalyses[1].error).toBeUndefined();
+        expect(htmlRes.individualAnalyses[1].fromCache).toBe(true);
+
+        const schedRes = await analyzeClusterDocuments({
+            files: [
+                { filePath: dupSchedPathA, text: 'diobeni-a.txt', entryTitle: 'Diobeni popis', role: 'submission', sourceEntryIndex: 2 },
+                { filePath: dupSchedPathB, text: 'diobeni-b.txt', entryTitle: 'Diobeni popis', role: 'submission', sourceEntryIndex: 3 },
+            ],
+            caseInfo: { participants: [] },
+            runId: run.id,
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+        expect(schedRes.individualAnalyses).toHaveLength(2);
+        expect(schedRes.individualAnalyses[0].error).toBeUndefined();
+        expect(schedRes.individualAnalyses[1].error).toBeUndefined();
+        expect(schedRes.individualAnalyses[1].aiResult).toBeTruthy();
+    });
+
+    test('propagates docLane across normal, adminFastPath, duplicate, and error returns, and sets explicit degraded reasonCode', async () => {
+        const adminPath = path.join(tmpDir, 'poziv-lane.txt');
+        const normalPathA = path.join(tmpDir, 'rjesenje-a.txt');
+        const normalPathB = path.join(tmpDir, 'rjesenje-b.txt');
+        const missingPath = path.join(tmpDir, 'missing.txt');
+
+        fs.writeFileSync(adminPath, 'Poslovni broj: St-2/2013-901\nSud poziva stranke na ročište dana 01.04.2026.', 'utf8');
+        const twoSegPadding = Array.from({ length: 160 }, (_, i) => `Redak ${i + 1}: Stavka ${i + 1} EUR.`).join('\n');
+        fs.writeFileSync(normalPathA, `RJEŠENJE St-2/2013\n${twoSegPadding}`, 'utf8');
+        fs.writeFileSync(normalPathB, `RJEŠENJE St-2/2013\n${twoSegPadding}`, 'utf8');
+
+        const invokeTask = jest.fn(async (_taskType, messages) => {
+            const promptText = String(messages);
+            if (promptText.includes('(Segment 2/')) {
+                throw new Error('Synthetic segment 2 failure');
+            }
+            return {
+                content: JSON.stringify({
+                    caseNumber: 'St-2/2013',
+                    decisionDate: '2026-04-01',
+                    summary: 'Djelomično rješenje.',
+                    amounts: [
+                        { description: 'Stavka 1', amount: 100, currency: 'EUR', amountRole: 'line_item', quote: 'Redak 1: Stavka 1 EUR.' },
+                        { description: 'Stavka 2', amount: 200, currency: 'EUR', amountRole: 'line_item', quote: 'Redak 2: Stavka 2 EUR.' },
+                        { description: 'UKUPNO', amount: 900, currency: 'EUR', amountRole: 'total', quote: 'Redak 3: Stavka 3 EUR.' },
+                    ],
+                }),
+                usage_metadata: { input_tokens: 60, output_tokens: 30, total_tokens: 90 },
+                response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.001 } },
+            };
+        });
+
+        const result = await analyzeClusterDocuments({
+            files: [
+                { filePath: adminPath, text: 'Poziv na ročište.txt', role: 'admin', sourceEntryIndex: 0 },
+                { filePath: normalPathA, text: 'Rješenje-A.txt', entryTitle: 'Rješenje', sourceEntryIndex: 1 },
+                { filePath: normalPathB, text: 'Rješenje-B.txt', entryTitle: 'Rješenje', sourceEntryIndex: 2 },
+                { filePath: missingPath, text: 'Rješenje-missing.txt', entryTitle: 'Rješenje', sourceEntryIndex: 3 },
+            ],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+
+        const [adminItem, normalItem, dupItem, errItem] = result.individualAnalyses;
+        expect(adminItem.docLane).toBe(DOC_LANES.ADMIN_NOTICE);
+        expect(normalItem.docLane).toBe(DOC_LANES.COURT_RULING);
+        expect(normalItem.degraded).toBe(true);
+        expect(normalItem.reasonCode).toBe('chunk-failures');
+        expect(dupItem.docLane).toBe(DOC_LANES.COURT_RULING);
+        expect(dupItem.fromCache).toBe(true);
+        expect(dupItem.reasonCode).toBeUndefined();
+        expect(errItem.docLane).toBe(DOC_LANES.COURT_RULING);
+        expect(errItem.aiResult).toBeNull();
+
+        expect(result.sourceDocuments.every((doc) => Boolean(doc.docLane))).toBe(true);
+
+        // Also verify closure-mismatch reasonCode when no chunk failures occurred
+        const closureCov = buildAnalysisCoverage([
+            { text: 'ok.txt', aiResult: { summary: 'ok' }, docLane: DOC_LANES.COURT_RULING },
+            { text: 'noise.txt', aiResult: null, reasonCode: 'skipped-noise', skippedNoise: true, docLane: DOC_LANES.NOISE_ATTACHMENT },
+            { text: 'fail.txt', aiResult: null, reasonCode: 'file-not-found', error: 'missing', docLane: DOC_LANES.CONTRACT_OR_SUBSTANTIVE_FILING },
+        ]);
+        expect(closureCov).toMatchObject({
+            analyzed: 1,
+            skippedNoise: 1,
+            failed: 1,
+            total: 3,
+        });
+        expect(closureCov.failedFiles).toHaveLength(1);
+        expect(closureCov.skippedNoiseFiles).toHaveLength(1);
+    });
+
+    test('sets reasonCode=closure-mismatch on degraded document when closureGaps occur without chunkFailures', async () => {
+        const closurePath = path.join(tmpDir, 'closure.txt');
+        fs.writeFileSync(closurePath, 'Ugovor o prodaji nekretnine.\nStavka 1: 100 EUR\nStavka 2: 200 EUR\nUKUPNO: 1000 EUR.', 'utf8');
+
+        const invokeTask = jest.fn(async () => ({
+            content: JSON.stringify({
+                caseNumber: 'St-2/2013',
+                summary: 'Ugovor.',
+                amounts: [
+                    { description: 'Stavka 1', amount: 100, currency: 'EUR', amountRole: 'line_item', quote: 'Stavka 1: 100 EUR' },
+                    { description: 'Stavka 2', amount: 200, currency: 'EUR', amountRole: 'line_item', quote: 'Stavka 2: 200 EUR' },
+                    { description: 'UKUPNO', amount: 1000, currency: 'EUR', amountRole: 'total', quote: 'UKUPNO: 1000 EUR.' },
+                ],
+            }),
+            usage_metadata: { input_tokens: 40, output_tokens: 25, total_tokens: 65 },
+            response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.0005 } },
+        }));
+
+        const res = await analyzeClusterDocuments({
+            files: [{ filePath: closurePath, text: 'closure.txt', sourceEntryIndex: 0 }],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+
+        expect(res.individualAnalyses[0].degraded).toBe(true);
+        expect(res.individualAnalyses[0].reasonCode).toBe('closure-mismatch');
+        expect(res.sourceDocuments[0].reasonCode).toBe('closure-mismatch');
+    });
+
+    test('extracts standalone .jpg attachments via TranscribePage raster OCR and records scanned_image metadata', async () => {
+        const jpgPath = path.join(tmpDir, 'racun-prilog.jpg');
+        // Minimal valid JPEG SOI + APP0 + EOI bytes
+        fs.writeFileSync(jpgPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]));
+
+        const invokeTask = jest.fn(async (taskType, messages) => {
+            if (taskType === 'TranscribePage') {
+                const imgPart = messages[0].content.find((part) => part.type === 'image_url');
+                expect(imgPart.image_url.url).toMatch(/^data:image\/jpeg;base64,/);
+                return {
+                    content: 'Poslovni broj: St-2/2013\nRačun br. 44/2026 za troškove stečajnog postupka: 500,00 EUR.',
+                    response_metadata: { model: 'google/gemma-4-31b-it', finish_reason: 'stop' },
+                };
+            }
+            return {
+                content: JSON.stringify({
+                    caseNumber: 'St-2/2013',
+                    decisionDate: '2026-04-01',
+                    summary: 'Račun za troškove postupka 500,00 EUR.',
+                    amounts: [
+                        {
+                            description: 'Troškovi stečajnog postupka',
+                            amount: 500,
+                            currency: 'EUR',
+                            amountRole: 'line_item',
+                            quote: 'Račun br. 44/2026 za troškove stečajnog postupka: 500,00 EUR.',
+                        },
+                    ],
+                }),
+                usage_metadata: { input_tokens: 60, output_tokens: 30, total_tokens: 90 },
+                response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.001 } },
+            };
+        });
+
+        const first = await analyzeClusterDocuments({
+            files: [{ filePath: jpgPath, text: 'racun-prilog.jpg', entryTitle: 'Račun', sourceEntryIndex: 0 }],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+
+        expect(invokeTask).toHaveBeenCalledWith(
+            'TranscribePage',
+            expect.any(Array),
+            expect.objectContaining({ segmentId: 'page-1' }),
+        );
+        expect(first.coverage.analyzed).toBe(1);
+        expect(first.coverage.failed).toBe(0);
+        expect(first.individualAnalyses[0]).toMatchObject({
+            docClass: 'scanned_image',
+            pageCount: 1,
+            ocrEngine: 'gemma-raster',
+            docLane: DOC_LANES.CONTRACT_OR_SUBSTANTIVE_FILING,
+        });
+        expect(first.individualAnalyses[0].aiResult.amounts[0]).toMatchObject({
+            amount: 500,
+            grounded: true,
+        });
+        expect(first.sourceDocuments[0]).toMatchObject({
+            docClass: 'scanned_image',
+            pageCount: 1,
+            ocrEngine: 'gemma-raster',
+            docLane: DOC_LANES.CONTRACT_OR_SUBSTANTIVE_FILING,
+        });
+
+        // Warm rerun hits SQLite OCR + segment caches without calling invokeTask again
+        const callsAfterFirst = invokeTask.mock.calls.length;
+        const second = await analyzeClusterDocuments({
+            files: [{ filePath: jpgPath, text: 'racun-prilog.jpg', entryTitle: 'Račun', sourceEntryIndex: 0 }],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+        expect(invokeTask).toHaveBeenCalledTimes(callsAfterFirst);
+        expect(second.individualAnalyses[0].fromCache).toBe(true);
+        expect(second.individualAnalyses[0].docClass).toBe('scanned_image');
     });
 });

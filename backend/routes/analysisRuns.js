@@ -155,6 +155,7 @@ function createAnalysisRunsRouter({ analysisStore, readLimiter, writeLimiter, ru
       const result = await analysisStore.searchRunChunks({
         runId: req.params.id,
         query: req.query.q,
+        docId: req.query.docId || undefined,
         limit,
         offset,
       });

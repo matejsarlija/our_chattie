@@ -22,6 +22,7 @@
 
 const { normalizeText } = require('../retrieval/indexer');
 const { reconcileTrazbinaLifecycle, formatValue } = require('./propertyFlow');
+const { ACCOUNTING_TOTAL_LABEL_RE } = require('./partyRegistry');
 
 const DIVERGENCE_RATIO_THRESHOLD = 1.05;
 // Description keys shorter than this are too generic to group safely
@@ -179,6 +180,7 @@ function dedupeQuestions(openQuestions) {
 // coincidentally 7.5× pair of genuine EUR figures still flags.
 const DUAL_RATE = 7.5345;
 const DUAL_REL_TOL = 0.002;
+const HRK_EUR_PAIR_TOL = 0.015;
 
 function sameFigureRatio(values) {
     const finite = (Array.isArray(values) ? values : []).filter((v) => Number.isFinite(v) && v > 0);
@@ -187,6 +189,18 @@ function sameFigureRatio(values) {
     const hi = Math.max(...finite);
     const ratio = hi / lo;
     return [1, DUAL_RATE].some((target) => Math.abs(ratio - target) <= DUAL_REL_TOL * target);
+}
+
+function isHrkEurScaleRepresentation(values) {
+    const positive = (Array.isArray(values) ? values : []).filter((v) => Number.isFinite(v) && v > 0);
+    if (positive.length < 2) return false;
+    const min = Math.min(...positive);
+    const max = Math.max(...positive);
+    if (Math.abs((max / min) - DUAL_RATE) > HRK_EUR_PAIR_TOL * DUAL_RATE) return false;
+    return positive.every((v) => (
+        (v / min) <= DIVERGENCE_RATIO_THRESHOLD
+        || Math.abs((v / min) - DUAL_RATE) <= HRK_EUR_PAIR_TOL * DUAL_RATE
+    ));
 }
 
 function filingProvenanceId(entry) {
@@ -221,6 +235,7 @@ function flagDivergentGroups(entries, { novac }) {
         if (!entry) continue;
         if (novac && entry.assetType !== 'novac') continue;
         if (!novac && (entry.assetType === 'novac' || entry.assetType === 'tražbina')) continue;
+        if (entry.description && ACCOUNTING_TOTAL_LABEL_RE.test(entry.description)) continue;
         const key = flowGroupKey(entry);
         if (!key) continue;
         const scale = Number.isFinite(entry?.valueEur) ? 'EUR' : (entry?.currency || 'UNKNOWN');
@@ -239,6 +254,10 @@ function flagDivergentGroups(entries, { novac }) {
             const max = Math.max(...values);
             // Same filing stating one figure in both currencies (§4.4.2).
             if (isSameSourceDualStatement(groupEntries)) continue;
+            // Across different filings with matching currency (all-EUR), suppress residual 7.53450x HRK-vs-EUR scale pairs.
+            const groupRawCurrencies = new Set(groupEntries.map((e) => e?.currency || 'UNKNOWN'));
+            const groupSources = new Set(groupEntries.map((e) => filingProvenanceId(e) || e?.docId || e?.sourceId || e?.fileName).filter(Boolean));
+            if (groupSources.size > 1 && groupRawCurrencies.size === 1 && isHrkEurScaleRepresentation(values)) continue;
             const diverges = max > 0 && (
                 min > 0
                     ? (max / min > DIVERGENCE_RATIO_THRESHOLD && Math.abs(max - min) > 0.01)
@@ -323,6 +342,23 @@ function reconcileFlows(flows, context = {}) {
     const totalEntries = entries.filter((entry) => isTotal(entry));
     const partEntries = entries.filter((entry) => !isTotal(entry));
 
+    const partsBySourceId = new Map();
+    const partsByFileName = new Map();
+    const partsWithoutSourceIdByFileName = new Map();
+    for (const part of partEntries) {
+        const srcId = part?.sourceId || null;
+        const fName = part?.fileName || null;
+        if (srcId) {
+            if (!partsBySourceId.has(srcId)) partsBySourceId.set(srcId, []);
+            partsBySourceId.get(srcId).push(part);
+        } else {
+            if (!partsWithoutSourceIdByFileName.has(fName)) partsWithoutSourceIdByFileName.set(fName, []);
+            partsWithoutSourceIdByFileName.get(fName).push(part);
+        }
+        if (!partsByFileName.has(fName)) partsByFileName.set(fName, []);
+        partsByFileName.get(fName).push(part);
+    }
+
     for (const totalEntry of totalEntries) {
         // K-03: compare on the consolidated EUR scale when the total has one —
         // parts contribute their valueEur; parts without a determinable EUR
@@ -337,7 +373,13 @@ function reconcileFlows(flows, context = {}) {
         // while still catching asset-value-total mismatches (new).
         const totalIsNovac = totalEntry?.assetType === 'novac';
         const totalEur = Number.isFinite(totalEntry.valueEur) ? totalEntry.valueEur : null;
-        const parts = partEntries.filter((part) =>
+        const candidateParts = totalEntry?.sourceId
+            ? [
+                ...(partsBySourceId.get(totalEntry.sourceId) || []),
+                ...(partsWithoutSourceIdByFileName.get(totalEntry.fileName || null) || []),
+            ]
+            : (partsByFileName.get(totalEntry.fileName || null) || []);
+        const parts = candidateParts.filter((part) =>
             (totalIsNovac ? part?.assetType === 'novac' : part?.assetType !== 'novac') && (
                 totalEur !== null
                     ? Number.isFinite(part.valueEur) && isSameDocument(part, totalEntry)

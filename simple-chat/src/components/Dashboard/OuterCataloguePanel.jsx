@@ -31,6 +31,9 @@ function formatRevisionDeltaBadge(diffObj) {
   if (typeof diffObj?.summary === 'string' && diffObj.summary.trim()) {
     return diffObj.summary.trim();
   }
+  if (Array.isArray(diffObj?.changes) && diffObj.changes.length > 0) {
+    return `${diffObj.changes.length} promjena u stavkama`;
+  }
   return 'Revizijska izmjena';
 }
 
@@ -83,6 +86,14 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                 (e) => e.fromDocId === item.docId && e.toDocId === item.baseDocId,
               );
               const edgeLabel = matchingEdge ? (EDGE_TYPE_LABELS[matchingEdge.edgeType] || matchingEdge.edgeType) : 'Izmjena';
+              const baseLabel = item.diff?.baseFileName
+                || item.diff?.baseFilingReference
+                || String(item.baseDocId || '').slice(0, 12);
+              const newLabel = item.diff?.fileName
+                || item.diff?.filingReference
+                || String(item.docId || '').slice(0, 12);
+              const baseIsHash = !item.diff?.baseFileName && !item.diff?.baseFilingReference;
+              const newIsHash = !item.diff?.fileName && !item.diff?.filingReference;
               return (
                 <article
                   key={item.id}
@@ -100,8 +111,14 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                   </div>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                     <span className="min-w-0 break-words">
-                      Osnova: <code className="font-mono text-ink">{String(item.baseDocId || '').slice(0, 12)}</code> → Nova:{' '}
-                      <code className="font-mono text-ink">{String(item.docId || '').slice(0, 12)}</code>
+                      Osnova:{' '}
+                      {baseIsHash
+                        ? <code className="font-mono text-ink">{baseLabel}</code>
+                        : <span className="font-medium text-ink">{baseLabel}</span>}
+                      {' → Nova: '}
+                      {newIsHash
+                        ? <code className="font-mono text-ink">{newLabel}</code>
+                        : <span className="font-medium text-ink">{newLabel}</span>}
                     </span>
                     {onOpenEvidence ? (
                       <Button
@@ -109,6 +126,8 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                         size="sm"
                         onClick={() => onOpenEvidence({
                           docId: item.docId,
+                          fileName: item.diff?.fileName || undefined,
+                          quote: item.diff?.changes?.[0]?.after?.quote || undefined,
                           sourceId: item.docId,
                           text: deltaText,
                         })}
@@ -190,48 +209,67 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
           </p>
         ) : (
           <div className="mt-4 space-y-2" data-testid="catalog-list">
-            {catalog.documents.map((doc) => (
-              <div
-                key={doc.docId}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3.5 py-2.5"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-medium text-ink">
-                      {doc.fileName || doc.filingReference || doc.docId}
-                    </span>
-                    {doc.docLane ? (
-                      <Badge tone="neutral">{DOC_LANE_LABELS[doc.docLane] || doc.docLane}</Badge>
+            {catalog.documents.map((doc) => {
+              const entryTitle = doc.entryTitle || doc.snapshot?.entryTitle || null;
+              const filingReference = doc.filingReference || null;
+              const fileName = doc.fileName || null;
+
+              return (
+                <div
+                  key={doc.docId}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3.5 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-medium text-ink">
+                        {fileName || filingReference || doc.docId}
+                      </span>
+                      {filingReference && fileName ? (
+                        <span className="font-mono text-xs text-ink-muted">
+                          {filingReference}
+                        </span>
+                      ) : null}
+                      {doc.docLane ? (
+                        <Badge tone="neutral">{DOC_LANE_LABELS[doc.docLane] || doc.docLane}</Badge>
+                      ) : null}
+                      {doc.isActiveHead ? (
+                        <Badge tone="success">
+                          <span className="text-success" aria-hidden="true">✓</span>
+                          Aktivna verzija
+                        </Badge>
+                      ) : (
+                        <Badge tone="neutral">Povijesna verzija</Badge>
+                      )}
+                    </div>
+                    {entryTitle && entryTitle !== fileName ? (
+                      <p className="mt-1 break-words text-xs text-ink">
+                        {entryTitle}
+                      </p>
                     ) : null}
-                    {doc.isActiveHead ? (
-                      <Badge tone="success">
-                        <span className="text-success" aria-hidden="true">✓</span>
-                        Aktivna verzija
-                      </Badge>
-                    ) : (
-                      <Badge tone="neutral">Povijesna verzija</Badge>
-                    )}
+                    <p className="mt-1 break-words text-xs text-ink-muted">
+                      {!fileName || !filingReference ? `${filingReference || '-'} · ` : ''}
+                      {doc.date || 'Nedatirano'} · <span className="font-mono">{doc.trackKey}</span>
+                    </p>
                   </div>
-                  <p className="mt-1 break-words text-xs text-ink-muted">
-                    {doc.filingReference || '-'} · {doc.date || 'Nedatirano'} · <span className="font-mono">{doc.trackKey}</span>
-                  </p>
+                  {onOpenEvidence ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => onOpenEvidence({
+                        chunkId: doc.firstChunkId || undefined,
+                        docId: doc.docId,
+                        fileName: fileName || undefined,
+                        caseNumber: filingReference || undefined,
+                        sourceId: doc.docId,
+                        text: filingReference || fileName || doc.docId,
+                      })}
+                    >
+                      Izvor
+                    </Button>
+                  ) : null}
                 </div>
-                {onOpenEvidence ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => onOpenEvidence({
-                      docId: doc.docId,
-                      fileName: doc.fileName || undefined,
-                      sourceId: doc.docId,
-                      text: doc.filingReference || doc.fileName || doc.docId,
-                    })}
-                  >
-                    Izvor
-                  </Button>
-                ) : null}
-              </div>
-            ))}
+              );
+            })}
             {catalog.total > catalog.limit ? (
               <nav aria-label="Navigacija stranica kataloga" className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs text-ink-muted">
                 <span className="tabular-nums">

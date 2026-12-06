@@ -30,6 +30,12 @@ const formatUsd = (value) => {
   return `$${num.toFixed(num < 0.1 ? 3 : 2)}`;
 };
 
+const toFiniteNum = (value) => (
+  value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
+    ? Number(value)
+    : null
+);
+
 export default function LiveRunControlBar({ run, lanes, isRunning, onRefresh }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [canceling, setCanceling] = useState(false);
@@ -120,33 +126,62 @@ export default function LiveRunControlBar({ run, lanes, isRunning, onRefresh }) 
         <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4" data-testid="lane-progress-grid">
           {LANE_DEFS.map(({ key, label }) => {
             const lane = lanes?.[key] || null;
-            const rawDone = key === 'ocr' ? (lane?.docsDone ?? lane?.done) : (lane?.done ?? lane?.docsDone);
-            const rawTotal = key === 'ocr' ? (lane?.docsTotal ?? lane?.total) : (lane?.total ?? lane?.docsTotal);
-            const done = Number.isFinite(Number(rawDone)) ? Number(rawDone) : 0;
-            const total = Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : null;
-            const failed = Number.isFinite(Number(lane?.failed)) ? Number(lane.failed) : 0;
-            const pagesDone = Number.isFinite(Number(lane?.pagesDone)) ? Number(lane.pagesDone) : null;
-            const pagesTotal = Number.isFinite(Number(lane?.pagesTotal)) ? Number(lane.pagesTotal) : null;
-            const pct = total && total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-            const isIndeterminate = Boolean(lane && total === null && done > 0);
+            const isOcr = key === 'ocr';
+            const isPageUnit = isOcr && lane?.unit === 'stranica';
+            const explicitDocsDone = isOcr ? toFiniteNum(lane?.docsDone) : null;
+            const explicitDocsTotal = isOcr ? toFiniteNum(lane?.docsTotal) : null;
+            const done = isOcr
+              ? (explicitDocsDone ?? (!isPageUnit ? toFiniteNum(lane?.done) : null))
+              : (toFiniteNum(lane?.done) ?? toFiniteNum(lane?.docsDone));
+            const total = isOcr
+              ? (explicitDocsTotal ?? (!isPageUnit ? toFiniteNum(lane?.total) : null))
+              : (toFiniteNum(lane?.total) ?? toFiniteNum(lane?.docsTotal));
+            const failed = toFiniteNum(lane?.failed) ?? 0;
+            const pagesDone = toFiniteNum(lane?.pagesDone) ?? (isPageUnit ? toFiniteNum(lane?.done) : null);
+            const pagesTotal = toFiniteNum(lane?.pagesTotal) ?? (isPageUnit ? toFiniteNum(lane?.total) : null);
+
+            const progressDone = done !== null ? done : (isOcr ? pagesDone : 0);
+            const progressTotal = total !== null ? total : (isOcr ? pagesTotal : null);
+            const pct = progressTotal && progressTotal > 0 && progressDone !== null
+              ? Math.min(100, Math.round((progressDone / progressTotal) * 100))
+              : 0;
+            const isIndeterminate = Boolean(lane && progressTotal === null && progressDone !== null && progressDone > 0);
+
+            let countLabel = '—';
+            if (lane) {
+              if (isOcr) {
+                const parts = [];
+                if (done !== null) {
+                  parts.push(total !== null ? `${done}/${total} dok.` : `${done} dok.`);
+                }
+                if (pagesDone !== null) {
+                  parts.push(pagesTotal !== null ? `${pagesDone}/${pagesTotal} str.` : `${pagesDone} str.`);
+                }
+                countLabel = parts.length > 0 ? parts.join(' · ') : '—';
+              } else {
+                const displayDone = done ?? 0;
+                countLabel = total !== null ? `${displayDone}/${total}` : `${displayDone}`;
+              }
+              if (failed > 0) {
+                countLabel += ` (${failed}✗)`;
+              }
+            }
 
             return (
               <div key={key} className="rounded-md border border-line bg-surface px-2.5 py-2">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="font-medium text-ink">{label}</span>
                   <span className="font-mono tabular-nums text-ink-muted">
-                    {lane ? (total !== null ? `${done}/${total}` : `${done}`) : '—'}
-                    {key === 'ocr' && pagesDone !== null && pagesTotal !== null ? ` · ${pagesDone}/${pagesTotal} str.` : ''}
-                    {failed > 0 ? ` (${failed}✗)` : ''}
+                    {countLabel}
                   </span>
                 </div>
                 <div
                   className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-muted"
                   role="progressbar"
                   aria-label={`${label} napredak`}
-                  aria-valuenow={total !== null ? done : undefined}
-                  aria-valuemin={total !== null ? 0 : undefined}
-                  aria-valuemax={total !== null ? total : undefined}
+                  aria-valuenow={progressTotal !== null && progressDone !== null ? progressDone : undefined}
+                  aria-valuemin={progressTotal !== null ? 0 : undefined}
+                  aria-valuemax={progressTotal !== null ? progressTotal : undefined}
                 >
                   <div
                     className={`h-full rounded-full bg-accent ${isIndeterminate ? 'activity-indeterminate-bar' : 'transition-[width] duration-300 ease-out'}`}

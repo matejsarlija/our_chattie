@@ -10,6 +10,7 @@ const { buildCanonicalParties } = require('./partyRegistry');
 const { parseProceduralMetadataEntry } = require('../../utils/proceduralMetadata');
 const { collectProceduralEvents, reconcileProceduralEvents } = require('./proceduralFlow');
 const { buildSupersessionGraph } = require('./supersessionGraph');
+const logger = require('../../../services/logger');
 
 function normalizeAcquisition(entry) {
     const acquisition = entry?.acquisition || entry?.caseInfo?.acquisition || {};
@@ -320,11 +321,19 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
             ?? item?.sourceDocumentLinkId
             ?? item?.documentLinkId
             ?? null;
+        const sourceLink = sourceDocumentLinkId && Array.isArray(pkg.documentLinks)
+            ? pkg.documentLinks.find((link) => link?.id === sourceDocumentLinkId) || null
+            : null;
+        const sourceEntry = Number.isInteger(sourceEntryIndex)
+            ? (pkg.entries.find((entry) => entry?.index === sourceEntryIndex) || pkg.entries[sourceEntryIndex] || null)
+            : null;
         analyses.push({
             id: item.docId || item.filePath || item.text || `analysis-${analyses.length + 1}`,
             docId: item.docId || null,
             fileName: item.text || item.filePath || null,
             filePath: item.filePath || null,
+            docLane: item.docLane || item.extraction?.docLane || item.aiResult?.docLane || null,
+            entryTitle: item.entryTitle || sourceEntry?.title || sourceLink?.entryTitle || null,
             caseNumber: item.aiResult.caseNumber || pkg.clusterId || null,
             decisionDate: item.aiResult.decisionDate || entryDate || null,
             decisionOutcome: item.aiResult.decisionOutcome ?? null,
@@ -342,9 +351,7 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
             documentParties: Array.isArray(item.aiResult.documentParties) ? item.aiResult.documentParties : [],
             amounts: Array.isArray(item.aiResult.amounts) ? item.aiResult.amounts : [],
             proceduralEvents: Array.isArray(item.aiResult.proceduralEvents) ? item.aiResult.proceduralEvents : [],
-            metadataProceduralEvents: Number.isInteger(sourceEntryIndex)
-                ? (pkg.entries.find((entry) => entry?.index === sourceEntryIndex)?.proceduralEvents || [])
-                : [],
+            metadataProceduralEvents: sourceEntry?.proceduralEvents || [],
             propertyFlow: Array.isArray(item.aiResult.propertyFlow) ? item.aiResult.propertyFlow : [],
             // J-05 — citation graph seed passthrough (Epic L builds the graph).
             citedFilingReferences: Array.isArray(item.aiResult.citedFilingReferences)
@@ -355,13 +362,31 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
 
     const supersessionGraph = buildSupersessionGraph(analyses);
     if (supersessionContext.runId && supersessionContext.analysisStore?.persistSupersessionGraph) {
-        supersessionContext.analysisStore.persistSupersessionGraph({
-            runId: supersessionContext.runId,
-            documents: supersessionGraph.documents,
-            edges: supersessionGraph.edges,
-            revisionDiffs: supersessionGraph.revisionDiffs,
-            currentState: supersessionGraph.currentState,
-        });
+        try {
+            supersessionContext.analysisStore.persistSupersessionGraph({
+                runId: supersessionContext.runId,
+                documents: supersessionGraph.documents.map((doc) => ({
+                    ...doc,
+                    snapshot: {
+                        ...(doc.snapshot || {}),
+                        fileName: doc.fileName || null,
+                        date: doc.date || null,
+                        docLane: doc.docLane || null,
+                        entryTitle: doc.entryTitle || null,
+                        amountRowCount: doc.amountRowCount ?? (doc.snapshot?.amounts?.length || 0),
+                        propertyRowCount: doc.propertyRowCount ?? (doc.snapshot?.propertyFlow?.length || 0),
+                    },
+                })),
+                edges: supersessionGraph.edges,
+                revisionDiffs: supersessionGraph.revisionDiffs,
+                currentState: supersessionGraph.currentState,
+            });
+        } catch (err) {
+            logger.error('evidencePackage.supersession', 'Failed to persist supersession graph', {
+                runId: supersessionContext.runId,
+                error: err.message,
+            });
+        }
     }
     const amendedBaseIds = new Set(supersessionGraph.edges.filter((edge) => edge.type === 'amends').map((edge) => edge.toDocId));
     for (const baseDocId of amendedBaseIds) {
@@ -386,6 +411,77 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
     // identity instead of reverting to summary-shaped arrays.
     const partyRegistry = buildCanonicalParties(analyses, pkg.entries);
     const factLedger = dedupeLedgerRows(buildFactLedger(analyses, { partyRegistry }));
+
+    const activeFrontierSet = new Set(supersessionGraph.activeFrontierDocIds || []);
+    const docLaneByDocId = new Map(analyses.map((a) => [a.docId || a.id, a.docLane || null]));
+    const queryDebtorOib = pkg.query?.type === 'oib' && pkg.query?.value ? String(pkg.query.value).trim() : null;
+    const factCountByParty = new Map();
+    const perDocClaimSumsByParty = new Map();
+    const EXCLUDED_CLAIM_ROLES = new Set(['total', 'subtotal', 'cost', 'fee']);
+
+    for (const row of factLedger) {
+        if (!row) continue;
+        const referencedParties = new Set([
+            row.canonicalPartyId,
+            row.parties?.payerCanonicalPartyId,
+            row.parties?.recipientCanonicalPartyId,
+            row.parties?.transferorCanonicalPartyId,
+            row.parties?.transfereeCanonicalPartyId,
+        ].filter(Boolean));
+        for (const pId of referencedParties) {
+            factCountByParty.set(pId, (factCountByParty.get(pId) || 0) + 1);
+        }
+
+        if (row.kind !== 'amount') continue;
+        const docId = row.docId || row.doc?.docId || row.doc?.analysisId || null;
+        if (activeFrontierSet.size > 0 && docId && !activeFrontierSet.has(docId)) continue;
+        if (row.amountRole && (EXCLUDED_CLAIM_ROLES.has(row.amountRole) || (row.amountRole !== 'line_item' && row.amountRole !== 'principal'))) continue;
+        if (row.direction === 'rejected') continue;
+        if (!Number.isFinite(row.valueEur)) continue;
+
+        const hasRecipient = Boolean(row.parties?.recipientName || row.parties?.recipientOib);
+        const resolvedRecipientId = hasRecipient
+            ? partyRegistry.resolve(row.parties?.recipientName, row.parties?.recipientOib)
+            : null;
+        if (hasRecipient && resolvedRecipientId === null) continue;
+        const creditorPartyId = resolvedRecipientId
+            || row.parties?.recipientCanonicalPartyId
+            || (row.canonicalPartyId && row.parties?.payerCanonicalPartyId !== row.canonicalPartyId ? row.canonicalPartyId : null);
+        if (!creditorPartyId) continue;
+
+        if (!perDocClaimSumsByParty.has(creditorPartyId)) {
+            perDocClaimSumsByParty.set(creditorPartyId, new Map());
+        }
+        const byDoc = perDocClaimSumsByParty.get(creditorPartyId);
+        const docKey = docId || '__nodoc__';
+        if (!byDoc.has(docKey)) {
+            byDoc.set(docKey, {
+                sum: 0,
+                isSchedule: docId ? docLaneByDocId.get(docId) === 'creditor_schedule' : false,
+            });
+        }
+        byDoc.get(docKey).sum += row.valueEur;
+    }
+
+    for (const party of partyRegistry.parties) {
+        const pId = party.canonicalPartyId;
+        party.factCount = factCountByParty.get(pId) || 0;
+        const isQueryDebtor = Boolean(queryDebtorOib && (party.oib === queryDebtorOib || pId === `oib:${queryDebtorOib}`));
+        if (isQueryDebtor) {
+            party.activeClaimTotalEur = 0;
+            continue;
+        }
+        const byDoc = perDocClaimSumsByParty.get(pId);
+        if (!byDoc || byDoc.size === 0) {
+            party.activeClaimTotalEur = 0;
+            continue;
+        }
+        const entries = [...byDoc.values()];
+        const scheduleEntries = entries.filter((item) => item.isSchedule);
+        const pool = scheduleEntries.length > 0 ? scheduleEntries : entries;
+        const maxSum = Math.max(...pool.map((item) => item.sum));
+        party.activeClaimTotalEur = Number(maxSum.toFixed(2));
+    }
     const flowAnalyses = factLedger.map((row, index) => ({
         id: row?.doc?.analysisId || `ledger-${index + 1}`,
         fileName: row?.doc?.fileName || null,
@@ -532,8 +628,10 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
     const supersessionSummary = {
         activeFrontierDocIds: supersessionGraph.activeFrontierDocIds,
         edges: supersessionGraph.edges.map(({ id, fromDocId, toDocId, type }) => ({ id, fromDocId, toDocId, type })),
-        revisionDiffs: supersessionGraph.revisionDiffs.map(({ id, docId, baseDocId, trackKey, relation, changes }) => ({
-            id, docId, baseDocId, trackKey, relation, changeCount: changes.length,
+        revisionDiffs: supersessionGraph.revisionDiffs.map(({
+            id, docId, baseDocId, fileName, baseFileName, filingReference, baseFilingReference, trackKey, relation, summary, changes,
+        }) => ({
+            id, docId, baseDocId, fileName, baseFileName, filingReference, baseFilingReference, trackKey, relation, summary, changeCount: changes.length,
         })),
         currentState: supersessionGraph.currentState.map(({ trackKey, docId, activeDocIds, snapshot }) => ({
             trackKey, docId, activeDocIds, amountRowCount: snapshot.amounts.length, propertyRowCount: snapshot.propertyFlow.length,

@@ -37,7 +37,7 @@ const { parsePdfTableBlocks } = require('./pdfTableParser');
 const { splitCroatianRuling } = require('./rulingSplitter');
 const { computePageSimHash, findPageOverlap } = require('./pageSimHash');
 const { canUseAdminFastPath, extractAdminNoticeFastPath } = require('./adminFastPath');
-const { transcribeDocumentViaStageT, extractTextViaOCR } = require('./ocrRouter');
+const { transcribeDocumentViaStageT, transcribeImageViaStageT, extractTextViaOCR } = require('./ocrRouter');
 const { mergeAnalysisChunkResults } = require('./chunkMerge');
 const { deriveEntryDisplayId } = require('../utils/entryDisplayId');
 const { createOpenRouterRoleClient, outputCapWarning, resolveRoleConfig } = require('../../llm/openrouterConfig');
@@ -418,6 +418,8 @@ async function analyzeClusterDocuments(input = {}) {
 
     const batchCounters = { done: 0, failed: 0 };
     const completedByHash = new Map();
+    const completedByDocId = new Map();
+    const inFlightByHash = new Map();
     const pageSimHashIndex = [];
     const timingCounters = {
         preflightMs: 0,
@@ -829,6 +831,18 @@ async function analyzeClusterDocuments(input = {}) {
         let skippedPageRanges = [];
         let pageCount = preflightDoc?.pageCount || file?.pageCount || null;
         let reasonCode = null;
+        let ownedInFlightHash = null;
+        let ownedInFlightPromise = null;
+        let resolveInFlight = null;
+
+        const registerInFlightHash = (hash) => {
+            if (!hash || ownedInFlightHash || inFlightByHash.has(hash) || completedByHash.has(hash)) return;
+            ownedInFlightHash = hash;
+            ownedInFlightPromise = new Promise((resolve) => {
+                resolveInFlight = resolve;
+            });
+            inFlightByHash.set(hash, ownedInFlightPromise);
+        };
 
         try {
             if (docLane === DOC_LANES.NOISE_ATTACHMENT) {
@@ -857,8 +871,17 @@ async function analyzeClusterDocuments(input = {}) {
             }
             // Check intra-run duplicate PDF identified by Stage T0
             if (preflightDoc?.isDuplicate && preflightDoc?.dedupedOfDocId) {
-                const canonical = completedByDocId.get(preflightDoc.dedupedOfDocId)
+                let canonical = completedByDocId.get(preflightDoc.dedupedOfDocId)
                     || (contentHash ? completedByHash.get(contentHash) : null);
+                if (!canonical && contentHash && inFlightByHash.has(contentHash)) {
+                    try {
+                        canonical = await inFlightByHash.get(contentHash);
+                    } catch {
+                        canonical = completedByDocId.get(preflightDoc.dedupedOfDocId)
+                            || completedByHash.get(contentHash)
+                            || null;
+                    }
+                }
                 if (canonical) {
                     batchCounters.done += 1;
                     fromCache = true;
@@ -868,6 +891,7 @@ async function analyzeClusterDocuments(input = {}) {
                         docId,
                         contentHash,
                         docClass: canonical.docClass,
+                        docLane: canonical.docLane || docLane,
                         ocrEngine: canonical.ocrEngine,
                         pageCount: canonical.pageCount,
                         fromCache: true,
@@ -881,6 +905,9 @@ async function analyzeClusterDocuments(input = {}) {
                         ...(canonical.retrievalChunks ? { retrievalChunks: canonical.retrievalChunks } : {}),
                     };
                 }
+            }
+            if (!preflightDoc?.isDuplicate && contentHash) {
+                registerInFlightHash(contentHash);
             }
 
             if (preflightDoc) {
@@ -939,9 +966,63 @@ async function analyzeClusterDocuments(input = {}) {
                     }
                 }
             } else {
+                const isImageAttachment = /\.(jpe?g|png)$/i.test(String(file.filePath || ''));
                 extraction = await extractTextFromFile(file.filePath);
                 text = extraction.text;
-                if ((!text || text.trim().length === 0) && String(file.filePath || '').toLowerCase().endsWith('.pdf')) {
+                if (isImageAttachment && !extraction.error) {
+                    progressCallback?.({
+                        step: 'ocr',
+                        message: `Pokrećem OCR za sliku ${path.basename(file.filePath)}.`,
+                        metadata: {
+                            stage: 'ocr',
+                            done: ocrDocsDone,
+                            total: ocrDocsTotal || Math.max(1, ocrDocsDone + 1),
+                            unit: 'dokument',
+                        },
+                    });
+                    const ocrStartedAt = Date.now();
+                    const ocrResult = await transcribeImageViaStageT({
+                        filePath: file.filePath,
+                        progressCallback,
+                        sqliteStore,
+                        runId,
+                        tracker: usageTracker,
+                        onUsage,
+                        signal,
+                        taskRouter,
+                        creditLatch,
+                    });
+                    timingCounters.ocrMs += Date.now() - ocrStartedAt;
+                    if (ocrResult.fromCache) timingCounters.ocrCacheHits += 1;
+                    else timingCounters.ocrCacheMisses += 1;
+                    ocrDocsDone += 1;
+                    progressCallback?.({
+                        step: 'ocr',
+                        message: `OCR završen za ${path.basename(file.filePath)}.`,
+                        metadata: {
+                            stage: 'ocr',
+                            done: ocrDocsDone,
+                            total: ocrDocsTotal && ocrDocsTotal >= ocrDocsDone ? ocrDocsTotal : ocrDocsDone,
+                            unit: 'dokument',
+                        },
+                    });
+                    if (ocrResult.text && ocrResult.text.trim().length > 0) {
+                        text = ocrResult.text;
+                        extraction = ocrResult;
+                        docClass = 'scanned_image';
+                        ocrEngine = ocrResult.ocrEngine || null;
+                        fromCache = Boolean(ocrResult.fromCache);
+                        pageCount = 1;
+                    } else {
+                        docClass = 'scanned_image';
+                        pageCount = 1;
+                        extraction = {
+                            ...extraction,
+                            ...ocrResult,
+                            error: ocrResult.error || EXTRACTION_ERROR_CODES.OCR_FAILED,
+                        };
+                    }
+                } else if ((!text || text.trim().length === 0) && String(file.filePath || '').toLowerCase().endsWith('.pdf')) {
                     logger.agent.log(extraction.error
                         ? `[Analyzer] Text extraction failed for ${path.basename(file.filePath)} (error=${extraction.error}); trying OCR fallback`
                         : `[Analyzer] No embedded text layer in ${path.basename(file.filePath)} (likely scanned); trying OCR fallback`);
@@ -1053,27 +1134,38 @@ async function analyzeClusterDocuments(input = {}) {
             }
 
             // Dedupe identical non-PDF or unpreflighted files intra-run as well
-            if (contentHash && completedByHash.has(contentHash)) {
-                const canonical = completedByHash.get(contentHash);
-                batchCounters.done += 1;
-                emitFileEvent(file, 'ok', { docId, durationMs: Date.now() - startedAt, retried, fromCache: true });
-                return {
-                    ...file,
-                    docId,
-                    contentHash,
-                    docClass,
-                    ocrEngine: canonical.ocrEngine,
-                    pageCount,
-                    fromCache: true,
-                    adminFastPath: canonical.adminFastPath,
-                    skippedPageRanges: canonical.skippedPageRanges || [],
-                    aiResult: canonical.aiResult,
-                    extraction: summarizeExtractionMetadata(extraction, text),
-                    truncated: canonical.truncated,
-                    degraded: canonical.degraded,
-                    analysisChunks: canonical.analysisChunks,
-                    ...(canonical.retrievalChunks ? { retrievalChunks: canonical.retrievalChunks } : {}),
-                };
+            if (contentHash) {
+                let canonical = completedByHash.get(contentHash);
+                if (!canonical && inFlightByHash.has(contentHash) && inFlightByHash.get(contentHash) !== ownedInFlightPromise) {
+                    try {
+                        canonical = await inFlightByHash.get(contentHash);
+                    } catch {
+                        canonical = completedByHash.get(contentHash) || null;
+                    }
+                }
+                if (canonical) {
+                    batchCounters.done += 1;
+                    emitFileEvent(file, 'ok', { docId, durationMs: Date.now() - startedAt, retried, fromCache: true });
+                    return {
+                        ...file,
+                        docId,
+                        contentHash,
+                        docClass,
+                        docLane: docLane || canonical.docLane,
+                        ocrEngine: canonical.ocrEngine,
+                        pageCount,
+                        fromCache: true,
+                        adminFastPath: canonical.adminFastPath,
+                        skippedPageRanges: canonical.skippedPageRanges || [],
+                        aiResult: canonical.aiResult,
+                        extraction: summarizeExtractionMetadata(extraction, text),
+                        truncated: canonical.truncated,
+                        degraded: canonical.degraded,
+                        analysisChunks: canonical.analysisChunks,
+                        ...(canonical.retrievalChunks ? { retrievalChunks: canonical.retrievalChunks } : {}),
+                    };
+                }
+                registerInFlightHash(contentHash);
             }
 
             const retrievalPageRanges = tableParse?.pageRanges || sourcePageRanges;
@@ -1109,6 +1201,7 @@ async function analyzeClusterDocuments(input = {}) {
                     docId,
                     contentHash,
                     docClass,
+                    docLane,
                     ocrEngine,
                     pageCount,
                     fromCache,
@@ -1123,6 +1216,8 @@ async function analyzeClusterDocuments(input = {}) {
                     ...(retrievalChunks ? { retrievalChunks } : {}),
                 };
                 if (contentHash) completedByHash.set(contentHash, record);
+                completedByDocId.set(docId, record);
+                resolveInFlight?.(record);
                 return record;
             }
 
@@ -1204,7 +1299,12 @@ async function analyzeClusterDocuments(input = {}) {
 
             analysisChunks.failed = chunkFailures.length;
             analysisChunks.failedChunkIds = chunkFailures.map(({ segment }) => segment.id);
-            if (chunkResults.length === 0 && !tableParse?.tableRows?.length) {
+            const isEmptyNoChunks = analysisSegments.length === 0
+                && chunkFailures.length === 0
+                && !tableParse?.tableRows?.length;
+            if (isEmptyNoChunks) {
+                fromCache = duplicatePageRanges.length > 0;
+            } else if (chunkResults.length === 0 && !tableParse?.tableRows?.length) {
                 const failureDetails = chunkFailures
                     .map(({ segment, error }) => `Chunk ${segment.id}: ${error?.message || String(error)}`)
                     .join('; ');
@@ -1222,7 +1322,21 @@ async function analyzeClusterDocuments(input = {}) {
                 fromCache = true;
             }
 
-            const merged = mergeAnalysisChunkResults(chunkResults, analysisText);
+            const merged = isEmptyNoChunks
+                ? {
+                    caseNumber: null,
+                    decisionDate: null,
+                    summary: null,
+                    decisionOutcome: null,
+                    documentParties: [],
+                    amounts: [],
+                    propertyFlow: [],
+                    proceduralEvents: [],
+                    citedFilingReferences: [],
+                    gaps: [],
+                    assignmentCueGaps: [],
+                }
+                : mergeAnalysisChunkResults(chunkResults, analysisText);
             const deterministic = tableParse ? validateExtraction({
                 tableRows: tableParse.tableRows,
                 propertyFlow: tableParse.propertyFlow || [],
@@ -1294,26 +1408,36 @@ async function analyzeClusterDocuments(input = {}) {
             batchCounters.done += 1;
             emitFileEvent(file, 'ok', { docId, durationMs: Date.now() - startedAt, retried, fromCache });
 
+            const degraded = chunkFailures.length > 0 || closureGaps.length > 0;
+            const baseReasonCode = extraction?.truncated
+                ? (extraction.reasonCode || EXTRACTION_ERROR_CODES.OCR_PAGE_CAP)
+                : null;
+            const finalReasonCode = degraded && baseReasonCode === null
+                ? (chunkFailures.length > 0 ? 'chunk-failures' : 'closure-mismatch')
+                : baseReasonCode;
             const record = {
                 ...file,
                 docId,
                 contentHash,
                 docClass,
+                docLane,
                 ocrEngine,
                 pageCount,
                 fromCache,
                 adminFastPath,
                 skippedPageRanges,
                 pageOverlaps,
-                reasonCode: extraction?.truncated ? (extraction.reasonCode || EXTRACTION_ERROR_CODES.OCR_PAGE_CAP) : null,
+                reasonCode: finalReasonCode,
                 aiResult,
                 extraction: summarizeExtractionMetadata(extraction, text),
                 truncated: extraction?.truncated === true,
-                degraded: chunkFailures.length > 0 || closureGaps.length > 0,
+                degraded,
                 analysisChunks,
                 ...(retrievalChunks ? { retrievalChunks } : {}),
             };
             if (contentHash) completedByHash.set(contentHash, record);
+            completedByDocId.set(docId, record);
+            resolveInFlight?.(record);
             return record;
         } catch (err) {
             if (signal?.aborted) throwIfSignalAborted(signal);
@@ -1333,6 +1457,7 @@ async function analyzeClusterDocuments(input = {}) {
                 ...file,
                 docId,
                 docClass,
+                docLane,
                 ocrEngine,
                 pageCount,
                 fromCache,
@@ -1350,6 +1475,12 @@ async function analyzeClusterDocuments(input = {}) {
             };
         } finally {
             activeFiles.delete(docId);
+            if (ownedInFlightHash) {
+                if (inFlightByHash.get(ownedInFlightHash) === ownedInFlightPromise) {
+                    inFlightByHash.delete(ownedInFlightHash);
+                }
+                resolveInFlight?.(null);
+            }
         }
     };
 

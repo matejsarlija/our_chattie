@@ -190,4 +190,53 @@ describe('sqliteStore', () => {
             memStore.close();
         }
     });
+
+    test('includes entryTitle in listRunCatalogDocuments', async () => {
+        const run = await store.createAnalysisRun({ queryType: 'oib', queryValue: '66124057408' });
+        store.persistSupersessionGraph({
+            runId: run.id,
+            documents: [
+                {
+                    docId: 'doc-entry-1',
+                    sourceEntryIndex: 0,
+                    filingReference: 'St-2/2013-100',
+                    trackKey: 'track-1',
+                    docLane: 'court_ruling',
+                    fileName: 'Rjesenje.pdf',
+                    entryTitle: 'Rješenje o zaključenju stečajnog postupka',
+                    date: '2026-02-10',
+                },
+            ],
+        });
+
+        const catalog = store.listRunCatalogDocuments({ runId: run.id });
+        expect(catalog.total).toBe(1);
+        expect(catalog.documents[0]).toMatchObject({
+            docId: 'doc-entry-1',
+            fileName: 'Rjesenje.pdf',
+            entryTitle: 'Rješenje o zaključenju stečajnog postupka',
+        });
+    });
+
+    test('normalizes Croatian diacritics (č, ć, š, ž, đ) consistently in insertRunChunks and searchRunChunks', async () => {
+        const run = await store.createAnalysisRun({ queryType: 'oib', queryValue: '66124057408' });
+        store.insertRunChunks({
+            runId: run.id,
+            chunks: [
+                {
+                    chunkId: 'chunk-hr-1',
+                    docId: 'doc-hr-1',
+                    fileName: 'Rješenje.pdf',
+                    text: 'Rješenje o stečaju društva Đuro i sinovi, zaključak i žalba u međuvremenu.',
+                },
+            ],
+        });
+
+        for (const query of ['stecaju', 'rjesenje', 'duro', 'zalba', 'meduvremenu', 'Rješenje', 'stečaju', 'Đuro']) {
+            const res = store.searchRunChunks({ runId: run.id, query });
+            expect(res.total).toBe(1);
+            expect(res.chunks[0].chunkId).toBe('chunk-hr-1');
+            expect(res.chunks[0].normalizedText).toContain('rjesenje o stecaju drustva duro');
+        }
+    });
 });

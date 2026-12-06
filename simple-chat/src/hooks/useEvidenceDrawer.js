@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getRunChunk } from '../lib/apiClient';
+import { getRunChunk, searchRunChunks } from '../lib/apiClient';
 
 export function useEvidenceDrawer(runId) {
   const [isOpen, setIsOpen] = useState(false);
@@ -36,16 +36,25 @@ export function useEvidenceDrawer(runId) {
     setActiveContext(context);
 
     const chunkId = context?.chunkId || context?.sourceChunkId;
-    if (!runId || !chunkId) {
+    const docId = context?.docId;
+    if (!runId || (!chunkId && !docId)) {
       setChunk(null);
       setLoading(false);
       setError('Identifikator isječka (chunkId) nije dostupan za ovu stavku.');
       return;
     }
 
-    const cacheKey = `${runId}:${chunkId}`;
-    if (cacheRef.current.has(cacheKey)) {
-      setChunk(cacheRef.current.get(cacheKey));
+    const docCacheKey = docId ? `${runId}:doc:${docId}` : null;
+    if (chunkId) {
+      const cacheKey = `${runId}:${chunkId}`;
+      if (cacheRef.current.has(cacheKey)) {
+        setChunk(cacheRef.current.get(cacheKey));
+        setLoading(false);
+        setError('');
+        return;
+      }
+    } else if (docCacheKey && cacheRef.current.has(docCacheKey)) {
+      setChunk(cacheRef.current.get(docCacheKey));
       setLoading(false);
       setError('');
       return;
@@ -58,9 +67,34 @@ export function useEvidenceDrawer(runId) {
     setError('');
 
     try {
-      const data = await getRunChunk(runId, chunkId, { signal: controller.signal });
+      let resolvedChunkId = chunkId;
+      if (!resolvedChunkId && docId) {
+        const list = await searchRunChunks(runId, { docId, limit: 1, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        resolvedChunkId = list?.chunks?.[0]?.chunkId;
+        if (!resolvedChunkId) {
+          setChunk(null);
+          setLoading(false);
+          setError('Izvorni isječak dokumenta nije pronađen.');
+          return;
+        }
+      }
+
+      const cacheKey = `${runId}:${resolvedChunkId}`;
+      if (cacheRef.current.has(cacheKey)) {
+        const cached = cacheRef.current.get(cacheKey);
+        if (docCacheKey) cacheRef.current.set(docCacheKey, cached);
+        setChunk(cached);
+        setLoading(false);
+        return;
+      }
+
+      const data = await getRunChunk(runId, resolvedChunkId, { signal: controller.signal });
       if (controller.signal.aborted) return;
       cacheRef.current.set(cacheKey, data);
+      if (docCacheKey) {
+        cacheRef.current.set(docCacheKey, data);
+      }
       setChunk(data);
       setLoading(false);
     } catch (err) {

@@ -192,7 +192,7 @@ describe('processScrapedCases stage-counter emission', () => {
         expect(counters[counters.length - 1].metadata.failed).toBe(1);
     });
 
-    test('emits extracting counters with null totals until the file count is known', async () => {
+    test('emits preflight counters with null totals until the file count is known', async () => {
         const fixture = require('../fixtures/analysis-baselines/mixed-multi-cluster.json');
         const events = [];
 
@@ -206,7 +206,7 @@ describe('processScrapedCases stage-counter emission', () => {
         );
 
         const counters = events.filter(
-            (event) => event?.metadata?.kind === 'stage-counter' && event?.metadata?.stage === 'extracting'
+            (event) => event?.metadata?.kind === 'stage-counter' && event?.metadata?.stage === 'preflight'
         );
 
         expect(counters.length).toBeGreaterThan(0);

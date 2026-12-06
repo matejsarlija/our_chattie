@@ -44,6 +44,10 @@ const VERIFIER_FINDINGS_PER_CALL = 8;
 const VERIFIER_REASON_MAX_CHARS = 160;
 const VERIFIER_EVIDENCE_CHAR_BUDGET = 24000;
 const VERIFIER_TOKEN_MIN_LENGTH = 3;
+const VERIFIER_CHUNK_EXCERPT_CHARS = 1600;
+const HRK_TO_EUR_RATE = 7.53450;
+const NARRATIVE_OUTLIER_RATIO = 2.5;
+const NARRATIVE_AMOUNT_RE = /(\d[\d.\s\u00A0]*(?:,\d+)?)\s*(milijard[aeiou]?|mlrd\.?|milijun[aeiou]?|mil\.?|tisu[cć][aeiou]?|tis\.?)?\s*(EUR\b|eura?\b|HRK\b|kun[ae]?\b|kn\b|€)/giu;
 
 function tokenizeForMatch(text) {
     return String(text || '')
@@ -85,7 +89,96 @@ function normalizeCroatianDates(value) {
     });
 }
 
-function tryDeterministicVerify(finding, evidencePackage) {
+function parseFindingNumberToken(raw) {
+    const cleaned = String(raw || '').replace(/[\s\u00A0]+/g, '').trim();
+    if (!cleaned) return null;
+    const lastDot = cleaned.lastIndexOf('.');
+    const lastComma = cleaned.lastIndexOf(',');
+    let normalized = cleaned;
+    if (lastDot !== -1 && lastComma !== -1) {
+        normalized = lastComma > lastDot
+            ? cleaned.replace(/\./g, '').replace(',', '.')
+            : cleaned.replace(/,/g, '');
+    } else if (lastComma !== -1) {
+        normalized = /^-?\d{1,3}(?:,\d{3}){2,}$/.test(cleaned)
+            ? cleaned.replace(/,/g, '')
+            : cleaned.replace(/,/g, '.');
+    } else if (lastDot !== -1 && /^-?\d{1,3}(?:\.\d{3}){2,}$/.test(cleaned)) {
+        normalized = cleaned.replace(/\./g, '');
+    }
+    const num = Number(normalized);
+    return Number.isFinite(num) ? num : null;
+}
+
+function verifyAgainstCitedChunks(finding, text, findingTokens, resolvedChunksById) {
+    if (!resolvedChunksById || resolvedChunksById.size === 0) return null;
+    const citations = Array.isArray(finding?.citations) ? finding.citations : [];
+    const chunks = citations
+        .map((c) => (typeof c?.chunkId === 'string' ? resolvedChunksById.get(c.chunkId.trim()) : null))
+        .filter(Boolean);
+    if (chunks.length === 0) return null;
+
+    const normalizedFindingDates = normalizeCroatianDates(text);
+    const findingOibs = [...new Set(text.match(/\b\d{11}\b/g) || [])];
+    const textWithoutDatesOrOibs = normalizedFindingDates
+        .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
+        .replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ' ')
+        .replace(/\b\d{11}\b/g, ' ');
+    const rawNumMatches = textWithoutDatesOrOibs.match(/\b\d{1,3}(?:[.\s]\d{3})+(?:,\d{1,2})?\b|\b\d+(?:,\d{1,2}|\.\d{1,2})\b|\b\d{4,}\b/g) || [];
+    const findingNumbers = [...new Set(rawNumMatches.map(parseFindingNumberToken).filter((n) => n !== null && n > 0))];
+
+    const dateCandidates = [
+        ...(normalizedFindingDates.match(/\b\d{4}-\d{2}-\d{2}\b/g) || []),
+        ...((normalizedFindingDates.match(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g) || []).map((d) => {
+            const m = d.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+            return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : d;
+        })),
+    ];
+    const findingDates = [...new Set(dateCandidates)];
+
+    for (const chunk of chunks) {
+        const excerpt = chunk.excerpt || String(chunk.text || '').slice(0, VERIFIER_CHUNK_EXCERPT_CHARS);
+        const chunkNormDates = normalizeCroatianDates(excerpt);
+        const chunkTokens = matchTokens(excerpt);
+        let overlapCount = 0;
+        for (const token of findingTokens) {
+            if (chunkTokens.has(token)) overlapCount += 1;
+        }
+        if (overlapCount < 2) continue;
+
+        const allOibsMatch = findingOibs.every((oib) => excerpt.includes(oib));
+        if (!allOibsMatch) continue;
+
+        const allDatesMatch = findingDates.every((isoDate) => {
+            if (chunkNormDates.includes(isoDate)) return true;
+            const [y, m, d] = isoDate.split('-');
+            if (!y || !m || !d) return false;
+            const hrShort = `${Number(d)}.${Number(m)}.${y}`;
+            const hrPadded = `${d}.${m}.${y}`;
+            return chunkNormDates.includes(hrShort) || chunkNormDates.includes(hrPadded);
+        });
+        if (!allDatesMatch) continue;
+
+        const allNumbersMatch = findingNumbers.every((num) => (
+            normalizeNumString(num).some((variant) => excerpt.includes(variant))
+        ));
+        if (!allNumbersMatch) continue;
+
+        const hasConcreteAnchor = findingOibs.length > 0
+            || findingDates.length > 0
+            || findingNumbers.length > 0
+            || overlapCount >= 4;
+        if (hasConcreteAnchor) {
+            return {
+                verificationStatus: 'verified_deterministic',
+                verificationNote: 'Potvrđeno determinističkom provjerom izravno iz citiranog izvornog odlomka.',
+            };
+        }
+    }
+    return null;
+}
+
+function tryDeterministicVerify(finding, evidencePackage, resolvedChunksById = null) {
     const text = String(finding?.text || '');
     if (!text) return null;
     const normFinding = text.toLowerCase();
@@ -136,7 +229,7 @@ function tryDeterministicVerify(finding, evidencePackage) {
             };
         }
     }
-    return null;
+    return verifyAgainstCitedChunks(finding, text, findingTokens, resolvedChunksById);
 }
 
 function buildPipeTableLines(evidencePackage) {
@@ -208,7 +301,7 @@ function buildEvidencePool(evidencePackage) {
     return { timelineLines, pipeTableLines: buildPipeTableLines(evidencePackage), claims, documentFrequency };
 }
 
-function selectEvidenceForBatch(pool, findings, budget = VERIFIER_EVIDENCE_CHAR_BUDGET) {
+function selectEvidenceForBatch(pool, findings, budget = VERIFIER_EVIDENCE_CHAR_BUDGET, resolvedChunksById = null) {
     const lines = [];
     let truncated = false;
     let used = 0;
@@ -236,6 +329,19 @@ function selectEvidenceForBatch(pool, findings, budget = VERIFIER_EVIDENCE_CHAR_
     for (const finding of findings) {
         for (const citation of finding?.citations || []) {
             if (!citation || typeof citation !== 'object') continue;
+            const chunkId = typeof citation.chunkId === 'string' && citation.chunkId.trim()
+                ? citation.chunkId.trim()
+                : null;
+            const resolvedChunk = chunkId && resolvedChunksById ? resolvedChunksById.get(chunkId) : null;
+            if (resolvedChunk) {
+                const fileName = resolvedChunk.fileName || citation.fileName || null;
+                const label = fileName ? `${chunkId} | ${fileName}` : chunkId;
+                pushCitation({
+                    line: `[Citation ${label}] ${resolvedChunk.excerpt}`,
+                    text: resolvedChunk.excerpt,
+                });
+                continue;
+            }
             const text = String(citation.text || '').trim();
             if (!text) continue;
             pushCitation({
@@ -291,15 +397,175 @@ function parseVerifierResponse(content) {
     return extractJsonArray(content);
 }
 
+function parseNarrativeAmountToken(raw) {
+    const cleaned = String(raw || '').replace(/[\s\u00A0]+/g, '').trim();
+    if (!cleaned) return null;
+    const lastDot = cleaned.lastIndexOf('.');
+    const lastComma = cleaned.lastIndexOf(',');
+    let normalized = cleaned;
+    if (lastDot !== -1 && lastComma !== -1) {
+        normalized = lastComma > lastDot
+            ? cleaned.replace(/\./g, '').replace(',', '.')
+            : cleaned.replace(/,/g, '');
+    } else if (lastComma !== -1) {
+        normalized = /^-?\d{1,3}(?:,\d{3}){2,}$/.test(cleaned)
+            ? cleaned.replace(/,/g, '')
+            : cleaned.replace(/,/g, '.');
+    } else if (lastDot !== -1 && /^-?\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
+        normalized = cleaned.replace(/\./g, '');
+    }
+    const num = Number(normalized);
+    return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function rowAmountEur(row) {
+    if (!row || typeof row !== 'object') return null;
+    if (Number.isFinite(row.valueEur) && row.valueEur > 0) return row.valueEur;
+    if (Number.isFinite(row.value) && row.value > 0) {
+        const cur = String(row.currency || '').trim().toUpperCase();
+        if (cur === 'HRK' || cur === 'KN' || cur === 'KUNE' || cur === 'KUNA') {
+            return row.value / HRK_TO_EUR_RATE;
+        }
+        return row.value;
+    }
+    return null;
+}
+
+function computeReferenceClaimBoundEur(report, evidencePackage) {
+    const digest = evidencePackage?.creditorDigest
+        || evidencePackage?.meta?.creditorDigest
+        || report?.meta?.creditorDigest
+        || null;
+
+    let byRankSum = 0;
+    for (const rank of Array.isArray(digest?.byIsplatniRed) ? digest.byIsplatniRed : []) {
+        if (Number.isFinite(rank?.totalEur) && rank.totalEur > 0) {
+            byRankSum += rank.totalEur;
+        }
+    }
+
+    let topCreditorsSum = 0;
+    for (const creditor of Array.isArray(digest?.topCreditors) ? digest.topCreditors : []) {
+        if (Number.isFinite(creditor?.totalEur) && creditor.totalEur > 0) {
+            topCreditorsSum += creditor.totalEur;
+        }
+    }
+    const digestSum = Math.max(byRankSum, topCreditorsSum);
+
+    let ledgerNonTotalSum = 0;
+    let ledgerMaxTotal = 0;
+    const factLedger = Array.isArray(evidencePackage?.factLedger) ? evidencePackage.factLedger : [];
+    for (const row of factLedger) {
+        if (!row || (row.kind && row.kind !== 'amount')) continue;
+        const eurVal = rowAmountEur(row);
+        if (!Number.isFinite(eurVal) || eurVal <= 0) continue;
+        if (row.amountRole === 'total' || row.amountRole === 'subtotal') {
+            ledgerMaxTotal = Math.max(ledgerMaxTotal, eurVal);
+        } else {
+            ledgerNonTotalSum += eurVal;
+        }
+    }
+    const ledgerSum = Math.max(ledgerNonTotalSum, ledgerMaxTotal);
+
+    return Math.max(digestSum, ledgerSum);
+}
+
+function checkNarrativeNumericSanity(report, evidencePackage) {
+    const narrative = typeof report?.narrative === 'string' ? report.narrative : '';
+    if (!narrative.trim()) {
+        return { warnings: [], referenceMaxEur: null, narrativeMaxEur: null };
+    }
+
+    const referenceMaxEur = computeReferenceClaimBoundEur(report, evidencePackage);
+    if (!Number.isFinite(referenceMaxEur) || referenceMaxEur <= 0) {
+        return { warnings: [], referenceMaxEur: null, narrativeMaxEur: null };
+    }
+
+    const thresholdEur = referenceMaxEur * NARRATIVE_OUTLIER_RATIO;
+    const warnings = [];
+    const seen = new Set();
+    let narrativeMaxEur = 0;
+
+    for (const match of narrative.matchAll(NARRATIVE_AMOUNT_RE)) {
+        const rawMatch = match[0].trim();
+        const base = parseNarrativeAmountToken(match[1]);
+        if (!base) continue;
+
+        const scaleToken = String(match[2] || '').toLowerCase();
+        let multiplier = 1;
+        if (scaleToken.startsWith('milijard') || scaleToken.startsWith('mlrd')) {
+            multiplier = 1_000_000_000;
+        } else if (scaleToken.startsWith('milijun') || scaleToken.startsWith('mil')) {
+            multiplier = 1_000_000;
+        } else if (scaleToken.startsWith('tisu') || scaleToken.startsWith('tis')) {
+            multiplier = 1_000;
+        }
+
+        const unitToken = String(match[3] || '').toUpperCase();
+        const isHrk = unitToken === 'HRK' || unitToken === 'KN' || unitToken.startsWith('KUN');
+        const amountEur = (base * multiplier) / (isHrk ? HRK_TO_EUR_RATE : 1);
+        if (!Number.isFinite(amountEur) || amountEur <= 0) continue;
+        if (amountEur > narrativeMaxEur) narrativeMaxEur = amountEur;
+
+        if (amountEur > thresholdEur) {
+            const key = `${rawMatch}|${Math.round(amountEur)}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const ratio = Number((amountEur / referenceMaxEur).toFixed(2));
+            const formattedNarrativeEur = Math.round(amountEur).toLocaleString('de-DE');
+            const formattedRefEur = Math.round(referenceMaxEur).toLocaleString('de-DE');
+            warnings.push({
+                kind: 'narrative_amount_outlier',
+                rawMatch,
+                narrativeEur: Number(amountEur.toFixed(2)),
+                referenceMaxEur: Number(referenceMaxEur.toFixed(2)),
+                ratio,
+                message: `Upozorenje provjere iznosa: narativ navodi "${rawMatch}" (~${formattedNarrativeEur} EUR), što je ${ratio}x iznad referentnog maksimuma tražbina iz evidencije (~${formattedRefEur} EUR); potrebno je provjeriti ukupne iznose.`,
+            });
+        }
+    }
+
+    return {
+        warnings,
+        referenceMaxEur: Number(referenceMaxEur.toFixed(2)),
+        narrativeMaxEur: narrativeMaxEur > 0 ? Number(narrativeMaxEur.toFixed(2)) : null,
+    };
+}
+
 async function verifyReport(report, evidencePackage, options = {}) {
     const verifyStartedAt = Date.now();
     const allFindings = normalizeFindingsForVerification(report);
+    const resolvedChunksById = new Map();
+    if (options.sqliteStore?.getRunChunk && options.runId) {
+        const seenChunkIds = new Set();
+        for (const finding of allFindings) {
+            for (const citation of Array.isArray(finding?.citations) ? finding.citations : []) {
+                const chunkId = typeof citation?.chunkId === 'string' && citation.chunkId.trim()
+                    ? citation.chunkId.trim()
+                    : null;
+                if (!chunkId || seenChunkIds.has(chunkId)) continue;
+                seenChunkIds.add(chunkId);
+                try {
+                    const chunk = options.sqliteStore.getRunChunk({ runId: options.runId, chunkId });
+                    if (chunk && typeof chunk.text === 'string' && chunk.text.trim()) {
+                        resolvedChunksById.set(chunkId, {
+                            ...chunk,
+                            excerpt: chunk.text.trim().slice(0, VERIFIER_CHUNK_EXCERPT_CHARS),
+                        });
+                    }
+                } catch {
+                    // Non-fatal chunk lookup
+                }
+            }
+        }
+    }
+
     const verifiableEntries = [];
     const deterministicByOriginalIndex = new Map();
 
     allFindings.forEach((finding, index) => {
         if (!isVerifiableFinding(finding)) return;
-        const det = tryDeterministicVerify(finding, evidencePackage);
+        const det = tryDeterministicVerify(finding, evidencePackage, resolvedChunksById);
         if (det) {
             deterministicByOriginalIndex.set(index, {
                 ...finding,
@@ -312,8 +578,35 @@ async function verifyReport(report, evidencePackage, options = {}) {
         }
     });
 
+    const sanity = checkNarrativeNumericSanity(report, evidencePackage);
+
     if (!report || (verifiableEntries.length === 0 && deterministicByOriginalIndex.size === 0)) {
-        return report;
+        if (!report || sanity.warnings.length === 0) {
+            return report;
+        }
+        const openQuestionsWithWarnings = [...(report.openQuestions || [])];
+        for (const warning of sanity.warnings) {
+            if (!openQuestionsWithWarnings.includes(warning.message)) {
+                openQuestionsWithWarnings.push(warning.message);
+            }
+        }
+        return {
+            ...report,
+            openQuestions: openQuestionsWithWarnings,
+            meta: {
+                ...(report.meta || {}),
+                verification: {
+                    ...(report.meta?.verification || {}),
+                    status: 'complete',
+                    attemptedCount: 0,
+                    verifiedCount: 0,
+                    deterministicVerifiedCount: 0,
+                    failedCount: 0,
+                    narrativeWarnings: sanity.warnings,
+                    durationMs: Date.now() - verifyStartedAt,
+                },
+            },
+        };
     }
 
     const openQuestions = [...(report.openQuestions || [])];
@@ -356,6 +649,8 @@ async function verifyReport(report, evidencePackage, options = {}) {
         const { lines: evidenceLineList, truncated } = selectEvidenceForBatch(
             evidencePool,
             batch.map(({ finding }) => finding),
+            VERIFIER_EVIDENCE_CHAR_BUDGET,
+            resolvedChunksById,
         );
         if (truncated) {
             evidenceLineList.push('[Dokazni materijal je skraćen zbog ograničenja veličine — provjeri samo protiv navedenih dokaza.]');
@@ -505,6 +800,11 @@ async function verifyReport(report, evidencePackage, options = {}) {
     }
 
     const totalAttempted = verifiableEntries.length + deterministicByOriginalIndex.size;
+    for (const warning of sanity.warnings) {
+        if (!openQuestions.includes(warning.message)) {
+            openQuestions.push(warning.message);
+        }
+    }
     return {
         ...report,
         findings: guardedFindings,
@@ -519,6 +819,7 @@ async function verifyReport(report, evidencePackage, options = {}) {
                 verifiedCount: totalAttempted - failedCount,
                 deterministicVerifiedCount: deterministicByOriginalIndex.size,
                 failedCount,
+                narrativeWarnings: sanity.warnings,
                 durationMs: Date.now() - verifyStartedAt,
             },
         },
@@ -531,4 +832,5 @@ module.exports = {
     tryDeterministicVerify,
     buildEvidencePool,
     selectEvidenceForBatch,
+    checkNarrativeNumericSanity,
 };

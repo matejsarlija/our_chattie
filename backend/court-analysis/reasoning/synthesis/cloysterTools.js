@@ -105,6 +105,30 @@ const CLOYSTER_TOOL_DEFINITIONS = Object.freeze([
     },
 ]);
 
+function compactFact(f) {
+    if (!f || typeof f !== 'object') return f;
+    return {
+        id: f.id ?? null,
+        kind: f.kind ?? null,
+        description: f.description ?? null,
+        value: f.value ?? null,
+        currency: f.currency ?? null,
+        valueEur: f.valueEur ?? null,
+        amountRole: f.amountRole ?? null,
+        eventType: f.eventType ?? null,
+        isplatniRed: f.isplatniRed ?? null,
+        claimRegistryNumber: f.claimRegistryNumber ?? null,
+        filingReference: f.filingReference ?? null,
+        canonicalPartyId: f.canonicalPartyId ?? null,
+        date: f.date ?? null,
+        grounded: Boolean(f.grounded),
+        chunkId: f.sourceChunkId ?? f.chunkId ?? null,
+        docId: f.docId ?? null,
+        sourcePages: Array.isArray(f.sourcePages) ? f.sourcePages : [],
+        quote: f.raw?.quote || f.quote || null,
+    };
+}
+
 function truncateToolOutput(payload, maxChars = MAX_TOOL_RESULT_CHARS) {
     const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
     if (raw.length <= maxChars) return raw;
@@ -171,7 +195,10 @@ function createCloysterToolExecutor({
                 limit,
                 offset,
             });
-            return truncateToolOutput(res, maxResultChars);
+            return truncateToolOutput({
+                facts: (res.facts || []).map(compactFact),
+                total: res.total ?? 0,
+            }, maxResultChars);
         }
 
         if (name === 'query_creditor') {
@@ -194,7 +221,7 @@ function createCloysterToolExecutor({
             });
             return truncateToolOutput({
                 digestMatches,
-                facts: factsRes.facts,
+                facts: (factsRes.facts || []).map(compactFact),
                 totalFacts: factsRes.total,
             }, maxResultChars);
         }

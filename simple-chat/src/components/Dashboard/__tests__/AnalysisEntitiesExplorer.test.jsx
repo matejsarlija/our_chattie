@@ -143,4 +143,65 @@ describe('AnalysisEntitiesExplorer & useRunFacts', () => {
     });
     expect(screen.getByText('Stari Dužnik d.o.o.')).toBeInTheDocument();
   });
+
+  test('renders full paginated SQLite partiesDirectory without duplicating canonicalParties slice', async () => {
+    const setPartyFilter = vi.fn();
+    const nextPage = vi.fn();
+    const prevPage = vi.fn();
+
+    render(
+      <AnalysisEntitiesExplorer
+        runId="run-full"
+        canonicalParties={[
+          { canonicalPartyId: 'oib:11111111111', name: 'Preview Samo d.o.o.', roles: ['dužnik'] },
+        ]}
+        unfilteredPartiesTotal={1296}
+        partiesDirectory={{
+          parties: [
+            {
+              partyId: 'oib:22222222222',
+              canonicalName: 'Puni Imenik Vjerovnik d.d.',
+              oib: '22222222222',
+              roles: ['vjerovnik'],
+              aliases: ['Puni Imenik Vjerovnik d.d.', 'VJEROVNIK D.D.'],
+              activeClaimTotalEur: 54000,
+              factCount: 18,
+            },
+          ],
+          total: 1296,
+          loading: false,
+          error: '',
+          filters: { search: '', role: '' },
+          setFilter: setPartyFilter,
+          offset: 0,
+          limit: 30,
+          hasNext: true,
+          hasPrev: false,
+          nextPage,
+          prevPage,
+        }}
+      />,
+    );
+
+    expect(screen.getByText('1296')).toBeInTheDocument();
+    expect(screen.getByText('Puni Imenik Vjerovnik d.d.')).toBeInTheDocument();
+    expect(screen.queryByText('Preview Samo d.o.o.')).not.toBeInTheDocument();
+    expect(screen.getByText('18 činjenica')).toBeInTheDocument();
+    expect(screen.getByText('Prikaz 1–1 od 1296')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Pretraži imenik stranaka'), { target: { value: 'Imenik' } });
+    expect(setPartyFilter).toHaveBeenCalledWith('search', 'Imenik');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sljedeća' }));
+    expect(nextPage).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText('Puni Imenik Vjerovnik d.d.'));
+    await waitFor(() => {
+      expect(getRunFacts).toHaveBeenCalledWith(
+        'run-full',
+        expect.objectContaining({ partyId: 'oib:22222222222' }),
+        expect.any(Object),
+      );
+    });
+  });
 });

@@ -47,9 +47,17 @@ async function generateClusterReport(clusterEvidencePackage, options = {}) {
         claims: Array.isArray(reasoningEvidence?.claims) ? reasoningEvidence.claims.length : 0,
     });
 
+    const clusterEvidencePackageForSynthesis = clusterEvidencePackage
+        ? {
+            ...clusterEvidencePackage,
+            creditorDigest: reasoningEvidence?.creditorDigest ?? clusterEvidencePackage.creditorDigest ?? null,
+            proceduralOutcomes: reasoningEvidence?.proceduralOutcomes ?? clusterEvidencePackage.proceduralOutcomes ?? null,
+        }
+        : clusterEvidencePackage;
+
     const stage2StartedAt = Date.now();
     const report = await synthesizeReport(reasoningEvidence, {
-        clusterEvidencePackage,
+        clusterEvidencePackage: clusterEvidencePackageForSynthesis,
         onStage: options.onStage,
         tracker: options.tracker,
         onUsage: options.onUsage,
