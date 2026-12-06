@@ -1,4 +1,4 @@
-const { buildFactLedger, dedupeLedgerRows, docIdentity } = require('../../court-analysis/reasoning/factLedger');
+const { buildFactLedger, dedupeLedgerRows, docIdentity } = require('../../court-analysis/reasoning/ledger/factLedger');
 
 function distributionAnalysis(id, fileName, rows, { contentHash = `hash-${id}` } = {}) {
     return {
@@ -161,5 +161,179 @@ describe('dedupeLedgerRows (TL-1)', () => {
         const rowA = buildFactLedger([distributionAnalysis('a-1', 'x.pdf', [REGISTER_ROWS[0]], { contentHash: 'same-bytes' })])[0];
         const rowB = buildFactLedger([distributionAnalysis('a-2', 'y.pdf', [REGISTER_ROWS[1]], { contentHash: 'same-bytes' })])[0];
         expect(dedupeLedgerRows([rowA, rowB])).toHaveLength(2);
+    });
+
+    test('supports 4 canonical kinds with deterministic row.id, full provenance, and canonicalPartyId', () => {
+        const rows = buildFactLedger([{
+            id: 'a-4kind',
+            docId: 'doc-hash-4kind',
+            fileName: 'rjesenje.pdf',
+            caseNumber: 'ST-2/2013',
+            sourceEntryIndex: 4,
+            sourceDocumentLinkId: 'link-4',
+            contentHash: 'hash-4kind',
+            amounts: [{
+                description: 'Tražbina',
+                amount: 1000,
+                amountHrk: 7534.5,
+                currency: 'EUR',
+                recipientName: 'B2 KAPITAL d.o.o.',
+                recipientOib: '57509775367',
+                quote: '1.000,00 EUR',
+                sourcePages: [2],
+                sourceChunkId: 'rjesenje.pdf:prose-1',
+                sourceStartIndex: 100,
+                sourceEndIndex: 112,
+                grounded: true,
+            }],
+            propertyFlow: [{
+                description: 'Ustup',
+                value: 1000,
+                valueHrk: 7534.5,
+                currency: 'EUR',
+                transferor: 'Prvi d.o.o.',
+                transferorOib: '11111111111',
+                transferee: 'B2 KAPITAL d.o.o.',
+                transfereeOib: '57509775367',
+                quote: 'ustup',
+                sourcePages: [3],
+            }],
+            documentParties: [{
+                name: 'B2 Kapital',
+                role: 'vjerovnik',
+                quote: 'B2 Kapital',
+                sourcePages: [1],
+            }],
+            proceduralEvents: [{
+                eventType: 'appellate-decision',
+                outcome: 'upheld',
+                instance: 'VTS RH',
+                quote: 'Potvrđuje se rješenje.',
+                sourcePages: [4],
+            }],
+        }]);
+
+        expect(rows.map((r) => r.kind)).toEqual(['amount', 'property', 'party', 'procedural_outcome']);
+        for (const row of rows) {
+            expect(row.id).toMatch(/^fact-[a-f0-9]{20}$/);
+            expect(row.docId).toBe('doc-hash-4kind');
+            expect(row.sourcePages.length).toBeGreaterThan(0);
+        }
+        expect(rows[0]).toMatchObject({
+            amountHrk: 7534.5,
+            sourceChunkId: 'rjesenje.pdf:prose-1',
+            sourceStartIndex: 100,
+            sourceEndIndex: 112,
+            canonicalPartyId: 'oib:57509775367',
+        });
+        expect(rows[1]).toMatchObject({
+            valueHrk: 7534.5,
+            transferorOib: '11111111111',
+            transfereeOib: '57509775367',
+            canonicalPartyId: 'oib:57509775367',
+        });
+        expect(rows[2].canonicalPartyId).toBe('oib:57509775367');
+        expect(rows[3]).toMatchObject({
+            eventType: 'appellate-decision',
+            outcome: 'upheld',
+            instance: 'VTS RH',
+        });
+    });
+
+    test('sanitizes pre-2023 HRK-as-EUR amounts unless quote or dual column explicitly states EUR', () => {
+        const rows = buildFactLedger([{
+            id: 'pre-2023',
+            docId: 'pre-2023',
+            fileName: 'bilanca-2019.pdf',
+            decisionDate: '2019-12-31',
+            amounts: [
+                {
+                    description: 'Tražbina u kunama označena kao EUR',
+                    amount: 75345,
+                    currency: 'EUR',
+                    quote: 'Prijavljena tražbina iznosi 75.345,00 kn',
+                },
+                {
+                    description: 'Tablični iznos bez oznake valute prije 2023',
+                    amount: 7534.5,
+                    currency: 'EUR',
+                    quote: '| 12 | HEP d.d. | 7.534,50 |',
+                },
+                {
+                    description: 'Izričito ugovoreni EUR iznos prije 2023',
+                    amount: 1200,
+                    currency: 'EUR',
+                    quote: 'Polog iznosi 1.200,00 EUR na računu suda',
+                },
+                {
+                    description: 'Dvojni EUR stupac prije 2023',
+                    amount: 7534.5,
+                    amountEur: 1000,
+                    amountHrk: 7534.5,
+                    currency: 'EUR',
+                    quote: '7.534,50',
+                },
+            ],
+        }]);
+
+        expect(rows[0]).toMatchObject({
+            currency: 'HRK',
+            sourceCurrency: 'HRK',
+            sourceAmount: 75345,
+            valueEur: 10000,
+        });
+        expect(rows[1]).toMatchObject({
+            currency: 'HRK',
+            sourceCurrency: 'HRK',
+            sourceAmount: 7534.5,
+            valueEur: 1000,
+        });
+        expect(rows[2]).toMatchObject({
+            currency: 'EUR',
+            valueEur: 1200,
+        });
+        expect(rows[3]).toMatchObject({
+            currency: 'EUR',
+            valueEur: 1000,
+        });
+    });
+
+    test('coerces address/city/long garbage in isplatniRed to null while keeping valid payment ranks', () => {
+        const rows = buildFactLedger([{
+            id: 'rank-sanitize',
+            docId: 'rank-sanitize',
+            fileName: 'popis.pdf',
+            amounts: [
+                { description: 'Stavka 1', amount: 100, currency: 'EUR', isplatniRed: 'Zagreb' },
+                { description: 'Stavka 2', amount: 100, currency: 'EUR', isplatniRed: 'Ilica 12, 10000' },
+                { description: 'Stavka 3', amount: 100, currency: 'EUR', isplatniRed: 'Trg bana Jelačića 10' },
+                { description: 'Stavka 4', amount: 100, currency: 'EUR', isplatniRed: 'Neki jako dugi tekst koji sigurno nije isplatni red' },
+                { description: 'Stavka 5', amount: 100, currency: 'EUR', isplatniRed: 'drugi viši isplatni red' },
+                { description: 'Stavka 6', amount: 100, currency: 'EUR', isplatniRed: 'nižih isplatnih redova' },
+            ],
+        }]);
+
+        expect(rows.slice(0, 4).map((r) => r.isplatniRed)).toEqual([null, null, null, null]);
+        expect(rows[4].isplatniRed).toBe('drugi viši isplatni red');
+        expect(rows[5].isplatniRed).toBe('nižih isplatnih redova');
+    });
+
+    test('coerces aggregate class summaries and historical revenue rows without OIB to amountRole total', () => {
+        const rows = buildFactLedger([{
+            id: 'agg-summary',
+            docId: 'agg-summary',
+            fileName: 'izvjestaj.pdf',
+            amounts: [
+                { description: 'Ukupni prihod Dužnika u 2008. godini', amount: 1443630140, currency: 'HRK', amountRole: 'line_item' },
+                { description: 'Utvrđene tražbine stečajnih vjerovnika drugog višeg isplatnog reda', amount: 1118710804.01, currency: 'HRK', amountRole: 'line_item' },
+                { description: 'Vjerovnici II. višeg isplatnog reda – priznato', amount: 1010058539.75, currency: 'HRK', amountRole: 'line_item' },
+                { description: 'Tražbina ADRIA RESORTS', recipientName: 'ADRIA RESORTS d.o.o.', recipientOib: '16582230172', amount: 65756831.86, currency: 'EUR', amountRole: 'line_item' },
+            ],
+        }]);
+
+        expect(rows[0].amountRole).toBe('total');
+        expect(rows[1].amountRole).toBe('total');
+        expect(rows[2].amountRole).toBe('total');
+        expect(rows[3].amountRole).toBe('line_item');
     });
 });

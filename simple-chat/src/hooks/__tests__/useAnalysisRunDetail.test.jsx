@@ -8,12 +8,12 @@ import { useAnalysisRunDetail } from '../useAnalysisRunDetail';
 import { apiFetch } from '../../lib/apiClient';
 import { useAnalysisRunStream } from '../useAnalysisRunStream';
 
-jest.mock('../../lib/apiClient', () => ({
-  apiFetch: jest.fn(),
+vi.mock('../../lib/apiClient', () => ({
+  apiFetch: vi.fn(),
 }));
 
-jest.mock('../useAnalysisRunStream', () => ({
-  useAnalysisRunStream: jest.fn(),
+vi.mock('../useAnalysisRunStream', () => ({
+  useAnalysisRunStream: vi.fn(),
 }));
 
 function Harness({
@@ -44,11 +44,11 @@ describe('useAnalysisRunDetail polling', () => {
   let visibilitySpy;
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
     useAnalysisRunStream.mockImplementation(() => ({ connected: false, lastEventAt: null }));
-    randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0);
-    visibilitySpy = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-    consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation((...args) => {
+    randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
       const message = String(args[0] || '');
       if (message.includes('not wrapped in act')) {
         return;
@@ -168,5 +168,53 @@ describe('useAnalysisRunDetail polling', () => {
       expect(apiFetch).toHaveBeenCalledTimes(2);
       expect(latestValue?.error).toBe('');
     });
+  });
+
+  test('refetches full report when run.terminal SSE event arrives', async () => {
+    let latestValue = null;
+
+    apiFetch
+      .mockResolvedValueOnce({ run: { id: 'r5', status: 'running' }, events: [] })
+      .mockResolvedValueOnce({
+        run: {
+          id: 'r5',
+          status: 'done',
+          result_text: 'Dovršeni izvještaj',
+          result_json: { comparativeAnalysis: 'Dovršeni izvještaj', report: { findings: [{ id: 'f1' }] } },
+        },
+        events: [{ id: 'e-term', seq: 2, event_type: 'run.terminal', metadata: { status: 'done' } }],
+      });
+
+    render(
+      <Harness
+        runId="r5"
+        pollMs={100000}
+        streamEnabled
+        onValue={(value) => {
+          latestValue = value;
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+    });
+
+    await waitFor(() => {
+      const latestCall = useAnalysisRunStream.mock.calls.at(-1)?.[0];
+      expect(latestCall?.enabled).toBe(true);
+    });
+
+    act(() => {
+      const latestCall = useAnalysisRunStream.mock.calls.at(-1)?.[0];
+      latestCall?.onTerminal?.({ runId: 'r5', seq: 2, status: 'done', run: { id: 'r5', status: 'done' } });
+    });
+
+    await waitFor(() => {
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+      expect(latestValue?.run?.status).toBe('done');
+      expect(latestValue?.run?.result_json?.report?.findings).toEqual([{ id: 'f1' }]);
+    });
+    expect(apiFetch).toHaveBeenNthCalledWith(2, '/api/analysis/runs/r5/full');
   });
 });

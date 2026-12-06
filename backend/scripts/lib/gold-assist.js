@@ -3,13 +3,13 @@
 const fs = require('fs');
 const { buildPdfMessage, requestChat, extractAssistantText } = require('./openrouter-client');
 const { fetchModelMetadata, capabilitiesFromMetadata } = require('./capabilities');
-const { extractJsonBlock } = require('../../helpers/jsonExtract');
+const { extractJsonBlock } = require('../../llm/jsonExtract');
 const { normalizeGoldFacts, GOLD_CATEGORIES, GOLD_OUTCOMES } = require('./gold-editor');
 
 const DEFAULT_GOLD_MODEL = 'google/gemini-3.7-flash';
 const ALLOWED_GOLD_MODELS = new Set([
     DEFAULT_GOLD_MODEL,
-    'google/gemini-2.5-flash',
+    'google/gemini-3.1-flash-lite',
     'google/gemini-2.5-pro',
 ]);
 const GOLD_PROVIDER = { order: ['Google AI Studio'], allow_fallbacks: false, data_collection: 'deny' };

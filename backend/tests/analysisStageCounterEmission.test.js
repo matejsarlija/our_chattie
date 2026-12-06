@@ -8,35 +8,30 @@ const mockNormalizeReasoningEvidence = jest.fn((evidencePackage) => ({
     meta: { clusterId: evidencePackage?.clusterId }
 }));
 
-jest.mock('../court-analysis/agents/download-agent', () => ({
-    DownloadDocumentsTool: jest.fn().mockImplementation(() => ({
-        _call: mockDownloadCall
-    }))
+jest.mock('../court-analysis/acquisition/downloader', () => ({
+    downloadClusterAttachments: mockDownloadCall,
 }));
 
-jest.mock('../court-analysis/agents/analysis-agent', () => ({
-    AnalyzeDocumentsTool: jest.fn().mockImplementation(() => ({
-        _call: mockAnalyzeCall
-    })),
+
+jest.mock('../court-analysis/extraction/documentAnalyzer', () => ({
+    analyzeClusterDocuments: mockAnalyzeCall,
 }));
 
 jest.mock('../court-registry/enricher', () => ({
     enrichParticipants: jest.fn().mockImplementation(p => Promise.resolve(p))
 }));
 
-jest.mock('../court-analysis/reasoning/synthesizer', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/synthesizer', () => ({
     synthesizeReport: mockSynthesizeReport,
     normalizeReasoningEvidence: mockNormalizeReasoningEvidence
 }));
 
-jest.mock('../court-analysis/reasoning/verifier', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/verifier', () => ({
     verifyReport: mockVerifyReport
 }));
 
-jest.mock('@langchain/google-genai', () => ({
-    ChatGoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-        invoke: jest.fn().mockResolvedValue({ content: '[]' }),
-    })),
+jest.mock('../llm/openrouterClient.js', () => ({
+    createOpenRouterClient: () => ({ invoke: jest.fn().mockResolvedValue({ content: '[]' }) }),
 }));
 
 jest.mock('adm-zip', () => {
@@ -97,7 +92,6 @@ describe('processScrapedCases stage-counter emission', () => {
             fixture.casesToProcess,
             (event) => events.push(event),
             {
-                caseLimit: 3,
                 query: fixture.query,
                 discoveryMetadata: fixture.discoveryMetadata
             }
@@ -123,7 +117,6 @@ describe('processScrapedCases stage-counter emission', () => {
             fixture.casesToProcess,
             (event) => events.push(event),
             {
-                caseLimit: 3,
                 query: fixture.query,
                 discoveryMetadata: fixture.discoveryMetadata
             }
@@ -182,7 +175,6 @@ describe('processScrapedCases stage-counter emission', () => {
             fixture.casesToProcess,
             (event) => events.push(event),
             {
-                caseLimit: 3,
                 query: fixture.query,
                 discoveryMetadata: fixture.discoveryMetadata
             }
@@ -200,7 +192,7 @@ describe('processScrapedCases stage-counter emission', () => {
         expect(counters[counters.length - 1].metadata.failed).toBe(1);
     });
 
-    test('emits extracting counters with null totals until the file count is known', async () => {
+    test('emits preflight counters with null totals until the file count is known', async () => {
         const fixture = require('../fixtures/analysis-baselines/mixed-multi-cluster.json');
         const events = [];
 
@@ -208,14 +200,13 @@ describe('processScrapedCases stage-counter emission', () => {
             fixture.casesToProcess,
             (event) => events.push(event),
             {
-                caseLimit: 3,
                 query: fixture.query,
                 discoveryMetadata: fixture.discoveryMetadata
             }
         );
 
         const counters = events.filter(
-            (event) => event?.metadata?.kind === 'stage-counter' && event?.metadata?.stage === 'extracting'
+            (event) => event?.metadata?.kind === 'stage-counter' && event?.metadata?.stage === 'preflight'
         );
 
         expect(counters.length).toBeGreaterThan(0);

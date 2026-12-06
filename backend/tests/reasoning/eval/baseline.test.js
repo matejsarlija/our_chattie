@@ -16,7 +16,7 @@
 const path = require('path');
 const { loadFixtures } = require('../../../court-analysis/reasoning/eval/fixtureLoader');
 const { retrievalRecallAtK, amountScore } = require('../../../court-analysis/reasoning/eval/scorers');
-const { retrieveEvidence } = require('../../../court-analysis/reasoning/retriever');
+const { retrieveEvidence } = require('../../../court-analysis/reasoning/retrieval/retriever');
 
 const FIXTURES_DIR = path.join(__dirname, '..', '..', 'fixtures', 'eval');
 
@@ -44,7 +44,7 @@ describe('reasoning quality baseline (gold-labeled fixtures)', () => {
         });
 
         test('amount extraction F1 meets the regression floor', () => {
-            const s = amountScore(fixture.pkg.moneyFlow?.entries || [], fixture.gold);
+            const s = amountScore(fixture.pkg.flows?.entries?.filter((entry) => entry.kind === 'amount') || [], fixture.gold);
             expect(s.value).toBeGreaterThanOrEqual(floors['amount.f1']);
         });
 

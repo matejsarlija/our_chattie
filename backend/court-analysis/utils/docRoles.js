@@ -79,8 +79,16 @@ function classifyDocRole(entry) {
     return 'other';
 }
 
+function documentSignalText({ entryTitle = '', fileName = '', page1Text = '' } = {}) {
+    return normalizeText([entryTitle, fileName, page1Text]
+        .filter((value) => typeof value === 'string' && value.trim())
+        .join(' | '));
+}
+
 module.exports = {
     DOC_ROLES,
     ROLE_KEYWORDS,
-    classifyDocRole
+    classifyDocRole,
+    documentSignalText,
 };
+

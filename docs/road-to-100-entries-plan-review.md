@@ -1,5 +1,7 @@
 # Architectural Review & Tracked Changes: `docs/road-to-100-entries-plan.md`
 
+> **Superseded (2026-11-28):** historical record. Durable learnings are consolidated in [engineering-learnings.md](engineering-learnings.md); current rules live in AGENTS.md.
+
 **Reviewed Document:** [road-to-100-entries-plan.md](file:///home/oxioxi/proj/our_chattie/docs/road-to-100-entries-plan.md)  
 **Review Date:** 2026-11-24  
 **Scope:** Line-by-line verification against production code, PDF-Engine Bench, Analysis Lab, SQLite schema design, context management / RLM architecture, task routing, OpenRouter provider resilience, and test suite hardening.

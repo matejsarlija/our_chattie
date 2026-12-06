@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../lib/apiClient';
 import { useAnalysisRunStream } from './useAnalysisRunStream';
 
-const TERMINAL = new Set(['done', 'error', 'failed', 'completed', 'canceled']);
+const TERMINAL = new Set(['done', 'partial', 'error', 'failed', 'completed', 'interrupted', 'canceled', 'cancelled']);
 const MAX_BACKOFF_MS = 60_000;
 
 const withJitter = (ms) => {
@@ -135,9 +135,15 @@ export function useAnalysisRunDetail({ runId, pollMs = 5000, enabled = true, str
     && isVisible
     && !streamFallback;
 
+  const maxEventSeq = useMemo(
+    () => events.reduce((max, ev) => (Number.isSafeInteger(ev?.seq) && ev.seq > max ? ev.seq : max), 0),
+    [events],
+  );
+
   const { connected: streamConnected } = useAnalysisRunStream({
     runId,
     enabled: shouldUseStream,
+    afterSeq: maxEventSeq,
     onSnapshot: (payload) => {
       setRun(payload?.run || null);
       setEvents(payload?.events || []);
@@ -166,12 +172,19 @@ export function useAnalysisRunDetail({ runId, pollMs = 5000, enabled = true, str
       });
       setStreamError('');
     },
+    onPreflight: (payload) => {
+      if (!payload?.preflight) return;
+      setRun((previous) => (previous ? { ...previous, preflight: payload.preflight } : previous));
+    },
     onTerminal: (payload) => {
       if (payload?.run) {
-        setRun(payload.run);
+        setRun((previous) => ({ ...(previous || {}), ...payload.run }));
+      } else if (payload?.status) {
+        setRun((previous) => ({ ...(previous || {}), status: payload.status }));
       }
       setStreamError('');
       setStreamFallback(false);
+      void loadDetail({ silent: true });
     },
     onError: (message) => {
       setStreamError(message || 'Stream connection failed.');

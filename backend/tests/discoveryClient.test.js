@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const { CsvExportClient, CsvExportError } = require('../scraper/csvExportClient');
 const { createDiscoveryClient, resolveDiscoverySource, AutoDiscoveryClient } = require('../scraper/discoveryClient');
-const { friendlyAnalysisErrorMessage } = require('../helpers/friendlyAnalysisError');
+const { friendlyAnalysisErrorMessage } = require('../http/friendlyAnalysisError');
 
 const FIXTURES_DIR = path.join(__dirname, 'fixtures', 'csv-export');
 
@@ -114,7 +114,7 @@ describe('AutoDiscoveryClient', () => {
 
         // T0-1: the resolved pipeline query travels as the trailing argument
         // (null when the caller did not provide one).
-        expect(mockPuppeteerSearch).toHaveBeenCalledWith('66124057408', 40, 3, true, '66124057408', null);
+        expect(mockPuppeteerSearch).toHaveBeenCalledWith('66124057408', 40, 3, true, '66124057408', null, 'balanced');
     });
 
     test('does not expose cluster-expansion when CSV succeeded (no puppeteer)', async () => {

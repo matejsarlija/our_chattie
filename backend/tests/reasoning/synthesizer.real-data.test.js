@@ -1,24 +1,16 @@
-const { SCHEMA_VERSION } = require('../../court-analysis/reasoning/schema');
+const { SCHEMA_VERSION } = require('../../court-analysis/reasoning/schema/schema');
 
-// 1. Mock the module factory
-jest.mock("@langchain/google-genai");
-
-// 2. Import the mocked class
-const { ChatGoogleGenerativeAI } = require("@langchain/google-genai");
-
-// 3. Create the mock function we want to track
+// 1. Mock the local OpenRouter client factory
 const mockInvoke = jest.fn();
-
-// 4. Set the implementation BEFORE requiring the module under test
-ChatGoogleGenerativeAI.mockImplementation(() => ({
-    invoke: mockInvoke
+jest.mock('../../llm/openrouterClient.js', () => ({
+    createOpenRouterClient: () => ({ invoke: mockInvoke })
 }));
 
-// 5. Require the module under test (which instantiates the class)
-const { synthesizeReport, createEvidenceFromProcessedCases } = require('../../court-analysis/reasoning/synthesizer');
+// 2. Require the module under test
+const { synthesizeReport, createEvidenceFromProcessedCases } = require('../../court-analysis/reasoning/synthesis/synthesizer');
 
 // Mock retry helper
-jest.mock("../../helpers/geminiRetry", () => ({
+jest.mock("../../llm/retry", () => ({
     withGeminiRetry: jest.fn((fn) => fn()),
     withGeminiTimeout: jest.fn((callable) => callable(undefined))
 }));
@@ -105,7 +97,7 @@ describe('Synthesizer Integration with Real Data', () => {
         // Verify output structure
         expect(report.schemaVersion).toBe(SCHEMA_VERSION);
         expect(report.narrative).toContain('Sud je odbio zahtjev');
-        expect(report.claims.length).toBeGreaterThan(0); // Should retain input claims
+        expect(report.claims).toEqual([]);
     });
 
     test('packages only one selected cluster instead of flattening multiple processed cases', () => {

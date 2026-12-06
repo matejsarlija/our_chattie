@@ -31,33 +31,25 @@ jest.mock('../scraper/discoveryClient', () => ({
   })),
 }));
 
-jest.mock('../court-analysis/agents/download-agent', () => ({
-  DownloadDocumentsTool: jest.fn().mockImplementation(() => ({
-    _call: mockDownloadCall,
-  })),
+jest.mock('../court-analysis/acquisition/downloader', () => ({
+  downloadClusterAttachments: mockDownloadCall,
 }));
 
-jest.mock('../court-analysis/agents/analysis-agent', () => ({
-  AnalyzeDocumentsTool: jest.fn().mockImplementation(() => ({
-    _call: mockAnalyzeCall,
-  })),
+jest.mock('../court-analysis/extraction/documentAnalyzer', () => ({
+  analyzeClusterDocuments: mockAnalyzeCall,
 }));
 
-jest.mock('../court-analysis/reasoning/synthesizer', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/synthesizer', () => ({
   synthesizeReport: mockSynthesizeReport,
   normalizeReasoningEvidence: mockNormalizeReasoningEvidence,
 }));
 
-jest.mock('../court-analysis/reasoning/verifier', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/verifier', () => ({
   verifyReport: mockVerifyReport,
 }));
 
-// Optional reasoning LLM passes (rerank/planner/follow-up) construct Gemini
-// clients lazily; stub the SDK so the deterministic path runs without network.
-jest.mock('@langchain/google-genai', () => ({
-  ChatGoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-    invoke: jest.fn().mockResolvedValue({ content: '[]' }),
-  })),
+jest.mock('../llm/openrouterClient.js', () => ({
+  createOpenRouterClient: () => ({ invoke: jest.fn().mockResolvedValue({ content: '[]' }) }),
 }));
 
 jest.mock('../court-registry/enricher', () => ({
@@ -77,10 +69,10 @@ jest.mock('fs', () => ({
 }));
 
 const { runCourtAnalysis } = require('../court-analysis/pipeline');
-const { buildClusterEvidencePackage, attachAnalysesToEvidencePackage } = require('../court-analysis/reasoning/evidencePackage');
-const { collectSources } = require('../court-analysis/reasoning/indexer');
-const { TIMEOUT_MESSAGE } = require('../helpers/friendlyAnalysisError');
-const realSynthesizer = jest.requireActual('../court-analysis/reasoning/synthesizer');
+const { buildClusterEvidencePackage, attachAnalysesToEvidencePackage } = require('../court-analysis/reasoning/ledger/evidencePackage');
+const { collectSources } = require('../court-analysis/reasoning/retrieval/indexer');
+const { TIMEOUT_MESSAGE } = require('../http/friendlyAnalysisError');
+const realSynthesizer = jest.requireActual('../court-analysis/reasoning/synthesis/synthesizer');
 
 function buildBaseCluster() {
   return {
@@ -161,6 +153,8 @@ describe('Track 1: evidence enrichment (1c)', () => {
       partialFiles: [],
       gaps: [],
       proceduralMetadataEventCount: 0,
+      skippedNoise: 0,
+      skippedNoiseFiles: [],
     });
 
   });
@@ -213,6 +207,8 @@ describe('Track 1: evidence enrichment (1c)', () => {
       partialFiles: [],
       gaps: [],
       proceduralMetadataEventCount: 0,
+      skippedNoise: 0,
+      skippedNoiseFiles: [],
     });
   });
 
@@ -282,20 +278,20 @@ describe('Track 1: evidence enrichment (1c)', () => {
       },
     ], 'ST-700/2024');
 
-    expect(enriched.moneyFlow).toEqual(expect.objectContaining({
+    expect(enriched.flows).toEqual(expect.objectContaining({
       count: 2,
-      hasMoneyFlow: true,
+      hasFlows: true,
       currencyTotals: { EUR: 1200000.00 + 1033.25 }
     }));
     expect(enriched.analyses[0].amounts).toHaveLength(3);
 
     const evidence = realSynthesizer.normalizeReasoningEvidence(enriched);
-    const moneyFlowClaims = evidence.claims.filter((claim) => claim.id.startsWith('money-flow-'));
-    expect(moneyFlowClaims).toHaveLength(2);
-    expect(moneyFlowClaims[0].text).toContain('1,200,000');
-    expect(moneyFlowClaims[0].text).toContain('EUR');
-    expect(moneyFlowClaims[0].text).toContain('diobni_popis.pdf');
-    expect(evidence.meta.moneyFlow).toEqual(expect.objectContaining({ count: 2, hasMoneyFlow: true }));
+    const flowClaims = evidence.claims.filter((claim) => claim.id.startsWith('flow-claim-'));
+    expect(flowClaims).toHaveLength(2);
+    expect(flowClaims[0].text).toContain('1,200,000');
+    expect(flowClaims[0].text).toContain('EUR');
+    expect(flowClaims[0].text).toContain('diobni_popis.pdf');
+    expect(evidence.meta.flows).toEqual(expect.objectContaining({ count: 2, hasFlows: true }));
   });
 
   test('attachAnalysesToEvidencePackage exposes an empty money-flow surface when no amounts exist', () => {
@@ -311,16 +307,16 @@ describe('Track 1: evidence enrichment (1c)', () => {
       },
     ], 'ST-700/2024');
 
-    expect(enriched.moneyFlow).toEqual({
+    expect(enriched.flows).toEqual(expect.objectContaining({
       count: 0,
       entries: [],
       currencyTotals: {},
-      hasMoneyFlow: false
-    });
+      hasFlows: false
+    }));
 
     const evidence = realSynthesizer.normalizeReasoningEvidence(enriched);
-    expect(evidence.claims.some((claim) => claim.id.startsWith('money-flow-'))).toBe(false);
-    expect(evidence.meta.moneyFlow.hasMoneyFlow).toBe(false);
+    expect(evidence.claims.some((claim) => claim.id.startsWith('flow-claim-'))).toBe(false);
+    expect(evidence.meta.flows.hasFlows).toBe(false);
   });
 });
 
@@ -348,7 +344,7 @@ describe('Track 1: pipeline wiring (1e)', () => {
       meta: {},
     });
 
-    const result = await runCourtAnalysis('66124057408', { caseLimit: 1 }, jest.fn());
+    const result = await runCourtAnalysis('66124057408', jest.fn());
 
     expect(result.clusterEvidencePackage.analyses).toHaveLength(1);
     expect(result.clusterEvidencePackage.analyses[0].summary).toBe('Tražbina od 40.000 EUR.');

@@ -3,11 +3,20 @@
 const crypto = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
-const { extractTextFromFile, extractTextViaOCR, renderPageToJpeg, buildOcrBatchInstruction, buildAnalysisPrompt } = require('../../court-analysis/agents/analysis-agent');
+const { extractTextFromFile, renderPageToJpeg } = require('../../court-analysis/extraction/pdfText');
+const { extractTextViaOCR, buildOcrBatchInstruction } = require('../../court-analysis/extraction/ocrRouter');
+const { buildAnalysisPrompt } = require('../../court-analysis/extraction/prompts');
 const { buildPdfMessage, buildImageMessage, requestChat, extractAssistantText, extractParsedFileText, ANALYSIS_MAX_TOKENS } = require('./openrouter-client');
 const { jsonValidity, scoreJsonConditions, scoreJsonRequestConditions } = require('./metrics');
-const { buildNativePdfTranscriptInstruction } = require('../../helpers/nativePdfDocument');
-const { createUsageTracker } = require('../../helpers/geminiUsage');
+function buildNativePdfTranscriptInstruction(pageCount) {
+    return [
+        'Transcribe this Croatian court PDF faithfully, page by page.',
+        'Preserve amounts, dates, identifiers, OIBs, tables, and visible headings exactly as written.',
+        `For every page from 1 through ${pageCount}, begin with a line exactly '=== STRANICA N ===' using that PDF page number.`,
+        'Put the text from that page below its marker. Return no commentary, summary, or interpretation.',
+    ].join(' ');
+}
+const { createUsageTracker } = require('../../llm/usage');
 const { shouldBoundAnalysis, runBoundedAnalysis, checkpointKey, DEFAULT_CHECKPOINT_DIR, persistRawRequest } = require('./bounded-analysis');
 
 const ARMS = [

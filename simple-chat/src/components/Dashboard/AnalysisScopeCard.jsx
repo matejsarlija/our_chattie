@@ -1,4 +1,4 @@
-import { formatEur } from '../ui/format';
+import { formatDate, formatEur } from '../ui/format';
 
 /**
  * "Opseg analize" — what this analysis may and may not be used to conclude.
@@ -47,10 +47,19 @@ const CATEGORY_NOTES = {
   full_case_outcome: () => null,
 };
 
+const formatScopeDate = (value) => {
+  if (!value) return '?';
+  const str = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}T/.test(str)) {
+    return formatDate(str);
+  }
+  return str;
+};
+
 const formatRange = (range) => {
   if (!range?.oldestEntryDate && !range?.newestEntryDate) return null;
-  const start = range.oldestEntryDate || '?';
-  const end = range.newestEntryDate || '?';
+  const start = formatScopeDate(range.oldestEntryDate);
+  const end = formatScopeDate(range.newestEntryDate);
   return start === end ? start : `${start} — ${end}`;
 };
 

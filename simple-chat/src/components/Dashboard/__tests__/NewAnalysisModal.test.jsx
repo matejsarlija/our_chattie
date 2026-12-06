@@ -6,43 +6,54 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import NewAnalysisModal from '../NewAnalysisModal';
 import { useCourtAnalysisStream } from '../../../hooks/useCourtAnalysisStream';
+import { useSettings } from '../../../hooks/useSettings';
 
-const mockNavigate = jest.fn();
-const mockStreamCourtAnalysis = jest.fn();
+const mockNavigate = vi.fn();
+const mockStreamCourtAnalysis = vi.fn();
 
-jest.mock('react-router-dom', () => ({
+vi.mock('react-router-dom', () => ({
   __esModule: true,
   useNavigate: () => mockNavigate,
 }));
 
-jest.mock('../../../hooks/useCourtAnalysisStream', () => ({
-  useCourtAnalysisStream: jest.fn(),
+vi.mock('../../../hooks/useCourtAnalysisStream', () => ({
+  useCourtAnalysisStream: vi.fn(),
+}));
+vi.mock('../../../hooks/useSettings', () => ({
+  useSettings: vi.fn(),
 }));
 
 describe('NewAnalysisModal', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
+    useSettings.mockReturnValue({ settings: { defaultScanDepth: 'balanced' } });
     useCourtAnalysisStream.mockReturnValue({
       isLoading: false,
       streamCourtAnalysis: mockStreamCourtAnalysis,
     });
   });
 
-  test('blocks invalid OIB before submit', async () => {
-    render(<NewAnalysisModal isOpen onClose={jest.fn()} />);
+  test('uses the saved scan depth when opening a new analysis', () => {
+    useSettings.mockReturnValue({ settings: { defaultScanDepth: 'full' } });
+    render(<NewAnalysisModal isOpen onClose={vi.fn()} />);
 
-    fireEvent.change(screen.getByPlaceholderText(/12345678901/i), { target: { value: '123' } });
+    expect(screen.getByLabelText(/dubina pretrage/i)).toHaveValue('full');
+  });
+
+  test('blocks an empty query before submit', async () => {
+    render(<NewAnalysisModal isOpen onClose={vi.fn()} />);
+
     fireEvent.click(screen.getByRole('button', { name: /pokreni/i }));
 
-    const oibInput = screen.getByLabelText('OIB');
-    expect(await screen.findByRole('alert')).toHaveTextContent(/točno 11 znamenki/i);
-    expect(oibInput).toHaveAttribute('aria-invalid', 'true');
-    expect(oibInput).toHaveAttribute('aria-describedby');
+    const queryInput = screen.getByLabelText('Upit');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/upit ne smije biti prazan/i);
+    expect(queryInput).toHaveAttribute('aria-invalid', 'true');
+    expect(queryInput).toHaveAttribute('aria-describedby');
     expect(mockStreamCourtAnalysis).not.toHaveBeenCalled();
   });
 
-  test('focuses the OIB field and closes with Escape', () => {
-    const onClose = jest.fn();
+  test('focuses the query field and closes with Escape', () => {
+    const onClose = vi.fn();
     render(
       <>
         <button type="button">Otvori analizu</button>
@@ -50,20 +61,19 @@ describe('NewAnalysisModal', () => {
       </>,
     );
 
-    expect(screen.getByLabelText('OIB')).toHaveFocus();
+    expect(screen.getByLabelText('Upit')).toHaveFocus();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalled();
   });
 
-  test('navigates to detail when analysisId arrives', async () => {
-    const onClose = jest.fn();
-    mockStreamCourtAnalysis.mockImplementation(async (_searchTerm, callbacks) => {
-      callbacks.onMessage({ analysisId: 'run-123' });
-    });
+
+  test('navigates to detail when the 202 response includes analysisId', async () => {
+    const onClose = vi.fn();
+    mockStreamCourtAnalysis.mockResolvedValue({ analysisId: 'run-123', status: 'queued' });
 
     render(<NewAnalysisModal isOpen onClose={onClose} />);
 
-    fireEvent.change(screen.getByPlaceholderText(/12345678901/i), { target: { value: '12345678901' } });
+    fireEvent.change(screen.getByLabelText('Upit'), { target: { value: '12345678901' } });
     fireEvent.click(screen.getByRole('button', { name: /pokreni/i }));
 
     await waitFor(() => {
@@ -73,12 +83,29 @@ describe('NewAnalysisModal', () => {
     });
   });
 
+  test.each(['12345678901', 'St-357/2013', 'građevinska dozvola'])(
+    'passes the query unchanged to streamCourtAnalysis: %s',
+    async (query) => {
+      mockStreamCourtAnalysis.mockResolvedValue(undefined);
+      render(<NewAnalysisModal isOpen onClose={vi.fn()} />);
+
+      fireEvent.change(screen.getByLabelText('Upit'), { target: { value: query } });
+      fireEvent.click(screen.getByRole('button', { name: /pokreni/i }));
+
+      await waitFor(() => {
+        expect(mockStreamCourtAnalysis).toHaveBeenCalledWith(query, expect.any(Object), {
+          scanDepth: 'balanced',
+        });
+      });
+    },
+  );
+
   test('threads the selected scan depth into the stream request', async () => {
     mockStreamCourtAnalysis.mockResolvedValue(undefined);
 
-    render(<NewAnalysisModal isOpen onClose={jest.fn()} />);
+    render(<NewAnalysisModal isOpen onClose={vi.fn()} />);
 
-    fireEvent.change(screen.getByPlaceholderText(/12345678901/i), { target: { value: '12345678901' } });
+    fireEvent.change(screen.getByLabelText('Upit'), { target: { value: '12345678901' } });
     fireEvent.change(screen.getByLabelText(/dubina pretrage/i), { target: { value: 'full' } });
     fireEvent.click(screen.getByRole('button', { name: /pokreni/i }));
 
@@ -96,11 +123,12 @@ describe('NewAnalysisModal', () => {
       callbacks.onError('Neuspjelo pokretanje analize.', { status: 500 });
     });
 
-    render(<NewAnalysisModal isOpen onClose={jest.fn()} />);
+    render(<NewAnalysisModal isOpen onClose={vi.fn()} />);
 
-    fireEvent.change(screen.getByPlaceholderText(/12345678901/i), { target: { value: '12345678901' } });
+    fireEvent.change(screen.getByLabelText('Upit'), { target: { value: '12345678901' } });
     fireEvent.click(screen.getByRole('button', { name: /pokreni/i }));
 
     expect(await screen.findByText(/neuspjelo pokretanje analize/i)).toBeInTheDocument();
   });
+
 });

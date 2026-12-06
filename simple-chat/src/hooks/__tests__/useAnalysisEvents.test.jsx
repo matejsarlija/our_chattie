@@ -253,4 +253,157 @@ describe('useAnalysisEvents canonical stage parity', () => {
     expect(legacy.headerCounter).toBeNull();
     expect(legacy.counterKnown).toBe(false);
   });
+
+  test('keeps headerCounter monotonic within the same stage when events arrive out of order', () => {
+    let latest = null;
+    render(
+      <Harness
+        events={[
+          {
+            id: 'c1',
+            event_type: 'extracting',
+            message: '',
+            created_at: '2026-08-21T10:00:01.000Z',
+            metadata: { kind: 'stage-counter', stage: 'extracting', done: 76, failed: 0, total: 163, unit: 'dokument' },
+          },
+          {
+            id: 'c2',
+            event_type: 'extracting',
+            message: '',
+            created_at: '2026-08-21T10:00:02.000Z',
+            metadata: { kind: 'stage-counter', stage: 'extracting', done: 72, failed: 0, total: null, unit: 'dokument' },
+          },
+        ]}
+        onValue={(value) => {
+          latest = value;
+        }}
+      />,
+    );
+
+    expect(latest.headerCounter).toEqual({
+      done: 76,
+      failed: 0,
+      total: 163,
+      unit: 'dokument',
+      stage: 'extracting',
+    });
+    expect(latest.counterKnown).toBe(true);
+  });
+
+  test('maps preflight and ocr stages and extracts latest lanes object', () => {
+    let latest = null;
+
+    render(
+      <Harness
+        events={[
+          {
+            id: 'e1',
+            event_type: 'preflight',
+            message: 'Priprema dokumenata',
+            created_at: '2026-08-21T10:00:00.000Z',
+            metadata: {
+              lanes: {
+                download: { done: 5, total: 5, failed: 0 },
+                preflight: { done: 2, total: 5, failed: 0 },
+                ocr: null,
+                extract: null,
+              },
+            },
+          },
+          {
+            id: 'e2',
+            event_type: 'ocr',
+            message: 'OCR obrada stranica',
+            created_at: '2026-08-21T10:00:10.000Z',
+            metadata: {
+              lanes: {
+                download: { done: 5, total: 5, failed: 0 },
+                preflight: { done: 5, total: 5, failed: 0 },
+                ocr: { done: 3, total: 10, failed: 0 },
+                extract: { done: 1, total: 5, failed: 0 },
+              },
+            },
+          },
+        ]}
+        onValue={(value) => {
+          latest = value;
+        }}
+      />,
+    );
+
+    expect(latest.timeline.map((e) => e.stageLabel)).toEqual([
+      'Priprema dokumenata',
+      'OCR transkripcija',
+    ]);
+    expect(latest.lanes).toEqual({
+      download: { done: 5, total: 5, failed: 0 },
+      preflight: { done: 5, total: 5, failed: 0 },
+      ocr: { done: 3, total: 10, failed: 0 },
+      extract: { done: 1, total: 5, failed: 0 },
+    });
+  });
+
+  test('does not mix dokument and stranica units in headerCounter and preserves ocr docsDone on stranica lanes', () => {
+    let latest = null;
+
+    render(
+      <Harness
+        events={[
+          {
+            id: 'c1',
+            event_type: 'ocr',
+            message: '',
+            created_at: '2026-08-21T10:00:01.000Z',
+            metadata: {
+              kind: 'stage-counter',
+              stage: 'ocr',
+              done: 266,
+              total: 283,
+              unit: 'dokument',
+              lanes: {
+                ocr: { done: 266, total: 283, unit: 'dokument', failed: 0 },
+              },
+            },
+          },
+          {
+            id: 'c2',
+            event_type: 'ocr',
+            message: '',
+            created_at: '2026-08-21T10:00:02.000Z',
+            metadata: {
+              kind: 'stage-counter',
+              stage: 'ocr',
+              done: 30,
+              total: 48,
+              unit: 'stranica',
+              lanes: {
+                ocr: { done: 30, total: 48, unit: 'stranica', pagesDone: 30, pagesTotal: 48, failed: 0 },
+              },
+            },
+          },
+        ]}
+        onValue={(value) => {
+          latest = value;
+        }}
+      />,
+    );
+
+    expect(latest.headerCounter).toEqual({
+      done: 30,
+      failed: 0,
+      total: 48,
+      unit: 'stranica',
+      stage: 'ocr',
+    });
+    expect(latest.lanes.ocr).toEqual({
+      done: 30,
+      total: 48,
+      unit: 'stranica',
+      pagesDone: 30,
+      pagesTotal: 48,
+      failed: 0,
+      docsDone: 266,
+      docsTotal: 283,
+    });
+  });
 });

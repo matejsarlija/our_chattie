@@ -1,18 +1,10 @@
-// Mocking necessary modules
-const { HumanMessage } = require("@langchain/core/messages");
-
-// Mock ChatGoogleGenerativeAI
 const mockInvoke = jest.fn();
-jest.mock("@langchain/google-genai", () => {
-    return {
-        ChatGoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-            invoke: mockInvoke
-        }))
-    };
-});
+jest.mock('../../llm/openrouterClient.js', () => ({
+    createOpenRouterClient: () => ({ invoke: mockInvoke })
+}));
 
 // Mock retry helper
-jest.mock("../../helpers/geminiRetry", () => ({
+jest.mock("../../llm/retry", () => ({
     withGeminiRetry: jest.fn((fn) => fn()),
     withGeminiTimeout: jest.fn((callable) => callable(undefined))
 }));
@@ -22,9 +14,9 @@ jest.mock("../../helpers/geminiRetry", () => ({
 const {
     synthesizeReport,
     createReasoningEvidenceFromPackage
-} = require('../../court-analysis/reasoning/synthesizer');
-const { SCHEMA_VERSION, validateReport } = require('../../court-analysis/reasoning/schema');
-const { validateClusterEvidencePackage } = require('../../court-analysis/reasoning/evidencePackage');
+} = require('../../court-analysis/reasoning/synthesis/synthesizer');
+const { SCHEMA_VERSION, validateReport } = require('../../court-analysis/reasoning/schema/schema');
+const { validateClusterEvidencePackage } = require('../../court-analysis/reasoning/ledger/evidencePackage');
 
 describe('Synthesizer', () => {
     beforeEach(() => {
@@ -83,12 +75,12 @@ describe('Synthesizer', () => {
             { source: 'd1', text: 'quote', provenance: { acquisitionMode: 'search-window' } }
         ]);
 
-        // Check if the prompt contained key info
         const lastCallArgs = mockInvoke.mock.calls[0][0];
-        // lastCallArgs should be a string or array of messages. 
-        // Our implementation will likely pass a string or HumanMessage.
-        // Let's assume it passes a string for now or we check the content.
-        const promptText = typeof lastCallArgs === 'string' ? lastCallArgs : lastCallArgs[0]?.content || lastCallArgs;
+        const promptText = typeof lastCallArgs === 'string'
+            ? lastCallArgs
+            : Array.isArray(lastCallArgs)
+                ? lastCallArgs.map(({ role, content }) => `${role}: ${content}`).join('\n')
+                : String(lastCallArgs);
         expect(promptText).toContain('St-123/2023');
         expect(promptText).toContain('Party A');
     });
@@ -290,8 +282,8 @@ describe('Synthesizer', () => {
             sourceCaseNumber: 'ST-700/2024'
         });
         expect(evidence.timeline).toHaveLength(1);
-        expect(evidence.claims).toHaveLength(1);
-        expect(evidence.claims[0].evidence[0].provenance.acquisitionMode).toBe('search-window');
+        expect(evidence.claims).toHaveLength(0);
+        expect(evidence.meta.documentLinks[0].sourceProvenance.acquisitionMode).toBe('search-window');
         expect(evidence.claims.some((claim) => claim.text.includes('ST-123/2026'))).toBe(false);
     });
 
@@ -349,12 +341,13 @@ describe('Synthesizer', () => {
             ],
             analyses: [
                 { id: 'analysis-newest', fileName: 'newest.pdf', summary: 'Najnovija analiza', decisionDate: '2025-02-10' },
-                { id: 'analysis-oldest', fileName: 'oldest.pdf', summary: 'Najstarija analiza', decisionDate: '2023-01-01' }
+                { id: 'analysis-oldest', fileName: 'oldest.pdf', summary: 'Najstarija analiza', decisionDate: '2023-01-01' },
+                { id: 'analysis-undated', fileName: 'undated.pdf', summary: 'Nedatirana analiza', decisionDate: null }
             ],
-            moneyFlow: {
+            flows: {
                 entries: [
-                    { sourceId: 'money-newest', amount: 500, currency: 'EUR', description: 'Novija tražbina', date: '2024-06-01' },
-                    { sourceId: 'money-oldest', amount: 100, currency: 'EUR', description: 'Starija tražbina', date: '2022-03-15' }
+                    { id: 'flow-1', kind: 'amount', docId: 'doc-newest', sourceAmount: 500, sourceCurrency: 'EUR', description: 'Novija tražbina', date: '2024-06-01' },
+                    { id: 'flow-2', kind: 'amount', docId: 'doc-oldest', sourceAmount: 100, sourceCurrency: 'EUR', description: 'Starija tražbina', date: '2022-03-15' }
                 ]
             }
         };
@@ -382,7 +375,7 @@ describe('Synthesizer', () => {
 
         // The undated structural document-link claim has no date and must
         // sort after every dated claim.
-        const undatedIndex = evidence.claims.findIndex((claim) => claim.text.includes('Undated structural doc link'));
+        const undatedIndex = evidence.claims.findIndex((claim) => claim.text.includes('Nedatirana analiza'));
         const lastDatedIndex = evidence.claims.findIndex((claim) => claim.text.includes('Najnovija analiza'));
         expect(undatedIndex).toBeGreaterThan(lastDatedIndex);
     });
@@ -442,7 +435,9 @@ describe('Synthesizer', () => {
             events: [{ id: 'event-1', eventType: 'appeal', status: 'remanded' }],
             chains: [{ eventIds: ['event-1'], status: 'remanded' }]
         });
-        expect(report.claims[0].evidence[0].provenance).toEqual({
+        expect(report.generationMode).toBe('llm');
+        expect(report.claims).toEqual([]);
+        expect(report.meta.documentLinks[0].sourceProvenance).toEqual({
             acquisitionMode: 'search-window',
             sourceCaseNumber: 'ST-700/2024'
         });
@@ -454,7 +449,7 @@ describe('Synthesizer', () => {
     });
 
     test('claim lines in the synthesis prompt carry their dates', async () => {
-        const { formatClaimLine } = require('../../court-analysis/reasoning/synthesizer');
+        const { formatClaimLine } = require('../../court-analysis/reasoning/synthesis/synthesizer');
         expect(formatClaimLine({
             text: 'Isplata.',
             confidence: 'high',
@@ -464,7 +459,7 @@ describe('Synthesizer', () => {
             text: 'Bez datuma.',
             confidence: 'medium',
             evidence: [{ metadata: { sourceType: 'document-link' } }],
-        })).toBe('- [Undated] Bez datuma. (Confidence: medium)');
+        })).toBe('- [Nedatirano] Bez datuma. (Confidence: medium)');
 
         mockInvoke.mockResolvedValue({
             content: JSON.stringify({ narrative: 'N.', findings: [], openQuestions: [], nextSteps: [] }),
@@ -511,21 +506,20 @@ describe('Synthesizer', () => {
         expect(promptText).toContain('[C1]');
         expect(promptText).toContain('at most 12 key findings');
         expect(promptText).toContain('at most 8 concise open questions');
-        expect(promptText).toContain('at most 8 concise next steps');
-        expect(report.claims).toHaveLength(462);
+        expect(promptText).not.toContain('next steps');
+        expect(report.claims).toEqual([]);
         expect(report.findings).toHaveLength(12);
         expect(report.findings[0].text.length).toBeLessThanOrEqual(1201);
         expect(report.findings[11].text).toContain('Model finding 19.');
         expect(report.findings[0].citations).toHaveLength(4);
         expect(report.findings[0].citations[0]).toMatchObject({ source: 'claim-0', text: 'Činjenica 0' });
         expect(report.openQuestions).toHaveLength(8);
-        expect(report.nextSteps).toHaveLength(8);
+        expect(report.nextSteps).toEqual([]);
         expect(report.narrative.length).toBeLessThanOrEqual(1501);
         expect(report.meta.synthesisOutputBounds).toMatchObject({
             modelFindingsOmitted: 8,
             fallbackClaimsOmitted: 0,
             openQuestionsOmitted: 12,
-            nextStepsOmitted: 12,
         });
     });
 
@@ -551,7 +545,7 @@ describe('Synthesizer', () => {
     });
 
     test('resolves claim references into structured citations and ignores invented prose', () => {
-        const { resolveFindingCitations } = require('../../court-analysis/reasoning/synthesizer');
+        const { resolveFindingCitations } = require('../../court-analysis/reasoning/synthesis/synthesizer');
         const claimByRef = new Map([
             ['C1', {
                 id: 'analysis-1',

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import Button from '../ui/Button';
 
 const formatClock = (iso) => {
   if (!iso) return '';
@@ -14,33 +15,62 @@ const formatDuration = (durationMs) => {
 const COLLAPSED_LINE_COUNT = 8;
 const STALL_WARNING_MS = 90_000;
 
-function ActivityLine({ item }) {
+function formatFileContext({ caseNumber, entryTitle, fileName }) {
+  const parts = [];
+  if (caseNumber) parts.push(caseNumber);
+  if (entryTitle && entryTitle !== fileName) parts.push(entryTitle);
+  return parts.join(' · ');
+}
+
+function ActivityLine({ item, isLatest = false, isRunning = false }) {
   const time = formatClock(item.createdAt);
   const duration = formatDuration(item.durationMs);
 
   if (item.kind === 'heartbeat') {
     const counts = [item.done, item.total].every((v) => v != null) ? `${item.done}/${item.total}` : null;
+    const activeNow = isRunning && isLatest;
+    const currentLabel = [item.caseNumber, item.entryTitle && item.entryTitle !== item.currentFile ? item.entryTitle : null, item.currentFile]
+      .filter(Boolean)
+      .join(' · ');
     return (
-      <div className="flex items-start gap-2 text-xs text-[var(--text-muted)]">
-        <span aria-hidden className="select-none text-[var(--text-muted)]">·</span>
+      <div className="flex items-start gap-2 text-xs text-ink-muted">
+        <span
+          aria-hidden
+          className={`select-none ${activeNow ? 'glyph-spin text-info' : 'text-ink-muted'}`}
+        >
+          {activeNow ? '◐' : '·'}
+        </span>
         <span className="font-mono">
-          [{time}] još aktivan{counts ? ` — ${counts} analizirano` : ''}{item.currentFile ? ` (trenutno: ${item.currentFile})` : ''}
+          [{time}] još aktivan{counts ? ` — ${counts} analizirano` : ''}
+          {currentLabel ? (
+            <>
+              {' '}
+              (trenutno: <span className="font-medium text-ink">{currentLabel}</span>)
+            </>
+          ) : null}
         </span>
       </div>
     );
   }
 
   const ok = item.status === 'ok';
+  const primaryName = item.fileName || item.message;
+  const contextLabel = formatFileContext({
+    caseNumber: item.caseNumber,
+    entryTitle: item.entryTitle,
+    fileName: primaryName,
+  });
   return (
     <div className="flex items-start gap-2 text-xs">
-      <span aria-hidden className={`select-none font-mono ${ok ? 'text-emerald-600' : 'text-rose-600'}`}>{ok ? '✓' : '✗'}</span>
-      <span className="font-mono text-[var(--text-muted)]">
+      <span aria-hidden className={`select-none font-mono ${ok ? 'text-success' : 'text-danger'}`}>{ok ? '✓' : '✗'}</span>
+      <span className="min-w-0 font-mono text-ink-muted">
         [{time}]{' '}
-        {item.retried && <span title="ponovljeni pokušaj" className="text-amber-600">↻ </span>}
-        <span className={ok ? 'text-[var(--text)]' : 'text-[var(--text)]'}>{item.fileName || item.message}</span>
+        {item.retried && <span title="ponovljeni pokušaj" className="text-warning">↻ </span>}
+        {contextLabel ? <span>{contextLabel} · </span> : null}
+        <span className="text-ink">{primaryName}</span>
         {duration && <span> · {duration}</span>}
         {!ok && (item.reason || item.error) && (
-          <span className="text-rose-600"> — {item.reason || item.error}</span>
+          <span className="text-danger"> — {item.reason || item.error}</span>
         )}
       </span>
     </div>
@@ -73,36 +103,48 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
   if (!activity.length) return null;
 
   const latestCounts = [...activity].reverse().find((item) => item.total != null) || {};
+  const latestWithCurrentFile = [...activity].reverse().find((item) => item.currentFile);
+  const latestActivity = activity[activity.length - 1];
+  const activeFileLabel = isRunning && latestWithCurrentFile
+    ? [
+        latestWithCurrentFile.caseNumber,
+        latestWithCurrentFile.entryTitle && latestWithCurrentFile.entryTitle !== latestWithCurrentFile.currentFile
+          ? latestWithCurrentFile.entryTitle
+          : null,
+        latestWithCurrentFile.currentFile,
+      ].filter(Boolean).join(' · ')
+    : null;
   const visible = expanded ? activity : activity.slice(-COLLAPSED_LINE_COUNT);
 
   const showCounterHeader = headerCounter !== null && headerCounter !== undefined;
+  const counterDone = showCounterHeader && Number.isFinite(Number(headerCounter.done)) ? Number(headerCounter.done) : 0;
   const counterTotal = showCounterHeader ? headerCounter.total : null;
   const counterKnownValue = showCounterHeader && counterKnown && Number.isFinite(counterTotal);
   const counterPercent = counterKnownValue
-    ? Math.min(100, Math.max(0, (headerCounter.done / Math.max(1, counterTotal)) * 100))
+    ? Math.min(100, Math.max(0, (counterDone / Math.max(1, counterTotal)) * 100))
     : 0;
   const counterLine = showCounterHeader
     ? counterKnownValue
-      ? `Obrađeno ${headerCounter.done} od ${counterTotal} ${headerCounter.unit}${headerCounter.failed > 0 ? `, ${headerCounter.failed} neuspjelo` : ''}`
+      ? `Obrađeno ${counterDone} od ${counterTotal} ${headerCounter.unit}${headerCounter.failed > 0 ? `, ${headerCounter.failed} neuspjelo` : ''}`
       : 'Prikupljam popis…'
     : null;
 
   return (
-    <section className="mb-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" data-testid="analysis-activity-log">
+    <section className="card mb-5 p-4" data-testid="analysis-activity-log">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-[var(--text)]">Aktivnost obrade dokumenata</h3>
+        <h3 className="text-sm font-semibold text-ink">Aktivnost obrade dokumenata</h3>
         <div className="flex items-center gap-2">
           {latestCounts.total != null && (
-            <span className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1 font-mono text-xs text-[var(--text-muted)]">
+            <span className="rounded-full border border-line bg-surface-muted px-2.5 py-1 font-mono text-xs text-ink-muted">
               {latestCounts.done ?? 0}/{latestCounts.total}
             </span>
           )}
           {isRunning && liveness && (
             <span
-              className={`rounded-full px-2.5 py-1 text-xs ${
+              className={`rounded-full border px-2.5 py-1 text-xs ${
                 liveness.stalled
-                  ? 'border border-amber-300 bg-amber-50 text-amber-700'
-                  : 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                  ? 'border-line bg-warning-surface text-warning'
+                  : 'border-line bg-success-surface text-success'
               }`}
             >
               {liveness.stalled
@@ -111,29 +153,38 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
             </span>
           )}
           {activity.length > COLLAPSED_LINE_COUNT && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => setExpanded((prev) => !prev)}
-              className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-muted)]"
             >
               {expanded ? 'Prikaži zadnje retke' : `Prikaži cijeli zapis (${activity.length})`}
-            </button>
+            </Button>
           )}
         </div>
       </div>
       {showCounterHeader && (
         <div className="mb-3">
-          <p className="mb-1.5 text-sm font-medium text-[var(--text)]">{counterLine}</p>
+          <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+            <p className="text-sm font-medium text-ink">{counterLine}</p>
+            {activeFileLabel ? (
+              <p className="flex min-w-0 items-center gap-1.5 text-xs text-ink-muted" data-testid="active-file-indicator">
+                <span className="glyph-spin text-info" aria-hidden="true">◐</span>
+                <span className="shrink-0">Trenutno:</span>
+                <span className="truncate font-mono font-medium text-ink">{activeFileLabel}</span>
+              </p>
+            ) : null}
+          </div>
           <div
-            className="h-2 overflow-hidden rounded-full bg-[var(--surface-muted)]"
+            className="h-2 overflow-hidden rounded-full bg-surface-muted"
             role="progressbar"
             aria-label="Napredak obrade"
             {...(counterKnownValue
-              ? { 'aria-valuenow': headerCounter.done, 'aria-valuemin': 0, 'aria-valuemax': counterTotal }
+              ? { 'aria-valuenow': counterDone, 'aria-valuemin': 0, 'aria-valuemax': counterTotal }
               : {})}
           >
             <div
-              className={`h-full rounded-full bg-[var(--accent)] ${counterKnownValue ? '' : 'activity-indeterminate-bar'}`}
+              className={`h-full rounded-full bg-accent ${counterKnownValue ? 'transition-[width] duration-300 ease-out' : 'activity-indeterminate-bar'}`}
               style={counterKnownValue ? { width: `${counterPercent}%` } : undefined}
             />
           </div>
@@ -141,7 +192,12 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
       )}
       <div className="space-y-1">
         {visible.map((item) => (
-          <ActivityLine key={item.id} item={item} />
+          <ActivityLine
+            key={item.id}
+            item={item}
+            isLatest={item.id === latestActivity?.id}
+            isRunning={isRunning}
+          />
         ))}
       </div>
     </section>

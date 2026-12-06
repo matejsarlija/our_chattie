@@ -1,13 +1,16 @@
-const { GEMINI_ROLE_CONFIG } = require('../../helpers/geminiConfig');
+const { OPENROUTER_ROLE_CONFIG } = require('../../llm/openrouterConfig');
 const {
     EXTRACTION_SCHEMA_VERSION,
     REPAIRABLE_FIELDS,
     validateExtraction,
     validateAmount,
+    asFiniteNumberOrNull,
+    hasUsableExtraction,
+    hasReceivableAssignmentCue,
     parseFieldRepairResponse,
     buildFieldRepairPrompt,
     buildFullRepairPrompt
-} = require('../../court-analysis/reasoning/extractionSchema');
+} = require('../../court-analysis/reasoning/schema/extractionSchema');
 
 describe('validateExtraction', () => {
     test('accepts a fully valid document with no gaps', () => {
@@ -286,8 +289,71 @@ describe('validateExtraction', () => {
     });
 
     test('schema version and repairable set are published', () => {
-        expect(EXTRACTION_SCHEMA_VERSION).toBe(4);
-        expect(REPAIRABLE_FIELDS).toEqual(['documentParties', 'amounts', 'propertyFlow', 'proceduralEvents']);
+        expect(EXTRACTION_SCHEMA_VERSION).toBe(5);
+        expect(REPAIRABLE_FIELDS).toEqual(['documentParties', 'amounts', 'propertyFlow', 'proceduralEvents', 'decisionOutcome']);
+    });
+
+    test('parses Croatian thousands and decimal formatting cleanly and expands compact tableRows', () => {
+        expect(asFiniteNumberOrNull('1.200.000,00')).toBe(1200000);
+        expect(asFiniteNumberOrNull('27.682.562,91')).toBe(27682562.91);
+        expect(asFiniteNumberOrNull('-1.500,25')).toBe(-1500.25);
+        expect(asFiniteNumberOrNull('1.200.000')).toBe(1200000);
+
+        const validated = validateExtraction({
+            caseNumber: 'St-2/2013',
+            decisionOutcome: 'granted',
+            tableRows: [
+                {
+                    rbr: '98',
+                    creditor: 'HEP d.d.',
+                    oib: '66124057408',
+                    isplatniRed: 'viši isplatni red II',
+                    establishedEur: '1.200.000,00',
+                    establishedHrk: '9.041.400,00',
+                    paidEur: '100.000,50',
+                    quote: '98. HEP d.d. OIB 66124057408 utvrđeno 1.200.000,00 EUR / namireno 100.000,50 EUR',
+                },
+            ],
+        });
+        expect(validated.valid).toBe(true);
+        expect(validated.value.documentParties).toEqual([
+            expect.objectContaining({ name: 'HEP d.d.', oib: '66124057408' }),
+        ]);
+        expect(validated.value.amounts).toHaveLength(2);
+        expect(validated.value.amounts[0]).toMatchObject({
+            description: 'HEP d.d.',
+            amount: 1200000,
+            amountEur: 1200000,
+            amountHrk: 9041400,
+            amountRole: 'line_item',
+            claimRegistryNumber: '98',
+            isplatniRed: 'viši isplatni red II',
+        });
+        expect(validated.value.amounts[1]).toMatchObject({
+            amount: 100000.5,
+            amountRole: 'paid',
+            eventType: 'namirenje',
+        });
+        expect(hasUsableExtraction({ decisionOutcome: 'rejected' })).toBe(true);
+        expect(hasReceivableAssignmentCue('Ugovorom o ustupu prenosi se potraživanje.')).toBe(true);
+    });
+
+    test('retains invalid OIB digits without dropping a creditor amount row', () => {
+        const validated = validateExtraction({
+            tableRows: [{
+                creditor: 'ADRIA d.o.o.',
+                oib: '8697489827',
+                establishedEur: '125,50',
+                quote: 'ADRIA d.o.o. OIB: 8697489827 | utvrđeno EUR: 125,50',
+            }],
+        });
+        expect(validated.value.documentParties).toEqual([]);
+        expect(validated.value.amounts[0]).toMatchObject({
+            description: 'ADRIA d.o.o.',
+            recipientOib: null,
+            oibInvalid: '8697489827',
+            amount: 125.5,
+        });
     });
 });
 
@@ -384,7 +450,7 @@ describe('parseFieldRepairResponse', () => {
             })),
             citedFilingReferences: Array.from({ length: 20 }, (_, index) => `St-2/2013-${900 + index}`),
         };
-        const estimatedCapacity = GEMINI_ROLE_CONFIG.analysis.maxOutputTokens * 4;
+        const estimatedCapacity = OPENROUTER_ROLE_CONFIG.analysis.maxOutputTokens * 4;
         expect(JSON.stringify(dense).length).toBeLessThan(estimatedCapacity * 0.75);
     });
 });

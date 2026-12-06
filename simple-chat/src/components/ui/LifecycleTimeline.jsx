@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import Button from './Button';
 import { formatEur, formatDate } from './format';
 import { collapseStageRuns, duplicationSummary, normalizeEventDate } from './collapseRuns';
 
@@ -24,6 +25,24 @@ const VALUE_ROLE_LABELS = {
   unknown: 'uloga iznosa nije utvrđena',
 };
 const isNum = (value) => typeof value === 'number' && Number.isFinite(value);
+const stageAmount = (stage) => isNum(stage?.amountEur)
+  ? stage.amountEur
+  : isNum(stage?.value)
+    ? stage.value
+    : stage?.sourceAmount;
+const stageCurrency = (stage) => (
+  isNum(stage?.amountEur) ? 'EUR' : stage?.sourceCurrency || stage?.currency || 'EUR'
+);
+function sourceProvenance(stage) {
+  const pages = Array.isArray(stage?.sourcePages) ? stage.sourcePages.join(', ') : stage?.sourcePages;
+  const chunkId = stage?.sourceChunkId;
+  const chunkLabel = chunkId
+    ? `dio ${String(chunkId).length > 32 ? `…${String(chunkId).slice(-8)}` : String(chunkId)}`
+    : null;
+  return [pages ? `str. ${pages}` : null, chunkLabel]
+    .filter(Boolean)
+    .join(' · ');
+}
 const eventLabel = (type) => EVENT_TYPE_LABELS[type] || 'Događaj';
 const hasDate = (stage) => Boolean(String(stage?.date ?? '').trim());
 
@@ -79,15 +98,21 @@ function safeHttpUrl(value) {
 function relevantSourceRows(stages, sourceDocumentsById) {
   const seen = new Set();
   return stages
-    .filter((stage) => isNum(stage?.value))
+    .filter((stage) => isNum(stageAmount(stage)))
     .map((stage) => {
-      const document = sourceDocumentsById.get(stage?.sourceId);
+      const documentId = stage?.docId || stage?.sourceId;
+      const document = sourceDocumentsById.get(documentId);
       const fileName = document?.fileName || stage?.fileName;
       if (!fileName) return null;
-      const key = stage?.sourceId || fileName;
+      const key = documentId || fileName;
       if (seen.has(key)) return null;
       seen.add(key);
-      return { fileName: String(fileName).split(/[\\/]/).pop(), url: safeHttpUrl(document?.url), key };
+      return {
+        fileName: String(fileName).split(/[\\/]/).pop(),
+        url: safeHttpUrl(document?.url),
+        provenance: sourceProvenance(stage),
+        key,
+      };
     })
     .filter(Boolean);
 }
@@ -114,9 +139,10 @@ function StageRecords({ records }) {
               {parties ? <span>· {parties}</span> : null}
               {isNum(record?.value) ? <span>· {formatAmount(record.value, record.currency)}</span> : null}
             </div>
-            {record?.fileName ? (
-              <div className="mt-0.5 break-all font-mono text-[11px]">
-                {String(record.fileName).split('/').pop()}
+            {record?.fileName || sourceProvenance(record) ? (
+              <div className="mt-0.5 break-words font-mono text-xs">
+                {[record?.fileName ? String(record.fileName).split(/[\\/]/).pop() : null, sourceProvenance(record)]
+                  .filter(Boolean).join(' · ')}
               </div>
             ) : null}
           </li>
@@ -125,10 +151,10 @@ function StageRecords({ records }) {
       </ol>
       {records.length > DETAIL_PAGE_SIZE ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-xs text-ink-muted">
-          <span>Prikaz {start + 1}–{start + visibleRecords.length} od {records.length} zapisa</span>
+          <span className="tabular-nums">Prikaz {start + 1}–{start + visibleRecords.length} od {records.length} zapisa</span>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setPage((value) => value - 1)} disabled={page === 0} className="rounded border border-line-control px-2 py-1 text-ink disabled:opacity-50">Prethodna</button>
-            <button type="button" onClick={() => setPage((value) => value + 1)} disabled={start + visibleRecords.length >= records.length} className="rounded border border-line-control px-2 py-1 text-ink disabled:opacity-50">Sljedeća</button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page === 0}>Prethodna</Button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value + 1)} disabled={start + visibleRecords.length >= records.length}>Sljedeća</Button>
           </div>
         </div>
       ) : null}
@@ -205,9 +231,10 @@ function EventRow({ group }) {
             </summary>
             <StageRecords records={records} />
           </details>
-        ) : stage?.fileName ? (
-          <div className="mt-1.5 break-all font-mono text-[11px] text-ink-muted">
-            {String(stage.fileName).split('/').pop()}
+        ) : stage?.fileName || sourceProvenance(stage) ? (
+          <div className="mt-1.5 break-words font-mono text-xs text-ink-muted">
+            {[stage?.fileName ? String(stage.fileName).split(/[\\/]/).pop() : null, sourceProvenance(stage)]
+              .filter(Boolean).join(' · ')}
           </div>
         ) : null}
       </div>
@@ -217,6 +244,11 @@ function EventRow({ group }) {
           {hasValue ? formatAmount(stage.value, stage.currency) : <span className="text-sm font-normal text-ink-muted">Nije navedeno</span>}
         </div>
         {hasValue ? <div className="text-xs text-ink-muted">iznos naveden u zapisu</div> : null}
+        {isNum(stage?.amountEur) && isNum(stage?.sourceAmount) && stage?.sourceCurrency && stage.sourceCurrency !== 'EUR' ? (
+          <div className="text-xs text-ink-muted">
+            izvorno {formatAmount(stage.sourceAmount, stage.sourceCurrency)}
+          </div>
+        ) : null}
       </div>
     </li>
   );
@@ -239,10 +271,10 @@ function EventList({ groups }) {
       </ol>
       {groups.length > GROUPS_PER_PAGE ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-xs text-ink-muted">
-          <span>Prikaz {start + 1}–{start + visibleGroups.length} od {groups.length} grupa</span>
+          <span className="tabular-nums">Prikaz {start + 1}–{start + visibleGroups.length} od {groups.length} grupa</span>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setPage((value) => value - 1)} disabled={page === 0} className="rounded border border-line-control px-2 py-1 text-ink disabled:opacity-50">Prethodna</button>
-            <button type="button" onClick={() => setPage((value) => value + 1)} disabled={start + visibleGroups.length >= groups.length} className="rounded border border-line-control px-2 py-1 text-ink disabled:opacity-50">Sljedeća</button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page === 0}>Prethodna</Button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value + 1)} disabled={start + visibleGroups.length >= groups.length}>Sljedeća</Button>
           </div>
         </div>
       ) : null}
@@ -285,7 +317,11 @@ export default function LifecycleTimeline({ valueChanges = [], sourceDocuments =
 
       {visibleChanges.map((change, pageIndex) => {
         const index = start + pageIndex;
-        const stages = Array.isArray(change?.stages) ? change.stages : [];
+        const stages = (Array.isArray(change?.stages) ? change.stages : []).map((stage) => ({
+          ...stage,
+          value: stageAmount(stage),
+          currency: stageCurrency(stage),
+        }));
         const groups = collapseStageRuns(stages);
         const datedGroups = groups.filter((group) => hasDate(group.stage));
         const undatedGroups = groups.filter((group) => !hasDate(group.stage));
@@ -371,10 +407,10 @@ export default function LifecycleTimeline({ valueChanges = [], sourceDocuments =
                       <span key={source.key}>
                         {sourceIndex > 0 ? ', ' : ''}
                         {source.url ? (
-                          <a href={source.url} target="_blank" rel="noreferrer" className="font-medium text-accent underline underline-offset-2">
-                            {source.fileName}
+                          <a href={source.url} target="_blank" rel="noreferrer" className="rounded-sm font-medium text-accent underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                            {[source.fileName, source.provenance].filter(Boolean).join(' · ')}
                           </a>
-                        ) : source.fileName}
+                        ) : [source.fileName, source.provenance].filter(Boolean).join(' · ')}
                       </span>
                     ))}
                   </p>
@@ -417,13 +453,13 @@ export default function LifecycleTimeline({ valueChanges = [], sourceDocuments =
       })}
 
       {pageCount > 1 ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-muted">
-          <span>Prikaz {start + 1}–{start + visibleChanges.length} od {changes.length} tražbina</span>
+        <nav aria-label="Navigacija stranica tražbina" className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-muted">
+          <span className="tabular-nums">Prikaz {start + 1}–{start + visibleChanges.length} od {changes.length} tražbina</span>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setPage((value) => value - 1)} disabled={page === 0} className="rounded-md border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50">Prethodna</button>
-            <button type="button" onClick={() => setPage((value) => value + 1)} disabled={page >= pageCount - 1} className="rounded-md border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50">Sljedeća</button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page === 0}>Prethodna</Button>
+            <Button variant="secondary" size="sm" onClick={() => setPage((value) => value + 1)} disabled={page >= pageCount - 1}>Sljedeća</Button>
           </div>
-        </div>
+        </nav>
       ) : null}
     </section>
   );

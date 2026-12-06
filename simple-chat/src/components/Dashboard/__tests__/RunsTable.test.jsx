@@ -85,8 +85,12 @@ describe('StatusBadge — single vocabulary, fails loud', () => {
     ['completed', 'Završeno'],
     ['running', 'U tijeku'],
     ['queued', 'U redu čekanja'],
+    ['partial', 'Djelomično'],
+    ['interrupted', 'Prekinuto'],
     ['canceled', 'Otkazano'],
     ['cancelled', 'Otkazano'],
+    ['partial', 'Djelomično'],
+    ['interrupted', 'Prekinuto'],
     ['error', 'Greška'],
     ['failed', 'Greška'],
   ])('maps %s to the one Croatian label', (input, label) => {
@@ -173,9 +177,17 @@ describe('CoverageCell — three distinct states', () => {
     expect(screen.getByText('5/6 navoda')).toBeTruthy();
   });
 
-  test('an unfinished run says so rather than showing 0', () => {
-    render(<CoverageCell coverage={null} status="error" />);
+  test('shows a glyph, label, and color when coverage is absent for a failed run', () => {
+    const { container } = render(<CoverageCell coverage={null} status="error" />);
     expect(screen.getByText('nije završena')).toBeTruthy();
+    expect(container.querySelector('[aria-hidden="true"]')).toBeTruthy();
+    expect(container.querySelector('.text-danger')).toBeTruthy();
+  });
+
+  test('shows incomplete states alongside existing coverage figures', () => {
+    render(<CoverageCell coverage={{ analyzed: 2, total: 3 }} status="partial" />);
+    expect(screen.getByText('Djelomično')).toBeTruthy();
+    expect(screen.getByText('2')).toBeTruthy();
   });
 
   test('gives the meter an accessible name, not just a coloured bar', () => {
@@ -223,6 +235,48 @@ describe('RunsTable — faithfulness to the approved prototype', () => {
     const note = within(cell).getByText('Prekinuto tijekom preuzimanja');
     expect(note.className).toContain('truncate');
     expect(note.className).toContain('max-w-[16rem]');
+  });
+
+  test('handles interrupted, partial, canceled, queued states and surfaces scanDepth + costUsd', () => {
+    const runs = [
+      {
+        id: 'i1',
+        status: 'interrupted',
+        oib: '11111111111',
+        created_at: '2026-09-30T10:00:00.000Z',
+        error: 'Veza je prekinuta',
+        summary: { scanDepth: 'balanced', costUsd: 0.123 },
+      },
+      {
+        id: 'p1',
+        status: 'partial',
+        oib: '22222222222',
+        created_at: '2026-09-30T10:05:00.000Z',
+        summary: { scanDepth: 'full', costUsd: 0.5, partialReason: 'Nedostupni krediti (402)' },
+      },
+      {
+        id: 'c1',
+        status: 'canceled',
+        oib: '33333333333',
+        created_at: '2026-09-30T10:10:00.000Z',
+      },
+      {
+        id: 'q1',
+        status: 'queued',
+        oib: '44444444444',
+        created_at: '2026-09-30T10:15:00.000Z',
+      },
+    ];
+    render(<RunsTable runs={runs} onOpenRun={() => {}} />);
+
+    expect(screen.getByText('Veza je prekinuta')).toBeInTheDocument();
+    expect(screen.getByText('Nedostupni krediti (402)')).toBeInTheDocument();
+    expect(screen.getByText('Uravnoteženo')).toBeInTheDocument();
+    expect(screen.getByText('Sve')).toBeInTheDocument();
+    expect(screen.getByText('$0.12')).toBeInTheDocument();
+    expect(screen.getByText('$0.50')).toBeInTheDocument();
+    expect(screen.getByText('Analiza otkazana')).toBeInTheDocument();
+    expect(screen.getByText('Analiza čeka u redu')).toBeInTheDocument();
   });
 });
 

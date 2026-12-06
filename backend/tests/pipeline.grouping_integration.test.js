@@ -12,16 +12,12 @@ const mockNormalizeReasoningEvidence = jest.fn((evidencePackage) => ({
 }));
 
 // Mock dependencies
-jest.mock('../court-analysis/agents/download-agent', () => ({
-    DownloadDocumentsTool: jest.fn().mockImplementation(() => ({
-        _call: mockDownloadCall
-    }))
+jest.mock('../court-analysis/acquisition/downloader', () => ({
+    downloadClusterAttachments: mockDownloadCall,
 }));
 
-jest.mock('../court-analysis/agents/analysis-agent', () => ({
-    AnalyzeDocumentsTool: jest.fn().mockImplementation(() => ({
-        _call: mockAnalyzeCall
-    })),
+jest.mock('../court-analysis/extraction/documentAnalyzer', () => ({
+    analyzeClusterDocuments: mockAnalyzeCall,
 }));
 
 
@@ -29,21 +25,17 @@ jest.mock('../court-registry/enricher', () => ({
     enrichParticipants: jest.fn().mockImplementation(p => Promise.resolve(p))
 }));
 
-jest.mock('../court-analysis/reasoning/synthesizer', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/synthesizer', () => ({
     synthesizeReport: mockSynthesizeReport,
     normalizeReasoningEvidence: mockNormalizeReasoningEvidence
 }));
 
-jest.mock('../court-analysis/reasoning/verifier', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/verifier', () => ({
     verifyReport: mockVerifyReport
 }));
 
-// Optional reasoning LLM passes (rerank/planner/follow-up) construct Gemini
-// clients lazily; stub the SDK so the deterministic path runs without network.
-jest.mock('@langchain/google-genai', () => ({
-    ChatGoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-        invoke: jest.fn().mockResolvedValue({ content: '[]' }),
-    })),
+jest.mock('../llm/openrouterClient.js', () => ({
+    createOpenRouterClient: () => ({ invoke: jest.fn().mockResolvedValue({ content: '[]' }) }),
 }));
 
 jest.mock('adm-zip', () => {

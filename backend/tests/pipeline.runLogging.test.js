@@ -12,25 +12,23 @@ const mockLoggerInfo = jest.fn();
 const mockLoggerWarn = jest.fn();
 const mockLoggerError = jest.fn();
 
-jest.mock('../helpers/logger', () => ({
+jest.mock('../services/logger', () => ({
     info: (...args) => mockLoggerInfo(...args),
     warn: (...args) => mockLoggerWarn(...args),
     error: (...args) => mockLoggerError(...args),
     debug: jest.fn(),
+    trace: jest.fn(),
+    agent: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
     redact: (value) => String(value),
     redactSecrets: (value) => String(value),
 }));
 
-jest.mock('../court-analysis/agents/download-agent', () => ({
-    DownloadDocumentsTool: jest.fn().mockImplementation(() => ({
-        _call: mockDownloadCall
-    }))
+jest.mock('../court-analysis/acquisition/downloader', () => ({
+    downloadClusterAttachments: mockDownloadCall,
 }));
 
-jest.mock('../court-analysis/agents/analysis-agent', () => ({
-    AnalyzeDocumentsTool: jest.fn().mockImplementation(() => ({
-        _call: mockAnalyzeCall
-    })),
+jest.mock('../court-analysis/extraction/documentAnalyzer', () => ({
+    analyzeClusterDocuments: mockAnalyzeCall,
 }));
 
 jest.mock('../court-registry/enricher', () => ({
@@ -38,19 +36,17 @@ jest.mock('../court-registry/enricher', () => ({
 }));
 
 
-jest.mock('../court-analysis/reasoning/synthesizer', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/synthesizer', () => ({
     synthesizeReport: mockSynthesizeReport,
     normalizeReasoningEvidence: mockNormalizeReasoningEvidence
 }));
 
-jest.mock('../court-analysis/reasoning/verifier', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/verifier', () => ({
     verifyReport: mockVerifyReport
 }));
 
-jest.mock('@langchain/google-genai', () => ({
-    ChatGoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-        invoke: jest.fn().mockResolvedValue({ content: '[]' }),
-    })),
+jest.mock('../llm/openrouterClient.js', () => ({
+    createOpenRouterClient: () => ({ invoke: jest.fn().mockResolvedValue({ content: '[]' }) }),
 }));
 
 jest.mock('adm-zip', () => {
@@ -66,7 +62,6 @@ const fixture = require('../fixtures/analysis-baselines/mixed-multi-cluster.json
 
 function baseOptions(overrides = {}) {
     return {
-        caseLimit: 3,
         query: fixture.query,
         discoveryMetadata: fixture.discoveryMetadata,
         ...overrides,
@@ -177,7 +172,7 @@ describe('pipeline run logging (runId correlation + run summary)', () => {
             durationMs: expect.any(Number),
             reportError: null,
         }));
-        expect(meta.scanDepth !== undefined).toBe(true);
+        expect(meta.scanDepth).toBe('balanced');
     });
 
     test('failure path emits a failed run summary and still throws PartialAnalysisError', async () => {

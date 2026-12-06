@@ -1,0 +1,522 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createSqliteStore } = require('../services/sqliteStore');
+const { createCreditExhaustedLatch } = require('../llm/creditLatch');
+const { createTaskRouter } = require('../llm/taskRouter');
+const { createRunBus, formatRunEvent } = require('../http/runBus');
+const {
+    investigateCaseWithCloyster,
+    buildCompactCaseBrief,
+    HARD_MAX_TURNS,
+} = require('../court-analysis/reasoning/synthesis/cloysterInvestigator');
+
+function setupTempDb() {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloyster-test-'));
+    const sqliteStore = createSqliteStore({ dataDir: tmpDir });
+    return { tmpDir, sqliteStore };
+}
+
+function seedRunWithCatalog(sqliteStore, runId) {
+    sqliteStore.insertRunChunks({
+        runId,
+        chunks: [
+            {
+                chunkId: 'chunk-real-1',
+                docId: 'doc-dioba-v2',
+                fileName: 'Diobeni popis v2.pdf',
+                caseNumber: '4 St-2/2013-747',
+                sourceEntryIndex: 1,
+                pageNumbers: [1, 2],
+                startIndex: 0,
+                endIndex: 120,
+                text: 'Vjerovnik INA d.d. (OIB 27759560625) utvrđena tražbina 1.200.000,00 EUR, namirenje 1,20%.',
+            },
+        ],
+    });
+    sqliteStore.insertRunFacts({
+        runId,
+        facts: [
+            {
+                id: 'fact-1',
+                kind: 'amount',
+                description: 'Utvrđena tražbina INA d.d.',
+                value: 1200000,
+                valueEur: 1200000,
+                currency: 'EUR',
+                date: '2025-02-19',
+                grounded: true,
+                docId: 'doc-dioba-v2',
+                sourceChunkId: 'chunk-real-1',
+                sourceEntryIndex: 1,
+                sourceStartIndex: 0,
+                sourceEndIndex: 88,
+                sourcePages: [1],
+            },
+        ],
+    });
+    sqliteStore.persistSupersessionGraph({
+        runId,
+        documents: [
+            {
+                docId: 'doc-dioba-v1',
+                sourceEntryIndex: 0,
+                filingReference: '4 St-2/2013-500',
+                trackKey: 'track:dioba:4 St-2/2013:zavrsna:I_visi_red',
+                snapshot: { fileName: 'Diobeni popis v1.pdf', rowCount: 201 },
+            },
+            {
+                docId: 'doc-dioba-v2',
+                sourceEntryIndex: 1,
+                filingReference: '4 St-2/2013-747',
+                trackKey: 'track:dioba:4 St-2/2013:zavrsna:I_visi_red',
+                snapshot: { fileName: 'Diobeni popis v2.pdf', rowCount: 201 },
+            },
+        ],
+        edges: [
+            {
+                id: 'edge-1',
+                fromDocId: 'doc-dioba-v2',
+                toDocId: 'doc-dioba-v1',
+                type: 'amends',
+                details: { rateBefore: '1,23%', rateAfter: '1,20%' },
+            },
+        ],
+        revisionDiffs: [
+            {
+                id: 'diff-1',
+                docId: 'doc-dioba-v2',
+                baseDocId: 'doc-dioba-v1',
+                trackKey: 'track:dioba:4 St-2/2013:zavrsna:I_visi_red',
+                summary: 'Ispravak stope namirenja 1,23% -> 1,20%',
+                delta: { rateBefore: 1.23, rateAfter: 1.20 },
+            },
+        ],
+        currentState: [
+            {
+                trackKey: 'track:dioba:4 St-2/2013:zavrsna:I_visi_red',
+                docId: 'doc-dioba-v2',
+                filingReference: '4 St-2/2013-747',
+                status: 'active',
+                activeRowCount: 201,
+            },
+        ],
+    });
+}
+
+describe('Cloyster Investigator [R382-017]', () => {
+    test('executes bounded SQLite/FTS5 tool loop, disables tools on final turn, emits <300B SSE deltas, and cites real chunk_id', async () => {
+        const { tmpDir, sqliteStore } = setupTempDb();
+        try {
+            const run = await sqliteStore.createAnalysisRun({
+                queryType: 'oib',
+                queryValue: '66124057408',
+                scanDepth: 'full',
+            });
+            seedRunWithCatalog(sqliteStore, run.id);
+
+            const runBus = createRunBus({ analysisStore: sqliteStore });
+            const sseFrames = [];
+            const emittedEvents = [];
+            runBus.subscribe(run.id, (msg) => {
+                if (msg?.frame) sseFrames.push(msg.frame);
+            });
+
+            const routerCalls = [];
+            const mockRouter = {
+                invokeTask: jest.fn(async (_taskType, _messages, opts) => {
+                    routerCalls.push({ toolChoice: opts.toolChoice, hasTools: Array.isArray(opts.tools) && opts.tools.length > 0 });
+                    if (routerCalls.length === 1) {
+                        return {
+                            content: '',
+                            tool_calls: [
+                                { id: 'tc-1', type: 'function', function: { name: 'fts_search', arguments: '{"query":"INA"}' } },
+                                { id: 'tc-2', type: 'function', function: { name: 'query_diffs', arguments: '{}' } },
+                                { id: 'tc-3', type: 'function', function: { name: 'query_facts', arguments: '{"kind":"amount"}' } },
+                                { id: 'tc-4', type: 'function', function: { name: 'read_chunk', arguments: '{"chunkId":"chunk-real-1"}' } },
+                                { id: 'tc-5', type: 'function', function: { name: 'query_creditor', arguments: '{"query":"INA"}' } },
+                            ],
+                            usage_metadata: { input_tokens: 1200, output_tokens: 80, total_tokens: 1280 },
+                        };
+                    }
+                    return {
+                        content: JSON.stringify({
+                            narrative: 'Predmet 4 St-2/2013-747: ispravak diobenog popisa s 1,23% na 1,20%.',
+                            findings: [
+                                {
+                                    text: 'Tražbina INA d.d. iznosi 1.200.000,00 EUR uz stopu namirenja 1,20%.',
+                                    confidence: 'high',
+                                    citations: [{ chunkId: 'chunk-real-1', text: 'utvrđena tražbina 1.200.000,00 EUR' }],
+                                },
+                            ],
+                            openQuestions: [],
+                        }),
+                        usage_metadata: { input_tokens: 1800, output_tokens: 140, total_tokens: 1940 },
+                    };
+                }),
+            };
+
+            const brief = buildCompactCaseBrief(
+                { clusterId: '4 St-2/2013', primaryCaseNumber: '4 St-2/2013-747', coverage: { analyzed: 10, total: 10 } },
+                { sqliteStore, runId: run.id },
+            );
+            expect(brief).toContain('ACTIVE FRONTIER');
+            expect(brief).toContain('1,23% -> 1,20%');
+
+            const report = await investigateCaseWithCloyster(
+                {
+                    clusterId: '4 St-2/2013',
+                    primaryCaseNumber: '4 St-2/2013-747',
+                    coverage: { analyzed: 10, total: 10, failed: 0, partial: 0 },
+                    entries: [],
+                },
+                {
+                    sqliteStore,
+                    runId: run.id,
+                    taskRouter: mockRouter,
+                    onStage: (evt) => {
+                        emittedEvents.push(evt);
+                        runBus.publish({
+                            runId: run.id,
+                            eventType: evt.step,
+                            message: evt.message,
+                            metadata: evt.metadata,
+                        });
+                    },
+                },
+            );
+
+            // Wait a tick for async runBus.publish
+            await new Promise((r) => setTimeout(r, 30));
+
+            expect(report.generationMode).toBe('llm');
+            expect(report.nextSteps).toEqual([]);
+            expect(report.findings).toHaveLength(1);
+            expect(report.findings[0].citations[0]).toMatchObject({
+                chunkId: 'chunk-real-1',
+                source: 'Diobeni popis v2.pdf',
+                docId: 'doc-dioba-v2',
+                fileName: 'Diobeni popis v2.pdf',
+                sourcePages: [1, 2],
+            });
+            expect(routerCalls[0].toolChoice).toBe('auto');
+            expect(routerCalls[0].hasTools).toBe(true);
+
+            expect(emittedEvents.length).toBeGreaterThanOrEqual(1);
+            for (const evt of emittedEvents) {
+                expect(Buffer.byteLength(JSON.stringify(evt))).toBeLessThan(300);
+            }
+            expect(sseFrames.length).toBeGreaterThanOrEqual(1);
+            for (const frame of sseFrames) {
+                expect(Buffer.byteLength(frame)).toBeLessThan(2048);
+            }
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('enforces HARD_MAX_TURNS (12), disables tools on final turn, and caps inspect_page_vision at 4 pages with post-cleanup fallback', async () => {
+        const { tmpDir, sqliteStore } = setupTempDb();
+        try {
+            const run = await sqliteStore.createAnalysisRun({
+                queryType: 'oib',
+                queryValue: '66124057408',
+                scanDepth: 'balanced',
+            });
+            seedRunWithCatalog(sqliteStore, run.id);
+
+            const dummyPdf = path.join(tmpDir, 'dioba.pdf');
+            fs.writeFileSync(dummyPdf, '%PDF-1.4\n');
+            const visionHandler = jest.fn(async ({ page }) => ({ summary: `Page ${page} visual check` }));
+
+            const calls = [];
+            const mockRouter = {
+                invokeTask: jest.fn(async (_taskType, messages, opts) => {
+                    calls.push({ turn: calls.length + 1, toolChoice: opts.toolChoice, hasTools: Boolean(opts.tools) });
+                    if (calls.length <= 5) {
+                        return {
+                            content: '',
+                            tool_calls: [
+                                {
+                                    id: `vis-${calls.length}`,
+                                    type: 'function',
+                                    function: {
+                                        name: 'inspect_page_vision',
+                                        arguments: JSON.stringify({ docId: 'doc-dioba-v2', page: calls.length }),
+                                    },
+                                },
+                                {
+                                    id: `missing-${calls.length}`,
+                                    type: 'function',
+                                    function: {
+                                        name: 'inspect_page_vision',
+                                        arguments: JSON.stringify({ docId: 'doc-cleaned-up', page: 1 }),
+                                    },
+                                },
+                            ],
+                            usage_metadata: { input_tokens: 500, output_tokens: 40, total_tokens: 540 },
+                        };
+                    }
+                    if (opts.toolChoice === 'none') {
+                        // Inspect that 5th vision page was capped and missing PDF returned fallback
+                        const toolMsgs = messages.filter((m) => m.role === 'tool').map((m) => JSON.parse(m.content));
+                        const capped = toolMsgs.find((m) => String(m.reason || '').includes('Vision page cap'));
+                        const cleanedUp = toolMsgs.find((m) => String(m.reason || '').includes('post-cleanup'));
+                        expect(capped).toBeTruthy();
+                        expect(cleanedUp).toMatchObject({ available: false });
+                        return {
+                            content: JSON.stringify({ narrative: 'Konačni nalaz.', findings: [], openQuestions: [] }),
+                            usage_metadata: { input_tokens: 600, output_tokens: 30, total_tokens: 630 },
+                        };
+                    }
+                    return {
+                        content: '',
+                        tool_calls: [{ id: `q-${calls.length}`, type: 'function', function: { name: 'query_diffs', arguments: '{}' } }],
+                        usage_metadata: { input_tokens: 500, output_tokens: 20, total_tokens: 520 },
+                    };
+                }),
+            };
+
+            const report = await investigateCaseWithCloyster(
+                {
+                    clusterId: '4 St-2/2013',
+                    sourceDocuments: [{ docId: 'doc-dioba-v2', filePath: dummyPdf }],
+                    coverage: { analyzed: 1, total: 1 },
+                },
+                {
+                    sqliteStore,
+                    runId: run.id,
+                    taskRouter: mockRouter,
+                    maxTurns: 99, // Must clamp to HARD_MAX_TURNS (12)
+                    visionHandler,
+                },
+            );
+
+            expect(calls).toHaveLength(HARD_MAX_TURNS);
+            expect(calls[HARD_MAX_TURNS - 1].toolChoice).toBe('none');
+            expect(calls[HARD_MAX_TURNS - 1].hasTools).toBe(false);
+            expect(visionHandler).toHaveBeenCalledTimes(4);
+            expect(report.meta.cloyster.maxTurns).toBe(HARD_MAX_TURNS);
+            expect(report.meta.cloyster.visionPagesUsed).toBe(4);
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('degrades gracefully on mid-loop HTTP 402, preserving Turns 1..k-1 traces and returning partial fallback report', async () => {
+        const { tmpDir, sqliteStore } = setupTempDb();
+        try {
+            const run = await sqliteStore.createAnalysisRun({
+                queryType: 'oib',
+                queryValue: '66124057408',
+                scanDepth: 'balanced',
+            });
+            seedRunWithCatalog(sqliteStore, run.id);
+            const creditLatch = createCreditExhaustedLatch({ runId: run.id, sqliteStore });
+
+            let turn = 0;
+            const router = createTaskRouter({
+                creditLatch,
+                sqliteStore,
+                runId: run.id,
+                clientFactory: () => ({
+                    invoke: async () => {
+                        turn += 1;
+                        if (turn === 1) {
+                            sqliteStore.insertLlmTrace({
+                                id: 'trace-turn-1',
+                                runId: run.id,
+                                taskType: 'InvestigateCase',
+                                promptHash: 'ph-1',
+                                requestedModel: 'google/gemini-2.5-flash',
+                                rawResponse: '{"tool_calls":[]}',
+                            });
+                            return {
+                                content: '',
+                                tool_calls: [{ id: 'tc-1', type: 'function', function: { name: 'query_diffs', arguments: '{}' } }],
+                                usage_metadata: { input_tokens: 400, output_tokens: 30, total_tokens: 430 },
+                            };
+                        }
+                        const err = new Error('OpenRouter request failed (402): Insufficient credits');
+                        err.status = 402;
+                        throw err;
+                    },
+                }),
+            });
+
+            const report = await investigateCaseWithCloyster(
+                {
+                    clusterId: '4 St-2/2013',
+                    primaryCaseNumber: '4 St-2/2013-747',
+                    coverage: { analyzed: 2, total: 2 },
+                },
+                {
+                    sqliteStore,
+                    runId: run.id,
+                    creditLatch,
+                    taskRouter: router,
+                },
+            );
+
+            expect(creditLatch.isTripped()).toBe(true);
+            expect(report.generationMode).toBe('deterministic_fallback');
+            expect(report.status).toBe('partial');
+            expect(report.partial_reason).toBe('provider-credits-exhausted');
+            expect(report.meta.cloyster).toMatchObject({
+                turnsCompleted: 1,
+                degradedMidLoop: true,
+                currentStateTracks: 1,
+                revisionDiffsCount: 1,
+            });
+            const { traces } = sqliteStore.listRunTraces({ runId: run.id });
+            expect(traces.length).toBeGreaterThanOrEqual(1);
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('nudges once when model stops with <2 tool calls, and preserves nextSteps and human-readable citation.source', async () => {
+        const { tmpDir, sqliteStore } = setupTempDb();
+        try {
+            const run = await sqliteStore.createAnalysisRun({
+                queryType: 'oib',
+                queryValue: '66124057408',
+                scanDepth: 'balanced',
+            });
+            seedRunWithCatalog(sqliteStore, run.id);
+
+            let turn = 0;
+            const mockRouter = {
+                invokeTask: jest.fn(async (_taskType, messages) => {
+                    turn += 1;
+                    if (turn === 1) {
+                        return {
+                            content: '',
+                            tool_calls: [
+                                { id: 'tc-1', type: 'function', function: { name: 'read_chunk', arguments: '{"chunkId":"chunk-real-1"}' } },
+                            ],
+                            usage_metadata: { input_tokens: 400, output_tokens: 30, total_tokens: 430 },
+                        };
+                    }
+                    if (turn === 2) {
+                        // Model prematurely attempts to emit JSON after only 1 tool call
+                        return {
+                            content: JSON.stringify({
+                                narrative: 'Preuranjeni sažetak.',
+                                findings: [],
+                                openQuestions: [],
+                                nextSteps: ['Korak 1'],
+                            }),
+                            usage_metadata: { input_tokens: 500, output_tokens: 40, total_tokens: 540 },
+                        };
+                    }
+                    if (turn === 3) {
+                        // Should have received the depth nudge in messages
+                        const lastUser = messages[messages.length - 1];
+                        expect(lastUser.role).toBe('user');
+                        expect(lastUser.content).toMatch(/najmanje 2 različita poziva alata/i);
+                        return {
+                            content: '',
+                            tool_calls: [
+                                { id: 'tc-2', type: 'function', function: { name: 'query_diffs', arguments: '{}' } },
+                            ],
+                            usage_metadata: { input_tokens: 600, output_tokens: 30, total_tokens: 630 },
+                        };
+                    }
+                    return {
+                        content: JSON.stringify({
+                            narrative: 'Potpuni izvještaj nakon višestruke provjere.',
+                            findings: [
+                                {
+                                    text: 'Utvrđena tražbina INA d.d.',
+                                    confidence: 'high',
+                                    citations: [{ chunkId: 'chunk-real-1', text: 'utvrđena tražbina 1.200.000,00 EUR' }],
+                                },
+                            ],
+                            openQuestions: ['Je li pravomoćna odluka VTS-a?'],
+                            nextSteps: [
+                                'Provjeriti pravomoćnost rješenja o diobi.',
+                                'Zatražiti uvid u popis unovčenih nekretnina.',
+                                'Pratiti status žalbe na VTS-u.',
+                            ],
+                        }),
+                        usage_metadata: { input_tokens: 700, output_tokens: 100, total_tokens: 800 },
+                    };
+                }),
+            };
+
+            const report = await investigateCaseWithCloyster(
+                { clusterId: '4 St-2/2013', primaryCaseNumber: '4 St-2/2013-747', coverage: { analyzed: 1, total: 1 } },
+                { sqliteStore, runId: run.id, taskRouter: mockRouter },
+            );
+
+            expect(mockRouter.invokeTask).toHaveBeenCalledTimes(4);
+            expect(report.narrative).toContain('Potpuni izvještaj');
+            expect(report.nextSteps).toHaveLength(3);
+            expect(report.findings[0].citations[0].source).toBe('Diobeni popis v2.pdf');
+            expect(report.findings[0].citations[0].source).not.toBe('chunk-real-1');
+            expect(report.meta.cloyster.distinctToolsUsed).toEqual(['read_chunk', 'query_diffs']);
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('rejects placeholder chunkId ("none") and hydrates a real clickable chunk via FTS5 searchRunChunks', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloyster-cit-hydrate-'));
+        const sqliteStore = createSqliteStore({ dbPath: path.join(tmpDir, 'hydrate.db') });
+        try {
+            const run = await sqliteStore.createAnalysisRun({ queryType: 'oib', queryValue: '66124057408' });
+            sqliteStore.insertRunChunks({
+                runId: run.id,
+                chunks: [{
+                    id: 'chunk-borik-sale',
+                    docId: 'doc-borik-1',
+                    fileName: 'Izvješće o unovčenju Borik.pdf',
+                    caseNumber: 'St-2/2013',
+                    pageNumbers: [4],
+                    startIndex: 0,
+                    endIndex: 110,
+                    text: 'Unovčenje nekretnine Robna kuća Borik u Zadru ostvarilo je 7.650.840,77 EUR uz založno pravo B2 Kapitala.',
+                }],
+            });
+            const insertedChunkId = sqliteStore.searchRunChunks({ runId: run.id, docId: 'doc-borik-1', query: '' }).chunks[0].chunkId;
+            const mockRouter = {
+                invokeTask: jest.fn(async () => ({
+                    content: JSON.stringify({
+                        narrative: '### 1. Status i tijek stečajnog postupka\nSažetak.',
+                        findings: [{
+                            text: 'Robna kuća Borik u Zadru unovčena je za 7.650.840,77 EUR.',
+                            confidence: 'high',
+                            citations: [{ chunkId: 'none', text: 'Robna kuća Borik u Zadru 7.650.840,77 EUR' }],
+                        }],
+                        openQuestions: [],
+                        nextSteps: ['Provjeriti završni diobeni popis.'],
+                    }),
+                    usage_metadata: { input_tokens: 400, output_tokens: 80, total_tokens: 480 },
+                })),
+            };
+
+            const report = await investigateCaseWithCloyster(
+                { clusterId: 'St-2/2013', primaryCaseNumber: 'St-2/2013', coverage: { analyzed: 1, total: 1 } },
+                { sqliteStore, runId: run.id, taskRouter: mockRouter, maxTurns: 1 },
+            );
+
+            expect(report.findings[0].citations[0]).toMatchObject({
+                chunkId: insertedChunkId,
+                docId: 'doc-borik-1',
+                fileName: 'Izvješće o unovčenju Borik.pdf',
+                source: 'Izvješće o unovčenju Borik.pdf',
+            });
+            expect(report.findings[0].citations[0].chunkId).not.toBe('none');
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+});

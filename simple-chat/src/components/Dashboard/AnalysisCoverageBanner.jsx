@@ -30,6 +30,9 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
   const total = Number.isFinite(coverage.total) ? coverage.total : null;
   const failed = Number.isFinite(coverage.failed) ? coverage.failed : null;
   const partial = Number.isFinite(coverage.partial) ? coverage.partial : null;
+  const skippedNoise = Number.isFinite(coverage.skippedNoise) && coverage.skippedNoise > 0
+    ? coverage.skippedNoise
+    : null;
 
   const grounded = Number.isFinite(coverage.groundedClaims) ? coverage.groundedClaims : null;
   const totalClaims = Number.isFinite(coverage.totalClaims) ? coverage.totalClaims : null;
@@ -43,6 +46,9 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
     .filter((file) => file.name);
   const partialFiles = (Array.isArray(coverage.partialFiles) ? coverage.partialFiles : [])
     .filter((file) => file?.fileName);
+  const skippedNoiseFiles = (Array.isArray(coverage.skippedNoiseFiles) ? coverage.skippedNoiseFiles : [])
+    .map(failedFileEntry)
+    .filter((file) => file.name);
   return (
     <section id="analysis-coverage" className="card p-5 scroll-mt-20" aria-labelledby="coverage-heading">
       <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -50,6 +56,7 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
           <h2 id="coverage-heading" className="sec-title">Pokrivenost analize</h2>
           <p className="mt-1 text-sm text-ink-muted">
             {analyzed ?? '—'} od {total ?? '—'} dokumenata
+            {skippedNoise ? ` · ${skippedNoise} preskočeno priloga` : ''}
             {failed ? ` · ${failed} nije uspjelo` : ''}
             {partial ? ` · ${partial} djelomično obrađeno` : ''}
           </p>
@@ -87,9 +94,14 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
             Dokumenti koji nisu analizirani ({failedFiles.length})
           </summary>
           <ul className="mt-2 space-y-1 border-l-2 border-line pl-3">
-            {failedFiles.map((file) => (
-              <li key={file.name} className="text-xs text-ink-muted">
-                <span className="font-medium text-ink">{file.name}</span>
+            {failedFiles.map((file, index) => (
+              <li key={file.docId || `${file.fileName || file.name || 'failed'}-${index}`} className="text-xs text-ink-muted">
+                <span className="font-medium text-ink">{file.name || file.fileName}</span>
+                {(file.entryDate || file.entryDisplayId) && (
+                  <span className="ml-1.5 text-[11px] text-ink-muted">
+                    ({[file.entryDate, file.entryDisplayId].filter(Boolean).join(' · ')})
+                  </span>
+                )}
                 {file.reason ? <> — {file.reason}</> : null}
               </li>
             ))}
@@ -102,7 +114,7 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
             Dokumenti obrađeni djelomično ({partialFiles.length})
           </summary>
           <ul className="mt-2 space-y-1 border-l-2 border-line pl-3">
-            {partialFiles.map((file) => {
+            {partialFiles.map((file, index) => {
               const chunks = file.analysisChunks;
               const detail = file.degraded && chunks
                 ? `${chunks.completed ?? 0}/${chunks.total ?? '?'} odlomaka analizirano`
@@ -110,11 +122,31 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
                   ? `izdvajanje teksta skraćeno${file.extraction.pages ? ` nakon ${file.extraction.pages} stranica` : ''}`
                   : 'izdvajanje teksta nije potpuno';
               return (
-                <li key={file.fileName} className="text-xs text-ink-muted">
-                  <span className="font-medium text-ink">{file.fileName}</span> — {detail}
+                <li key={file.docId || `${file.fileName || 'partial'}-${index}`} className="text-xs text-ink-muted">
+                  <span className="font-medium text-ink">{file.fileName}</span>
+                  {(file.entryDate || file.entryDisplayId) && (
+                    <span className="ml-1.5 text-[11px] text-ink-muted">
+                      ({[file.entryDate, file.entryDisplayId].filter(Boolean).join(' · ')})
+                    </span>
+                  )} — {detail}
                 </li>
               );
             })}
+          </ul>
+        </details>
+      ) : null}
+      {skippedNoiseFiles.length > 0 ? (
+        <details className="group mt-3">
+          <summary className="cursor-pointer list-none text-xs text-ink-muted hover:text-ink">
+            Preskočeni prilozi ({skippedNoiseFiles.length})
+          </summary>
+          <ul className="mt-2 space-y-1 border-l-2 border-line pl-3">
+            {skippedNoiseFiles.map((file, index) => (
+              <li key={file.docId || `${file.name || 'skipped'}-${index}`} className="text-xs text-ink-muted">
+                <span className="font-medium text-ink">{file.name}</span>
+                {file.reason ? <> — {file.reason}</> : null}
+              </li>
+            ))}
           </ul>
         </details>
       ) : null}

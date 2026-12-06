@@ -49,6 +49,22 @@ describe('AnalysisActivityLog', () => {
     expect(failedLine.textContent).toContain('✗');
   });
 
+  test('displays caseNumber and entryTitle before fileName when provided', () => {
+    render(
+      <AnalysisActivityLog
+        activity={[{
+          ...fileEvent(1, { fileName: 'Podnesak.pdf' }),
+          caseNumber: '4 St-2/2013-1153',
+          entryTitle: 'Rješenje o prodaji',
+        }]}
+        isRunning={false}
+      />,
+    );
+
+    expect(screen.getByText(/4 St-2\/2013-1153 · Rješenje o prodaji/)).toBeInTheDocument();
+    expect(screen.getByText('Podnesak.pdf')).toBeInTheDocument();
+  });
+
   test('prefers the backend-classified reason over the raw error on failed lines', () => {
     render(
       <AnalysisActivityLog
@@ -92,7 +108,7 @@ describe('AnalysisActivityLog', () => {
     );
 
     expect(screen.getByText(/još aktivan — 34\/123/)).toBeInTheDocument();
-    expect(screen.getByText(/trenutno: Žalba\.pdf/)).toBeInTheDocument();
+    expect(screen.getByText((_, node) => node?.tagName === 'SPAN' && /trenutno:\s*Žalba\.pdf/.test(node.textContent || ''))).toBeInTheDocument();
   });
 
   test('collapses long logs behind an expand toggle', () => {

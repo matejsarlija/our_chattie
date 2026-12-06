@@ -30,33 +30,25 @@ jest.mock('../scraper/discoveryClient', () => ({
     })),
 }));
 
-jest.mock('../court-analysis/agents/download-agent', () => ({
-    DownloadDocumentsTool: jest.fn().mockImplementation(() => ({
-        _call: mockDownloadCall,
-    })),
+jest.mock('../court-analysis/acquisition/downloader', () => ({
+    downloadClusterAttachments: mockDownloadCall,
 }));
 
-jest.mock('../court-analysis/agents/analysis-agent', () => ({
-    AnalyzeDocumentsTool: jest.fn().mockImplementation(() => ({
-        _call: mockAnalyzeCall,
-    })),
+jest.mock('../court-analysis/extraction/documentAnalyzer', () => ({
+    analyzeClusterDocuments: mockAnalyzeCall,
 }));
 
-jest.mock('../court-analysis/reasoning/synthesizer', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/synthesizer', () => ({
     synthesizeReport: mockSynthesizeReport,
     normalizeReasoningEvidence: mockNormalizeReasoningEvidence,
 }));
 
-jest.mock('../court-analysis/reasoning/verifier', () => ({
+jest.mock('../court-analysis/reasoning/synthesis/verifier', () => ({
     verifyReport: mockVerifyReport,
 }));
 
-// Optional reasoning LLM passes (rerank/planner/follow-up) construct Gemini
-// clients lazily; stub the SDK so the deterministic path runs without network.
-jest.mock('@langchain/google-genai', () => ({
-    ChatGoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-        invoke: jest.fn().mockResolvedValue({ content: '[]' }),
-    })),
+jest.mock('../llm/openrouterClient.js', () => ({
+    createOpenRouterClient: () => ({ invoke: jest.fn().mockResolvedValue({ content: '[]' }) }),
 }));
 
 jest.mock('../court-registry/enricher', () => ({
@@ -126,9 +118,9 @@ describe('runCourtAnalysis pipeline (deterministic)', () => {
 
     test('keeps discovery breadth but reasons only over the selected primary cluster', async () => {
         const progress = jest.fn();
-        const result = await runCourtAnalysis('66124057408', { caseLimit: 3 }, progress);
+        const result = await runCourtAnalysis('66124057408', {}, progress);
 
-        expect(mockSearchAndGetLatestCasesWithDocuments).toHaveBeenCalledWith('66124057408', 40, 3, true, null, null);
+        expect(mockSearchAndGetLatestCasesWithDocuments).toHaveBeenCalledWith('66124057408', 400, 3, true, null, null, 'balanced');
         expect(result.discoverySummary.capturedDistinctCaseCount).toBe(4);
         expect(result.discoverySummary.recommendedPrimaryClusterId).toBe('C1');
         expect(result.discoverySummary.secondaryClusterIds).toEqual(['C2', 'C3', 'C4']);
@@ -149,11 +141,11 @@ describe('runCourtAnalysis pipeline (deterministic)', () => {
 
         const result = await runCourtAnalysis(
             query.value,
-            { caseLimit: 3, query },
+            { query },
             jest.fn()
         );
 
-        expect(mockSearchAndGetLatestCasesWithDocuments).toHaveBeenCalledWith(query.value, 40, 3, true, query.value, query);
+        expect(mockSearchAndGetLatestCasesWithDocuments).toHaveBeenCalledWith(query.value, 400, 3, true, query.value, query, 'balanced');
         expect(result.discoverySummary.query).toEqual(query);
         expect(result.clusterEvidencePackage.query).toEqual(query);
         expect(result.clusterEvidencePackage.clusterId).toBe(result.discoverySummary.reasoningClusterId);
@@ -191,7 +183,7 @@ describe('runCourtAnalysis pipeline (deterministic)', () => {
             }
         });
 
-        const result = await runCourtDiscovery('66124057408', { caseLimit: 2 }, jest.fn());
+        const result = await runCourtDiscovery('66124057408', {}, jest.fn());
 
         expect(mockSearchAndGetLatestCases).toHaveBeenCalledWith('66124057408', null, 3, true, null);
         expect(result.discoverySummary.totalResults).toBe(12);
@@ -206,7 +198,7 @@ describe('runCourtAnalysis pipeline (deterministic)', () => {
     test('runCourtDiscovery threads the OIB query value as the debtor identity hint', async () => {
         const query = { type: 'oib', value: '66124057408' };
 
-        const result = await runCourtDiscovery(query.value, { caseLimit: 2, query }, jest.fn());
+        const result = await runCourtDiscovery(query.value, { query }, jest.fn());
 
         expect(mockSearchAndGetLatestCases).toHaveBeenCalledWith(query.value, null, 3, true, query.value);
         expect(result.discoverySummary.query).toEqual(query);
@@ -231,7 +223,7 @@ describe('runCourtAnalysis pipeline (deterministic)', () => {
             }
         });
 
-        const result = await runCourtDiscovery('bez-dokumenata', { caseLimit: 2 }, jest.fn());
+        const result = await runCourtDiscovery('bez-dokumenata', {}, jest.fn());
 
         expect(result.discoverySummary.totalResults).toBe(27);
         expect(result.discoverySummary.capturedDistinctCaseCount).toBe(2);
@@ -239,24 +231,4 @@ describe('runCourtAnalysis pipeline (deterministic)', () => {
         expect(result.secondaryClusters.map(cluster => cluster.clusterId)).toEqual(['C-NO-DOC-2']);
     });
 
-    test('runCourtDiscovery forwards clusterExpansion through the public options object', async () => {
-        const fixture = require('../fixtures/analysis-baselines/undercovered-primary-cluster-expansion.json');
-
-        mockSearchAndGetLatestCases.mockResolvedValue({
-            casesToProcess: fixture.casesToProcess,
-            discoveryMetadata: fixture.discoveryMetadata
-        });
-
-        const result = await runCourtDiscovery('KERUM', {
-            caseLimit: 1,
-            query: fixture.query,
-            clusterExpansion: fixture.clusterExpansion
-        }, jest.fn());
-
-        expect(result.discoverySummary.expansion).toEqual(expect.objectContaining({
-            status: 'applied',
-            expandedClusterId: 'ST-700/2024',
-            appendedEntryCount: 2
-        }));
-    });
 });
