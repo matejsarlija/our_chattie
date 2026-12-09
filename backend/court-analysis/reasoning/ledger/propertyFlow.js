@@ -15,6 +15,7 @@ const { findCitationLinkedPairs } = require('./citationGraph');
 const { normalizeText } = require('../retrieval/indexer');
 const { parseDate } = require('../synthesis/timelineBuilder');
 const { normalizeClaimRegistryNumber } = require('./claimRegistry');
+const { normalizePaymentRank } = require('./paymentRank');
 
 // Normalize + collect moved to flow.js (flow-consolidation PR2): the unified
 // collector + property derived view reproduce this module's historical output
@@ -67,18 +68,24 @@ function resolveSupersedesTarget(ref, entriesById, entries) {
  * `supersedes` linkage; any description-fallback edge marks the timeline
  * `supersedes-inferred` (an inference candidate, never legal truth).
  */
-function resolveSupersedesTargetWithBasis(ref, entriesById, entries) {
+function resolveSupersedesTargetWithBasis(ref, entriesById, entries, sourceEntry = null) {
     const none = { target: null, basis: null };
     if (!ref) return none;
     const trimmed = String(ref).trim();
-    if (!trimmed) return none;
+    if (trimmed.length < 2 && !/^\d+$/.test(trimmed)) return none;
     // 1. Stable per-run id match (prop-N).
-    if (entriesById.has(trimmed)) return { target: entriesById.get(trimmed), basis: 'id' };
-    if (entriesById.has(trimmed.toLowerCase())) return { target: entriesById.get(trimmed.toLowerCase()), basis: 'id' };
+    if (entriesById.has(trimmed)) {
+        const t = entriesById.get(trimmed);
+        if (t !== sourceEntry) return { target: t, basis: 'id' };
+    }
+    if (entriesById.has(trimmed.toLowerCase())) {
+        const t = entriesById.get(trimmed.toLowerCase());
+        if (t !== sourceEntry) return { target: t, basis: 'id' };
+    }
     // L-01 — ID-first: real registry/filing identifiers (J-04) beat fuzzy
     // text. An explicit supersedes citing "106" or "St-2/2013-1196-1"
     // resolves by exact identifier equality before any prose guessing.
-    const list = Array.isArray(entries) ? entries : [];
+    const list = (Array.isArray(entries) ? entries : []).filter((e) => e !== sourceEntry);
     const lowered = trimmed.toLowerCase();
     const normalizedTrimmed = normalizeClaimRegistryNumber(trimmed);
     for (const entry of list) {
@@ -102,7 +109,7 @@ function resolveSupersedesTargetWithBasis(ref, entriesById, entries) {
     // but cannot know our generated ids — a reference containing (or contained
     // in) another entry's description resolves to that entry.
     const normalizedRef = normalizeText(trimmed);
-    if (!normalizedRef) return none;
+    if (!normalizedRef || normalizedRef.length < 4) return none;
     for (const entry of list) {
         const normalizedDesc = normalizeText(entry?.description || '');
         if (!normalizedDesc) continue;
@@ -113,17 +120,8 @@ function resolveSupersedesTargetWithBasis(ref, entriesById, entries) {
     return none;
 }
 
-/**
- * TR-3 — lifecycle identity floor. A description group is the SAME receivable
- * only on identifier evidence: a shared claim-registry number, filing
- * reference, party (transferor/transferee, any slot), payment rank, or date.
- * Groups with none of these are "possibly related," never contradictory —
- * unlinked competing descriptions without identifiers must not become
- * conflicts.
- */
-
 function sharesLifecycleIdentifiers(groupEntries) {
-    const seen = { registry: new Set(), filing: new Set(), party: new Set(), rank: new Set(), date: new Set() };
+    const seen = { registry: new Set(), filing: new Set(), party: new Set(), date: new Set() };
     const norm = (value) => normalizeText(String(value || '')).trim();
     for (const entry of groupEntries) {
         const reg = normalizeClaimRegistryNumber(entry?.claimRegistryNumber);
@@ -141,11 +139,6 @@ function sharesLifecycleIdentifiers(groupEntries) {
             if (!name) continue;
             if (seen.party.has(name)) return true;
             seen.party.add(name);
-        }
-        const rank = norm(entry?.isplatniRed);
-        if (rank) {
-            if (seen.rank.has(rank)) return true;
-            seen.rank.add(rank);
         }
         const date = norm(entry?.date);
         if (date) {
@@ -283,10 +276,24 @@ function reconcileTrazbinaLifecycle(trazbinaEntries, allEntries, context = {}, v
         if (!registryClusters.has(reg)) registryClusters.set(reg, []);
         registryClusters.get(reg).push(entry);
     }
-    for (const [reg, clusterEntries] of registryClusters) {
-        if (clusterEntries.length < 2) continue;
-        for (const entry of clusterEntries) registryConsumed.add(entry.id);
-        valueChanges.push(buildValueChangeTimeline(clusterEntries, 'claimRegistryNumber', effectiveValue));
+    for (const [, rawClusterEntries] of registryClusters) {
+        const nonNullRanks = new Set(
+            rawClusterEntries
+                .map((e) => normalizePaymentRank(e?.isplatniRed)?.key || null)
+                .filter(Boolean),
+        );
+        const subClusters = nonNullRanks.size > 1
+            ? Object.values(rawClusterEntries.reduce((acc, e) => {
+                const rk = normalizePaymentRank(e?.isplatniRed)?.key || 'none';
+                (acc[rk] ||= []).push(e);
+                return acc;
+            }, {}))
+            : [rawClusterEntries];
+        for (const clusterEntries of subClusters) {
+            if (clusterEntries.length < 2) continue;
+            for (const entry of clusterEntries) registryConsumed.add(entry.id);
+            valueChanges.push(buildValueChangeTimeline(clusterEntries, 'claimRegistryNumber', effectiveValue));
+        }
     }
 
     // L-02 — citation edges are a second explicit link signal: entries whose
@@ -315,8 +322,8 @@ function reconcileTrazbinaLifecycle(trazbinaEntries, allEntries, context = {}, v
         const chainEdges = []; // {from, to, basis}
         for (const entry of groupEntries) {
             if (!entry.supersedes) continue;
-            const { target, basis } = resolveSupersedesTargetWithBasis(entry.supersedes, entriesById, groupEntries);
-            if (target && groupEntries.includes(target)) {
+            const { target, basis } = resolveSupersedesTargetWithBasis(entry.supersedes, entriesById, groupEntries, entry);
+            if (target && target !== entry && groupEntries.includes(target)) {
                 linked.add(entry.id);
                 linked.add(target.id);
                 chainEdges.push({ from: target, to: entry, basis });
@@ -333,39 +340,67 @@ function reconcileTrazbinaLifecycle(trazbinaEntries, allEntries, context = {}, v
             }
         }
 
-        if (linked.size === groupEntries.length && chainEdges.length > 0) {
-            // Fully chained: surface as a value-change timeline finding. Any
-            // description-fallback edge marks the timeline inferred (TR-3).
-            const inferred = chainEdges.some((edge) => edge.basis === 'description');
-            valueChanges.push(buildValueChangeTimeline(
-                groupEntries,
-                inferred ? 'supersedes-inferred' : 'supersedes',
-                effectiveValue
-            ));
-        } else {
-            // Not fully chained: competing claims. A genuine conflict needs
-            // genuinely differing transferees AND shared identifiers (TR-3
-            // identity floor) — same description alone never contradicts.
-            const transferees = [...new Set(groupEntries.map((e) => String(e.transferee || '').trim()).filter(Boolean))];
-            if (transferees.length > 1 && sharesLifecycleIdentifiers(groupEntries)) {
+        // Extract connected components of size >= 2 so disconnected components still form timelines
+        const adj = new Map();
+        for (const edge of chainEdges) {
+            if (!adj.has(edge.from.id)) adj.set(edge.from.id, []);
+            if (!adj.has(edge.to.id)) adj.set(edge.to.id, []);
+            adj.get(edge.from.id).push({ neighbor: edge.to, basis: edge.basis });
+            adj.get(edge.to.id).push({ neighbor: edge.from, basis: edge.basis });
+        }
+        const visited = new Set();
+        const entryByGroupId = new Map(groupEntries.map((e) => [e.id, e]));
+        for (const startId of linked) {
+            if (visited.has(startId)) continue;
+            const compEntries = [];
+            const compBases = [];
+            const queue = [startId];
+            visited.add(startId);
+            while (queue.length > 0) {
+                const currId = queue.shift();
+                const currEntry = entryByGroupId.get(currId);
+                if (currEntry) compEntries.push(currEntry);
+                for (const { neighbor, basis } of adj.get(currId) || []) {
+                    compBases.push(basis);
+                    if (!visited.has(neighbor.id)) {
+                        visited.add(neighbor.id);
+                        queue.push(neighbor.id);
+                    }
+                }
+            }
+            if (compEntries.length >= 2) {
+                const inferred = compBases.some((b) => b === 'description');
+                valueChanges.push(buildValueChangeTimeline(
+                    compEntries,
+                    inferred ? 'supersedes-inferred' : 'supersedes',
+                    effectiveValue,
+                ));
+            }
+        }
+
+        const unlinkedEntries = groupEntries.filter((e) => !linked.has(e.id));
+        if (unlinkedEntries.length >= 2 || (unlinkedEntries.length === 1 && linked.size > 0 && linked.size < groupEntries.length)) {
+            const remainder = unlinkedEntries.length >= 2 ? unlinkedEntries : groupEntries;
+            const transferees = [...new Set(remainder.map((e) => String(e.transferee || '').trim()).filter(Boolean))];
+            if (transferees.length > 1 && sharesLifecycleIdentifiers(remainder)) {
                 conflicts.push({
-                    finding: `Konkurentske tvrdnje o istoj tražbini: ${groupEntries[0].description} — stjecatelji ${transferees.join(' vs ')}.`,
-                    reason: `Tražbina "${groupEntries[0].description}" prenesena je na različite stjecatelje bez lanca koji bi razriješio koja je tvrdnja mjerodavna.`,
-                    sources: groupEntries.map((e) => e.sourceId).filter(Boolean),
+                    finding: `Konkurentske tvrdnje o istoj tražbini: ${remainder[0].description} — stjecatelji ${transferees.join(' vs ')}.`,
+                    reason: `Tražbina "${remainder[0].description}" prenesena je na različite stjecatelje bez lanca koji bi razriješio koja je tvrdnja mjerodavna.`,
+                    sources: remainder.map((e) => e.sourceId).filter(Boolean),
                     source: 'reconciliation',
                     kind: 'lifecycle',
                 });
             } else if (transferees.length > 1) {
                 openQuestions.push({
-                    text: `Moguće povezane tvrdnje o tražbini "${groupEntries[0].description}" — stjecatelji ${transferees.join(' vs ')} — bez zajedničkih identifikatora (broj iz registra, broj spisa, stranke, isplatni red, datum) nije moguće potvrditi radi li se o istom potraživanju.`,
-                    sources: groupEntries.map((e) => e.sourceId).filter(Boolean),
+                    text: `Moguće povezane tvrdnje o tražbini "${remainder[0].description}" — stjecatelji ${transferees.join(' vs ')} — bez zajedničkih identifikatora (broj iz registra, broj spisa, stranke, isplatni red, datum) nije moguće potvrditi radi li se o istom potraživanju.`,
+                    sources: remainder.map((e) => e.sourceId).filter(Boolean),
                     source: 'reconciliation',
                     kind: 'lifecycle',
                     relationship: 'possibly-related',
                 });
             } else {
                 openQuestions.push({
-                    text: `Tražbina "${groupEntries[0].description}" pojavljuje se u ${groupEntries.length} dokument(a) bez povezujućeg lanca — je li riječ o istom potraživanju u različitim fazama?`,
+                    text: `Tražbina "${remainder[0].description}" pojavljuje se u ${remainder.length} dokument(a) bez povezujućeg lanca — je li riječ o istom potraživanju u različitim fazama?`,
                     source: 'reconciliation',
                     kind: 'lifecycle',
                 });

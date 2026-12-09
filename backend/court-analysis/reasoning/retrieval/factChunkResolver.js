@@ -12,9 +12,15 @@ function findQuoteSpan(text, quote, segment) {
     const upper = Math.min(text.length, Number.isFinite(segment?.endIndex) ? segment.endIndex : text.length);
     const match = text.indexOf(quote, lower);
     if (match >= 0 && match < upper) return { start: match, end: Math.min(text.length, match + quote.length) };
-    const normalizedText = normalizeWhitespace(text.slice(lower, upper));
     const normalizedQuote = normalizeWhitespace(quote);
-    if (normalizedQuote && normalizedText.includes(normalizedQuote)) return { start: lower, end: Math.min(upper, lower + quote.length) };
+    if (!normalizedQuote) return null;
+    const tokens = normalizedQuote.split(' ').filter(Boolean).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (tokens.length > 0) {
+        const slice = text.slice(lower, upper);
+        const re = new RegExp(tokens.join('\\s+'));
+        const m = re.exec(slice);
+        if (m) return { start: lower + m.index, end: lower + m.index + m[0].length };
+    }
     return null;
 }
 
@@ -27,16 +33,21 @@ function resolveFactRetrievalChunkIds(aiResult, retrievalChunks, fullText, segme
         aiResult[field] = aiResult[field].map((fact) => {
             if (!fact || typeof fact !== 'object') return fact;
             const span = findQuoteSpan(text, fact.quote, segmentFor(fact));
+            if (!span) {
+                return { ...fact, sourceChunkId: null, sourceStartIndex: null, sourceEndIndex: null };
+            }
             const candidates = retrievalChunks.map((chunk) => {
                 const start = Number(chunk.metadata?.startIndex) || 0;
                 const end = Number(chunk.metadata?.endIndex) || start + chunk.text.length;
-                const overlap = span ? Math.max(0, Math.min(end, span.end) - Math.max(start, span.start)) : 0;
+                const overlap = Math.max(0, Math.min(end, span.end) - Math.max(start, span.start));
                 return { chunk, start, end, overlap };
             });
             const selected = candidates.sort((a, b) => b.overlap - a.overlap)[0];
-            if (!selected) return fact;
-            let startIndex = span && selected.overlap > 0 ? Math.max(0, span.start - selected.start) : 0;
-            let endIndex = span && selected.overlap > 0 ? Math.min(selected.chunk.text.length, span.end - selected.start) : selected.chunk.text.length;
+            if (!selected || selected.overlap <= 0) {
+                return { ...fact, sourceChunkId: null, sourceStartIndex: null, sourceEndIndex: null };
+            }
+            let startIndex = Math.max(0, span.start - selected.start);
+            let endIndex = Math.min(selected.chunk.text.length, span.end - selected.start);
             if (endIndex <= startIndex) { startIndex = 0; endIndex = Math.min(1, selected.chunk.text.length); }
             return { ...fact, sourceChunkId: selected.chunk.id, sourceStartIndex: startIndex, sourceEndIndex: endIndex };
         });

@@ -422,6 +422,7 @@ function buildCanonicalParties(analyses = [], entries = []) {
         if (OCR_STECAJ_RE.test(alias)) score -= 30;
         if (TRAILING_DATE_SUFFIX_RE.test(alias)) score -= 25;
         if (/^kredit\s+/i.test(alias)) score -= 25;
+        if (/\bkao\s+\w+\s+za\b/i.test(alias)) score -= 35;
         if (PARENTHETICAL_NOTE_RE.test(alias)) score -= 20;
         if (INLINE_OIB_TEST_RE.test(alias)) score -= 15;
         if (LEADING_ALLCAPS_WORD_RE.test(alias)) score -= 6;

@@ -53,7 +53,7 @@ const ROMAN = { i: 1, ii: 2, iii: 3, iv: 4, v: 5 };
 
 // Every ordinal surface form, accent-folded, for one alternation.
 const ORDINAL_RE = new RegExp(
-  `^\\s*(?:(${Object.keys(ORDINAL_WORDS).join('|')})|(${Object.keys(ROMAN).join('|')}))\\b\\.?\\s`,
+  `^\\s*(?:(${Object.keys(ORDINAL_WORDS).join('|')})|(${Object.keys(ROMAN).join('|')}))\\b\\.?(?:\\s|\\b|$)`,
 );
 
 // "isplatni red" family — the term that makes the ordinal a payment rank.

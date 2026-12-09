@@ -60,19 +60,77 @@ function parseIsoDateMs(value) {
     return null;
 }
 
+const stripRegisterPrefix = (ref) => String(ref || '').replace(/^\d+\.?\s+/, '').trim();
+
+const SNAPSHOT_TRACK_PREFIXES = ['djelomicna_', 'zavrsna|', 'naknadna|', 'ispitane_trazbine|'];
+function isSnapshotTrack(trackKey) {
+    return typeof trackKey === 'string' && SNAPSHOT_TRACK_PREFIXES.some((prefix) => trackKey.startsWith(prefix));
+}
+
+function parseCroatianOrdinalNumber(word) {
+    const map = {
+        prva: 1, prvi: 1,
+        druga: 2, drugi: 2,
+        treca: 3, treci: 3,
+        cetvrta: 4, cetvrti: 4,
+        peta: 5, peti: 5,
+        sesta: 6, sesti: 6,
+    };
+    return map[word] || null;
+}
+
 function deriveTrackKey(analysis = {}, preNormalizedText = null) {
+    const headerNormalized = normalizeText([
+        analysis.fileName,
+        analysis.entryTitle,
+        analysis.docKind,
+        analysis.decisionOutcome,
+        ...(analysis.proceduralEvents || []).map((e) => e?.description),
+        ...(analysis.metadataProceduralEvents || []).map((e) => e?.description),
+    ].filter(Boolean).join(' '));
     const normalized = typeof preNormalizedText === 'string'
         ? preNormalizedText
         : normalizeText(sourceTextFor(analysis));
-    const distribution = /(?:\b(?:1\.?|prva|prvi)\s+djelomicn(?:a|i)\s+diob\w*|\bdjelomicn(?:a|i)\s+(?:dioba\s*)?1\b)/.test(normalized) ? 'djelomicna_1'
-        : /(?:\b(?:2\.?|druga|drugi)\s+djelomicn(?:a|i)\s+diob\w*|\bdjelomicn(?:a|i)\s+(?:dioba\s*)?2\b)/.test(normalized) ? 'djelomicna_2'
-            : /\bzavrsn(?:i|a)\s+(?:racun\w*|diob\w*)/.test(normalized) ? 'zavrsna'
-                : /\bnaknadn(?:a|i)\s+(?:diob\w*|namirenj\w*)/.test(normalized) ? 'naknadna' : 'snapshot';
-    const rank = /\b(?:ii\.?|drugi)\s+vis\w+\s+(?:isplatn\w+\s+)?red/.test(normalized) ? 'II_visi_red'
-        : /\b(?:i\.?|prvi)\s+vis\w+\s+(?:isplatn\w+\s+)?red/.test(normalized) ? 'I_visi_red'
-            : /\bniz\w+\s+(?:isplatn\w+\s+)?red/.test(normalized) ? 'nizi_red' : 'unclassified';
-    const hearingMatch = normalized.match(/posebno\s+ispitno\s+rocist.{0,50}?(\d{1,2}[.\-/]\d{1,2}[.\-/]\d{4}|\d{4}-\d{2}-\d{2})/);
-    const hearing = hearingMatch ? `posebno_ispitno_rociste:${hearingMatch[1].replace(/[.\/]/g, '-')}` : 'none';
+    const metaText = headerNormalized || normalized;
+
+    let distribution = 'snapshot';
+    const numDiobaMatch = metaText.match(/\b(\d+)\.?\s*djelomicn(?:a|i)\s+diob\w*|\bdjelomicn(?:a|i)\s+(?:dioba\s*)?(\d+)\b/);
+    const wordDiobaMatch = metaText.match(/\b(prva|prvi|druga|drugi|treca|treci|cetvrta|cetvrti|peta|peti|sesta|sesti)\s+djelomicn(?:a|i)\s+diob\w*/);
+    if (numDiobaMatch) {
+        distribution = `djelomicna_${numDiobaMatch[1] || numDiobaMatch[2]}`;
+    } else if (wordDiobaMatch) {
+        const n = parseCroatianOrdinalNumber(wordDiobaMatch[1]);
+        distribution = n ? `djelomicna_${n}` : 'djelomicna_1';
+    } else if (/\bzavrsn(?:i|a)\s+(?:racun\w*|diob\w*)/.test(metaText)) {
+        distribution = 'zavrsna';
+    } else if (/\bnaknadn(?:a|i)\s+(?:diob\w*|namirenj\w*)/.test(metaText)) {
+        distribution = 'naknadna';
+    } else if (/\b(?:ispitn\w*\s+rocist\w*|tablic\w*\s+ispitan\w*\s+trazbin\w*|popis\s+ispitan\w*\s+trazbin\w*|ispitan\w*\s+trazbin\w*)/.test(metaText)) {
+        distribution = 'ispitane_trazbine';
+    }
+
+    const hasRank1 = /\b(?:i\.?|prvi|prvog)\s+vis\w+\s+(?:isplatn\w+\s+)?red/.test(normalized)
+        || /\b(?:i\.?|prvi)\s+i\s+(?:ii\.?|drugi)\s+vis\w+/.test(normalized);
+    const hasRank2 = /\b(?:ii\.?|drugi|drugog)\s+vis\w+\s+(?:isplatn\w+\s+)?red/.test(normalized);
+    const rank = (hasRank1 && hasRank2)
+        ? 'multi_red'
+        : hasRank2
+            ? 'II_visi_red'
+            : hasRank1
+                ? 'I_visi_red'
+                : /\bniz\w+\s+(?:isplatn\w+\s+)?red/.test(normalized)
+                    ? 'nizi_red'
+                    : 'unclassified';
+
+    const posebniMatch = normalized.match(/posebno\s+ispitno\s+rocist.{0,50}?(\d{1,2}[.\-/]\d{1,2}[.\-/]\d{4}|\d{4}-\d{2}-\d{2})/);
+    const opceMatch = distribution === 'ispitane_trazbine'
+        ? normalized.match(/ispitno\s+rocist.{0,50}?(\d{1,2}[.\-/]\d{1,2}[.\-/]\d{4}|\d{4}-\d{2}-\d{2})/)
+        : null;
+    const hearing = posebniMatch
+        ? `posebno_ispitno_rociste:${posebniMatch[1].replace(/[.\/]/g, '-')}`
+        : opceMatch
+            ? `ispitno_rociste:${opceMatch[1].replace(/[.\/]/g, '-')}`
+            : 'none';
 
     let parcel = null;
     if (/razlucn/.test(normalized)) {
@@ -87,7 +145,9 @@ function deriveTrackKey(analysis = {}, preNormalizedText = null) {
 
     const filing = [...(analysis.proceduralEvents || []), ...(analysis.metadataProceduralEvents || [])]
         .map((event) => normalizedRef(event?.filingReference)).find(Boolean);
-    const decision = /rjesen|presud|odluk|zakljuc/.test(normalized) && filing ? `odluka:${filing}` : null;
+    const decision = distribution === 'snapshot' && !parcel && /rjesen|presud|odluk|zakljuc/.test(headerNormalized) && filing
+        ? `odluka:${filing}`
+        : null;
     const subject = parcel || decision || 'all';
     return [distribution, rank, hearing, subject].join('|');
 }
@@ -96,8 +156,24 @@ function rowIdentity(row = {}) {
     const registry = String(row.claimRegistryNumber || '').trim();
     if (registry) return `claim:${registry.toLocaleLowerCase('en-US')}`;
     const ref = normalizedRef(row.filingReference);
-    if (ref) return `filing:${ref.toLocaleLowerCase('en-US')}`;
-    return `description:${normalizeText(row.description || row.quote || '').replace(/[^a-z0-9]+/g, ' ').trim()}`;
+    const party = normalizeText(row.recipientName || row.payerName || row.transferee || row.transferor || '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const desc = normalizeText(row.description || row.quote || '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const amt = row.amount ?? row.value ?? '';
+    if (ref) return `filing:${ref.toLocaleLowerCase('en-US')}|${party}|${desc}|${amt}`;
+    return `description:${party}|${desc}`;
+}
+
+const PROVENANCE_NOISE_KEYS = new Set([
+    'sourceChunkId', 'sourcePages', 'quote', 'sourceStartIndex', 'sourceEndIndex',
+    'sourceEntryIndex', 'sourceDocumentLinkId', 'filings', 'doc', 'docId',
+]);
+
+function stripProvenanceForDiff(row = {}) {
+    const clean = {};
+    for (const [k, v] of Object.entries(row)) {
+        if (!PROVENANCE_NOISE_KEYS.has(k)) clean[k] = v;
+    }
+    return clean;
 }
 
 function snapshotOf(analysis) {
@@ -117,7 +193,9 @@ function diffSnapshots(before = {}, after = {}) {
     const changes = [];
     for (const [key, row] of previous) {
         if (!next.has(key)) changes.push({ key, change: 'removed', before: row, after: null });
-        else if (JSON.stringify(row) !== JSON.stringify(next.get(key))) changes.push({ key, change: 'updated', before: row, after: next.get(key) });
+        else if (JSON.stringify(stripProvenanceForDiff(row)) !== JSON.stringify(stripProvenanceForDiff(next.get(key)))) {
+            changes.push({ key, change: 'updated', before: row, after: next.get(key) });
+        }
     }
     for (const [key, row] of next) if (!previous.has(key)) changes.push({ key, change: 'added', before: null, after: row });
     return changes;
@@ -174,6 +252,18 @@ function shouldPreferRefOwner(candidate, existing) {
     return false;
 }
 
+function compareDocsChronologically(a, b) {
+    const aMs = parseIsoDateMs(a?.date);
+    const bMs = parseIsoDateMs(b?.date);
+    if (aMs !== null && bMs !== null && aMs !== bMs) return aMs - bMs;
+    if (aMs !== null && bMs === null) return -1;
+    if (aMs === null && bMs !== null) return 1;
+    const aIdx = Number.isInteger(a?.sourceEntryIndex) ? a.sourceEntryIndex : Number.MAX_SAFE_INTEGER;
+    const bIdx = Number.isInteger(b?.sourceEntryIndex) ? b.sourceEntryIndex : Number.MAX_SAFE_INTEGER;
+    if (aIdx !== bIdx) return aIdx - bIdx;
+    return String(a?.docId || '').localeCompare(String(b?.docId || ''));
+}
+
 function buildSupersessionGraph(analyses = []) {
     const list = (Array.isArray(analyses) ? analyses : []).filter((item) => item && typeof item === 'object');
     const documents = list.map((analysis, index) => {
@@ -182,12 +272,15 @@ function buildSupersessionGraph(analyses = []) {
         const metaEvents = Array.isArray(analysis.metadataProceduralEvents) ? analysis.metadataProceduralEvents : [];
         const procEvents = Array.isArray(analysis.proceduralEvents) ? analysis.proceduralEvents : [];
         const events = [...procEvents, ...metaEvents];
-        const metaOwnRef = normalizedRef(metaEvents[0]?.filingReference);
+        const metaOwnRefs = metaEvents
+            .filter((event) => !event?.targetFilingReference)
+            .map((event) => normalizedRef(event?.filingReference))
+            .filter(Boolean);
         const procOwnRefs = procEvents
             .filter((event) => !event?.targetFilingReference)
             .map((event) => normalizedRef(event?.filingReference))
             .filter(Boolean);
-        const ownRefs = [...new Set([metaOwnRef, ...procOwnRefs].filter(Boolean))];
+        const ownRefs = [...new Set([...metaOwnRefs, ...procOwnRefs].filter(Boolean))];
         const allFilingRefs = events.map((event) => normalizedRef(event?.filingReference)).filter(Boolean);
         const snapshot = snapshotOf(analysis);
         const docLane = analysis.docLane || analysis.extraction?.docLane || null;
@@ -195,6 +288,7 @@ function buildSupersessionGraph(analyses = []) {
             docId,
             fileName: analysis.fileName || null,
             date: analysis.decisionDate || analysis.entryDate || null,
+            hasDecisionDate: Boolean(analysis.decisionDate),
             docLane,
             entryTitle: analysis.entryTitle || null,
             sourceEntryIndex: Number.isInteger(analysis.sourceEntryIndex) ? analysis.sourceEntryIndex : null,
@@ -209,18 +303,30 @@ function buildSupersessionGraph(analyses = []) {
             ownRefs,
             text: normSource,
         };
-    });
+    }).sort(compareDocsChronologically);
 
     const docById = new Map(documents.map((document) => [document.docId, document]));
     const byReference = new Map();
+    const byUnprefixedReference = new Map();
     for (const document of documents) {
         for (const ref of document.ownRefs) {
             const existing = byReference.get(ref);
             if (shouldPreferRefOwner(document, existing)) {
                 byReference.set(ref, document);
             }
+            const unprefixed = stripRegisterPrefix(ref);
+            if (unprefixed && unprefixed !== ref) {
+                const existingUnpref = byUnprefixedReference.get(unprefixed);
+                if (shouldPreferRefOwner(document, existingUnpref)) {
+                    byUnprefixedReference.set(unprefixed, document);
+                }
+            }
         }
     }
+    const resolveTargetByRef = (ref) => {
+        if (!ref) return null;
+        return byReference.get(ref) || byUnprefixedReference.get(stripRegisterPrefix(ref)) || null;
+    };
 
     const edges = [];
     const seenEdges = new Set();
@@ -229,7 +335,8 @@ function buildSupersessionGraph(analyses = []) {
         if (type === 'supersedes' || type === 'overturns') {
             const fromMs = parseIsoDateMs(from.date);
             const toMs = parseIsoDateMs(to.date);
-            if (fromMs !== null && toMs !== null && (toMs - fromMs) > 7 * 86400000) {
+            const allowDecisionVsEntry = from.hasDecisionDate && !to.hasDecisionDate;
+            if (fromMs !== null && toMs !== null && !allowDecisionVsEntry && (toMs - fromMs) > 7 * 86400000) {
                 return;
             }
         }
@@ -281,14 +388,14 @@ function buildSupersessionGraph(analyses = []) {
             if (/appeal/.test(eventType)) {
                 const refs = [event?.targetFilingReference, ...(event?.referencedFilingReferences || []), ...(event?.citedFilingReferences || [])]
                     .map(normalizedRef).filter(Boolean);
-                for (const ref of refs) addEdge(document, byReference.get(ref), 'appeals', { reference: ref, eventType: event?.eventType || null, outcome: outcome || null });
+                for (const ref of refs) addEdge(document, resolveTargetByRef(ref), 'appeals', { reference: ref, eventType: event?.eventType || null, outcome: outcome || null });
                 continue;
             }
-            if (/appellate-decision/.test(eventType) && (/overturn/.test(outcome) || /upheld/.test(outcome))) {
-                const type = /overturn/.test(outcome) ? 'overturns' : 'upholds';
+            if (/appellate-decision/.test(eventType) && (/overturn|modif|preinac|remand|vrac|ukid/.test(outcome) || /upheld|uphold|potvrd/.test(outcome))) {
+                const type = /overturn|modif|preinac|remand|vrac|ukid/.test(outcome) ? 'overturns' : 'upholds';
                 const refs = [event?.targetFilingReference, ...(event?.referencedFilingReferences || []), ...(event?.citedFilingReferences || [])]
                     .map(normalizedRef).filter(Boolean);
-                for (const ref of refs) addEdge(document, byReference.get(ref), type, { reference: ref, eventType: event?.eventType || null, outcome: outcome || null });
+                for (const ref of refs) addEdge(document, resolveTargetByRef(ref), type, { reference: ref, eventType: event?.eventType || null, outcome: outcome || null });
                 continue;
             }
             if (eventType === 'correction' || isCorrectionHeader) {
@@ -296,7 +403,7 @@ function buildSupersessionGraph(analyses = []) {
                 const refs = [event?.targetFilingReference, ...(event?.referencedFilingReferences || []), ...(event?.citedFilingReferences || [])]
                     .map(normalizedRef).filter(Boolean);
                 for (const ref of refs) {
-                    addGuardedEdge(document, byReference.get(ref), 'amends', {
+                    addGuardedEdge(document, resolveTargetByRef(ref), 'amends', {
                         reference: ref,
                         eventType: event?.eventType || null,
                         outcome: outcome || null,
@@ -307,7 +414,7 @@ function buildSupersessionGraph(analyses = []) {
             }
             const targetRef = normalizedRef(event?.targetFilingReference);
             if (!targetRef) continue;
-            const targetDoc = byReference.get(targetRef);
+            const targetDoc = resolveTargetByRef(targetRef);
             const sameSpecificTrack = Boolean(targetDoc && document.trackKey === targetDoc.trackKey && document.trackKey !== DEFAULT_TRACK_KEY);
             if (SUPERSESSION_EVENT_RE.test(eventType) || SUPERSESSION_TEXT_RE.test(document.text) || sameSpecificTrack) {
                 addEdge(document, targetDoc, 'supersedes', { reference: targetRef, eventType: event?.eventType || null, outcome: outcome || null });
@@ -315,8 +422,42 @@ function buildSupersessionGraph(analyses = []) {
         }
         const explicit = [document.analysis.supersedes, ...(document.analysis.amounts || []).map((row) => row?.supersedes), ...(document.analysis.propertyFlow || []).map((row) => row?.supersedes)]
             .flat().map(normalizedRef).filter(Boolean);
-        for (const ref of explicit) addEdge(document, byReference.get(ref), 'supersedes', { reference: ref, explicit: true });
+        for (const ref of explicit) addEdge(document, resolveTargetByRef(ref), 'supersedes', { reference: ref, explicit: true });
     }
+
+    // Chronological supersedes on snapshot tracks (dioba, ispitane_trazbine, zavrsna, naknadna)
+    const docsBySnapshotTrack = new Map();
+    for (const document of documents) {
+        if (!isSnapshotTrack(document.trackKey)) continue;
+        if (!docsBySnapshotTrack.has(document.trackKey)) docsBySnapshotTrack.set(document.trackKey, []);
+        docsBySnapshotTrack.get(document.trackKey).push(document);
+    }
+    const hasNonSupersedesEdgeBetween = (a, b) => edges.some(
+        (e) => ((e.fromDocId === a.docId && e.toDocId === b.docId) || (e.fromDocId === b.docId && e.toDocId === a.docId))
+            && e.type !== 'supersedes',
+    );
+    for (const [trackKey, trackDocs] of docsBySnapshotTrack) {
+        if (trackDocs.length < 2) continue;
+        for (let i = 1; i < trackDocs.length; i += 1) {
+            const prev = trackDocs[i - 1];
+            const curr = trackDocs[i];
+            const currHeader = [curr.fileName, curr.entryTitle].filter(Boolean).join(' ');
+            const isCurrCorrection = CORRECTION_HEADER_RE.test(currHeader) || EXPLICIT_AMENDMENT_SUMMARY_RE.test(curr.analysis?.summary || '');
+            if (isCurrCorrection || hasNonSupersedesEdgeBetween(curr, prev)) continue;
+            const prevMs = parseIsoDateMs(prev.date);
+            const currMs = parseIsoDateMs(curr.date);
+            const strictlyNewer = (prevMs !== null && currMs !== null && currMs > prevMs)
+                || (prevMs === currMs && Number.isInteger(curr.sourceEntryIndex) && Number.isInteger(prev.sourceEntryIndex) && curr.sourceEntryIndex < prev.sourceEntryIndex);
+            const hasOverlapSignal = Array.isArray(curr.pageOverlaps) && curr.pageOverlaps.some((ov) => ov?.otherDocId === prev.docId);
+            if (strictlyNewer || hasOverlapSignal) {
+                addEdge(curr, prev, 'supersedes', { chronological: true, trackKey, overlapSignal: hasOverlapSignal });
+            }
+        }
+    }
+
+    // Sort edges chronologically by source document for deterministic multi-amendment overlays
+    const docOrder = new Map(documents.map((d, idx) => [d.docId, idx]));
+    edges.sort((a, b) => (docOrder.get(a.fromDocId) ?? 0) - (docOrder.get(b.fromDocId) ?? 0));
 
     const currentByTrack = new Map();
     const revisionDiffs = [];
@@ -326,7 +467,7 @@ function buildSupersessionGraph(analyses = []) {
         const source = docById.get(edge.fromDocId);
         const target = docById.get(edge.toDocId);
         if (!source || !target) continue;
-        if (edge.type === 'supersedes') inactive.add(target.docId);
+        if (edge.type === 'supersedes' || edge.type === 'overturns') inactive.add(target.docId);
         if (edge.type === 'supersedes' || edge.type === 'amends') {
             const before = effectiveSnapshots.get(target.docId) || target.snapshot;
             const after = edge.type === 'amends' ? overlaySnapshot(before, source.snapshot) : source.snapshot;
@@ -374,22 +515,21 @@ function buildSupersessionGraph(analyses = []) {
         }
     }
     for (const [docId, snapshot] of effectiveSnapshots) {
+        if (inactive.has(docId)) continue;
         const target = docById.get(docId);
         if (!target) continue;
         const state = currentByTrack.get(target.trackKey);
         if (state) {
-            state.docId = docId;
-            state.filingReference = target.filingReference || state.filingReference || null;
-            state.fileName = target.fileName || state.fileName || null;
-            state.date = target.date || state.date || null;
             state.snapshot = snapshot;
-            state.activeDocIds = [docId];
+            if (!state.activeDocIds.includes(docId)) {
+                state.activeDocIds.push(docId);
+            }
         }
     }
     const currentState = [...currentByTrack.values()];
     const activeFrontierDocIds = [...new Set(currentState.flatMap((state) => state.activeDocIds))];
     return {
-        documents: documents.map(({ analysis, events, ownRefs, text, ...document }) => document),
+        documents: documents.map(({ analysis, events, ownRefs, text, hasDecisionDate, ...document }) => document),
         edges,
         revisionDiffs,
         currentState,

@@ -854,7 +854,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         source_pages_json: stringify(fact.source_pages ?? fact.sourcePages), raw_json: compactFactRawJson(fact),
       });
       if (!skipFactParties) {
-        if (!skipFactPartyDelete) {
+        if (!skipFactPartyDelete && Boolean(fact.id)) {
           deleteFactPartiesForFact.run(runId, factId);
         }
         for (const link of extractFactPartyLinks(fact)) {

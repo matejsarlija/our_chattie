@@ -7,14 +7,16 @@
 
 const crypto = require('crypto');
 const { normalizeText } = require('../retrieval/indexer');
-const { parseAmount } = require('./flow');
+const { parseAmount, normalizeCurrency, normalizeDirection } = require('./flow');
 const { convertToEur } = require('./currencyConversion');
 const { buildCanonicalParties, ACCOUNTING_TOTAL_LABEL_RE } = require('./partyRegistry');
 const { normalizePaymentRank } = require('./paymentRank');
 
 const EXPLICIT_EUR_MARKER_RE = /(?:\beur(?:a|o|i|ima)?\b|€)/iu;
+const VALUTNA_KLAUZULA_RE = /\bvalutn\w*\s+klauzul\w*/iu;
 const EXPLICIT_HRK_MARKER_RE = /\b(?:kn|kuna|kune|hrk)\b/iu;
 const NON_RANK_ADDRESS_OR_ENTITY_RE = /(?:\b(?:zagreb|split|rijeka|osijek|zadar|pula|vara[zž]din|karlovac|slavonski\s+brod|velika\s+gorica|sisak|[sš]ibenik|dubrovnik|bjelovar|koprivnica|vukovar|ulica|ul\.|trg|cesta|put|aleja|avenija|prilaz|obala|poljana|bb)\b|d\.?\s*o\.?\s*o\.?|d\.?\s*d\.?|j\.?\s*d\.?\s*o\.?\s*o\.?|\d+\s*,)/iu;
+const NON_RANK_LABEL_RE = /^(?:(?:zatezne\s+)?kamat[ae]|glavnica|tro[sš]kovi|ostalo|nepoznato|n\/a|-)$/iu;
 
 function toIsoDate(value) {
     const cleaned = cleanString(value);
@@ -29,12 +31,54 @@ function toIsoDate(value) {
 function sanitizeIsplatniRed(value) {
     const cleaned = cleanString(value);
     if (!cleaned) return null;
+    if (NON_RANK_LABEL_RE.test(cleaned)) return null;
     const rankInfo = normalizePaymentRank(cleaned);
     if (rankInfo.rank || rankInfo.collective) return cleaned;
     if (cleaned.length > 35 || NON_RANK_ADDRESS_OR_ENTITY_RE.test(cleaned)) {
         return null;
     }
     return cleaned;
+}
+
+function applyPre2023HrkSanitizer({
+    rawValue,
+    currency,
+    explicitEur,
+    parsedAmountHrk,
+    quote,
+    description,
+    effectiveDate,
+}) {
+    const upperCurrency = currency ? currency.toUpperCase() : null;
+    let nextCurrency = currency;
+    let valueEur = explicitEur !== null ? explicitEur : convertToEur(rawValue, upperCurrency);
+    let amountHrk = parsedAmountHrk;
+    let sourceCurrency = upperCurrency || null;
+    let sourceAmount = rawValue;
+
+    if (
+        effectiveDate
+        && effectiveDate < '2023-01-01'
+        && rawValue !== null
+        && rawValue > 0
+        && (upperCurrency === 'EUR' || upperCurrency === null)
+    ) {
+        const hasExplicitEur = Boolean(
+            (quote && EXPLICIT_EUR_MARKER_RE.test(quote))
+            || (description && VALUTNA_KLAUZULA_RE.test(description))
+            || (quote && VALUTNA_KLAUZULA_RE.test(quote)),
+        );
+        const hasExplicitHrk = Boolean(quote && EXPLICIT_HRK_MARKER_RE.test(quote));
+        const hasDualEurColumn = explicitEur !== null && (parsedAmountHrk !== null || explicitEur !== rawValue);
+        if (!hasExplicitEur && !hasDualEurColumn && (hasExplicitHrk || parsedAmountHrk === null)) {
+            nextCurrency = 'HRK';
+            valueEur = convertToEur(rawValue, 'HRK');
+            sourceCurrency = 'HRK';
+            sourceAmount = rawValue;
+            if (amountHrk === null) amountHrk = rawValue;
+        }
+    }
+    return { currency: nextCurrency, valueEur, amountHrk, sourceCurrency, sourceAmount };
 }
 
 function cleanString(value) {
@@ -123,7 +167,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const isAggregateSummary = Boolean(!recipientOib && description && AGGREGATE_SUMMARY_DESCRIPTION_RE.test(description));
 
             let amountRole = cleanString(raw.amountRole);
-            if ((recipientIsAccounting || descIsAccounting || isAggregateSummary) && (!amountRole || amountRole === 'line_item')) {
+            if ((recipientIsAccounting || descIsAccounting || isAggregateSummary) && (!amountRole || amountRole === 'line_item' || amountRole === 'principal')) {
                 amountRole = 'total';
             }
 
@@ -132,37 +176,29 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const canonicalPartyId = recipientCanonicalPartyId || payerCanonicalPartyId || null;
 
             const rawValue = parseAmount(raw.amount ?? raw.value);
-            let currency = cleanString(raw.currency);
-            const upperCurrency = currency ? currency.toUpperCase() : null;
+            const rawCurrency = cleanString(raw.currency);
+            const normCurrency = normalizeCurrency(rawCurrency);
             const explicitEur = parseAmount(raw.amountEur ?? raw.valueEur);
             const parsedAmountHrk = parseAmount(raw.amountHrk ?? raw.valueHrk);
             const quote = cleanString(raw.quote);
             const effectiveDate = toIsoDate(cleanString(raw.date) || cleanString(analysis?.decisionDate) || cleanString(analysis?.entryDate));
 
+            const sanitized = applyPre2023HrkSanitizer({
+                rawValue,
+                currency: normCurrency || rawCurrency,
+                explicitEur,
+                parsedAmountHrk,
+                quote,
+                description,
+                effectiveDate,
+            });
             const value = rawValue;
-            let valueEur = explicitEur !== null ? explicitEur : convertToEur(rawValue, upperCurrency);
-            let amountHrk = parsedAmountHrk;
-            let sourceCurrency = cleanString(raw.sourceCurrency) || upperCurrency || null;
-            let sourceAmount = parseAmount(raw.sourceAmount) ?? rawValue;
-
-            if (
-                effectiveDate
-                && effectiveDate < '2023-01-01'
-                && rawValue !== null
-                && rawValue > 0
-                && (upperCurrency === 'EUR' || upperCurrency === null)
-            ) {
-                const quoteHasEur = Boolean(quote && EXPLICIT_EUR_MARKER_RE.test(quote));
-                const quoteHasHrk = Boolean(quote && EXPLICIT_HRK_MARKER_RE.test(quote));
-                const hasDualEurColumn = explicitEur !== null && (parsedAmountHrk !== null || explicitEur !== rawValue);
-                if (!quoteHasEur && !hasDualEurColumn && (quoteHasHrk || parsedAmountHrk === null)) {
-                    currency = 'HRK';
-                    valueEur = convertToEur(rawValue, 'HRK');
-                    sourceCurrency = 'HRK';
-                    sourceAmount = rawValue;
-                    if (amountHrk === null) amountHrk = rawValue;
-                }
-            }
+            const currency = sanitized.currency;
+            const valueEur = sanitized.valueEur;
+            const amountHrk = sanitized.amountHrk;
+            const sourceCurrency = cleanString(raw.sourceCurrency) || sanitized.sourceCurrency;
+            const sourceAmount = parseAmount(raw.sourceAmount) ?? sanitized.sourceAmount;
+            const direction = normalizeDirection(raw.direction) || cleanString(raw.direction);
 
             pushRow({
                 kind: 'amount',
@@ -176,7 +212,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 sourceAmount,
                 amountHrk,
                 date: cleanString(raw.date),
-                direction: cleanString(raw.direction),
+                direction,
                 amountRole,
                 eventType: cleanString(raw.eventType),
                 valueRole: cleanString(raw.valueRole),
@@ -226,21 +262,37 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const canonicalPartyId = transfereeCanonicalPartyId || transferorCanonicalPartyId || null;
 
             const value = parseAmount(raw.value ?? raw.amount);
-            const currency = cleanString(raw.currency);
+            const rawCurrency = cleanString(raw.currency);
+            const normCurrency = normalizeCurrency(rawCurrency);
             const explicitEur = parseAmount(raw.valueEur ?? raw.amountEur);
-            const valueEur = explicitEur !== null ? explicitEur : convertToEur(value, currency ? currency.toUpperCase() : null);
+            const parsedValueHrk = parseAmount(raw.valueHrk ?? raw.amountHrk);
+            const propQuote = cleanString(raw.quote);
+            const propDesc = cleanString(raw.description);
+            const propDate = toIsoDate(cleanString(raw.date) || cleanString(analysis?.decisionDate) || cleanString(analysis?.entryDate));
+            const sanitizedProp = applyPre2023HrkSanitizer({
+                rawValue: value,
+                currency: normCurrency || rawCurrency,
+                explicitEur,
+                parsedAmountHrk: parsedValueHrk,
+                quote: propQuote,
+                description: propDesc,
+                effectiveDate: propDate,
+            });
+            const currency = sanitizedProp.currency;
+            const valueEur = sanitizedProp.valueEur;
+            const direction = normalizeDirection(raw.direction) || cleanString(raw.direction);
 
             pushRow({
                 kind: 'property',
                 docId: doc.docId,
                 doc,
-                description: cleanString(raw.description),
+                description: propDesc,
                 value,
                 currency,
                 valueEur,
-                valueHrk: parseAmount(raw.valueHrk ?? raw.amountHrk),
+                valueHrk: sanitizedProp.amountHrk,
                 date: cleanString(raw.date),
-                direction: cleanString(raw.direction),
+                direction,
                 amountRole: null,
                 eventType: cleanString(raw.eventType),
                 valueRole: cleanString(raw.valueRole),
@@ -452,9 +504,28 @@ function rowContentKey(row) {
  * Rows without a content hash never merge — without bytes, identity cannot
  * be proven and merging would risk conflating distinct filings.
  */
-function dedupeLedgerRows(rows) {
+function areDescriptionsNearDuplicate(aDesc, bDesc, aQuote, bQuote) {
+    const aNorm = normalizeText(aDesc || '');
+    const bNorm = normalizeText(bDesc || '');
+    if (aNorm && bNorm) {
+        if (aNorm === bNorm) return true;
+        if (aNorm.length >= 8 && bNorm.length >= 8 && (aNorm.includes(bNorm) || bNorm.includes(aNorm))) return true;
+    }
+    const aQ = normalizeText(aQuote || '');
+    const bQ = normalizeText(bQuote || '');
+    if (aQ && bQ && (aQ === bQ || (aQ.length >= 16 && bQ.length >= 16 && (aQ.includes(bQ) || bQ.includes(aQ))))) {
+        return true;
+    }
+    return false;
+}
+
+function dedupeLedgerRows(rows, { activeFrontierDocIds = null } = {}) {
     const list = Array.isArray(rows) ? rows : [];
+    const activeFrontier = activeFrontierDocIds instanceof Set
+        ? activeFrontierDocIds
+        : (Array.isArray(activeFrontierDocIds) ? new Set(activeFrontierDocIds) : null);
     const byKey = new Map();
+    const byWithinDocNearKey = new Map();
     const output = [];
     for (const row of list) {
         const contentKey = rowContentKey(row);
@@ -468,15 +539,64 @@ function dedupeLedgerRows(rows) {
         }
         const key = `${contentKey}::${ledgerRowKey(row)}`;
         if (!byKey.has(key)) {
-            const kept = {
-                ...row,
-                id: row.id || computeRowId(row, output.length),
-                filings: [],
-            };
-            byKey.set(key, kept);
-            output.push(kept);
+            // Within-doc near-duplicate check for overlapping chunks
+            const docId = row.docId || row.doc?.docId || null;
+            const cents = Number.isFinite(row.valueEur) ? Math.round(row.valueEur * 100) : null;
+            if (docId && cents !== null && row.kind === 'amount') {
+                const nearKey = [
+                    docId,
+                    row.kind,
+                    row.canonicalPartyId || '-',
+                    String(cents),
+                    row.amountRole || '-',
+                    row.direction || '-',
+                    normalizeText(row.claimRegistryNumber || '') || '-',
+                ].join('::');
+                const nearCandidates = byWithinDocNearKey.get(nearKey) || [];
+                const nearMatch = nearCandidates.find((cand) => areDescriptionsNearDuplicate(
+                    cand.description,
+                    row.description,
+                    cand.quote,
+                    row.quote,
+                ));
+                if (nearMatch) {
+                    if (!nearMatch.grounded && row.grounded) {
+                        nearMatch.grounded = true;
+                        nearMatch.sourceChunkId = row.sourceChunkId || nearMatch.sourceChunkId;
+                        nearMatch.sourceStartIndex = row.sourceStartIndex ?? nearMatch.sourceStartIndex;
+                        nearMatch.sourceEndIndex = row.sourceEndIndex ?? nearMatch.sourceEndIndex;
+                    }
+                    continue;
+                }
+                const kept = {
+                    ...row,
+                    id: row.id || computeRowId(row, output.length),
+                    filings: [],
+                };
+                nearCandidates.push(kept);
+                byWithinDocNearKey.set(nearKey, nearCandidates);
+                byKey.set(key, kept);
+                output.push(kept);
+            } else {
+                const kept = {
+                    ...row,
+                    id: row.id || computeRowId(row, output.length),
+                    filings: [],
+                };
+                byKey.set(key, kept);
+                output.push(kept);
+            }
         }
         const kept = byKey.get(key);
+        if (activeFrontier && row.docId && activeFrontier.has(row.docId) && (!kept.docId || !activeFrontier.has(kept.docId))) {
+            kept.docId = row.docId;
+            kept.doc = row.doc;
+            if (row.sourceChunkId) {
+                kept.sourceChunkId = row.sourceChunkId;
+                kept.sourceStartIndex = row.sourceStartIndex ?? kept.sourceStartIndex;
+                kept.sourceEndIndex = row.sourceEndIndex ?? kept.sourceEndIndex;
+            }
+        }
         for (const filing of Array.isArray(row.filings) ? row.filings : [filingRef(row.doc)]) {
             if (!filing || kept.filings.some((f) =>
                 f.sourceId === filing.sourceId

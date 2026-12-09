@@ -171,7 +171,7 @@ function normalizeEventType(value) {
 // TL-2 — ledger role accessors. Strict enums with null fallback (never
 // guessed): a present-but-invalid role is dropped to null here; the
 // extraction-schema gap record (T1-3) is where its invalidity is kept.
-const VALID_AMOUNT_ROLES = ['total', 'line_item', 'principal', 'cost', 'paid', 'fee'];
+const VALID_AMOUNT_ROLES = ['total', 'subtotal', 'line_item', 'principal', 'cost', 'paid', 'fee'];
 const VALID_LEGAL_EFFECTS = ['creates', 'modifies', 'supersedes', 'resolves', 'implements', 'unknown'];
 const VALID_RELATIONSHIP_BASES = ['explicit_identifier', 'explicit_text', 'inferred'];
 
@@ -283,6 +283,8 @@ function normalizeFlowItem(raw, index, analysis, options = {}) {
         id: `flow-${index + 1}`,
         kind,
         canonicalPartyId: raw.canonicalPartyId ?? null,
+        payerCanonicalPartyId: raw.payerCanonicalPartyId ?? null,
+        recipientCanonicalPartyId: raw.recipientCanonicalPartyId ?? null,
         assetType,
         description: description === null || description === undefined ? null : String(description).trim() || null,
         // Cadastral/registration anchor; money raws virtually never carry
@@ -405,6 +407,8 @@ function mergeIdenticalEntries(entries) {
     const keyOf = (entry) => {
         const timestamp = parseDate(String(entry?.date || ''));
         const date = timestamp === null ? normalizeText(entry?.date || '') : String(timestamp);
+        const transferorKey = normalizeText(entry?.payerCanonicalPartyId || entry?.transferorOib || entry?.transferor || '');
+        const transfereeKey = normalizeText(entry?.recipientCanonicalPartyId || entry?.canonicalPartyId || entry?.transfereeOib || entry?.transferee || '');
         return [
             entry?.contentHash || sourceScope(entry) || '',
             entry?.assetType || '',
@@ -412,10 +416,12 @@ function mergeIdenticalEntries(entries) {
             entry?.currency || '',
             date,
             normalizeText(entry?.identifier || ''),
-            normalizeText(entry?.transferorOib || entry?.transferor || ''),
-            normalizeText(entry?.transfereeOib || entry?.transferee || ''),
+            transferorKey,
+            transfereeKey,
             entry?.eventType || '',
             entry?.amountRole || '',
+            entry?.direction || '',
+            normalizePaymentRank(entry?.isplatniRed)?.key || normalizeText(entry?.isplatniRed || ''),
             normalizeText(entry?.legalEffect || ''),
             entry?.valueRole || ''
         ].join('::');
@@ -532,7 +538,14 @@ function collectFlows(analyses) {
     const currencyTotals = {};
     let eurTotal = 0;
     let hasEurTotal = false;
+    const seenCrossCategoryIds = new Set();
     for (const entry of entries) {
+        if (entry.amountRole === 'total' || entry.amountRole === 'subtotal') continue;
+        if (entry.direction === 'rejected') continue;
+        if (entry.crossCategoryFactId) {
+            if (seenCrossCategoryIds.has(entry.crossCategoryFactId)) continue;
+            seenCrossCategoryIds.add(entry.crossCategoryFactId);
+        }
         const key = entry.currency || 'UNKNOWN';
         if (Number.isFinite(entry.value)) currencyTotals[key] = (currencyTotals[key] || 0) + entry.value;
         if (Number.isFinite(entry.valueEur)) {

@@ -136,9 +136,34 @@ function buildCreditorDigest(pkg) {
     const activeFrontier = Array.isArray(pkg?.supersessionGraph?.activeFrontierDocIds)
         ? new Set(pkg.supersessionGraph.activeFrontierDocIds)
         : null;
+    const trackKeyByDocId = new Map();
+    for (const d of Array.isArray(pkg?.supersessionGraph?.documents) ? pkg.supersessionGraph.documents : []) {
+        if (d?.docId) trackKeyByDocId.set(d.docId, d.trackKey || null);
+    }
+    const docLaneByDocId = new Map();
+    for (const d of Array.isArray(pkg?.sourceDocuments) ? pkg.sourceDocuments : []) {
+        if (d?.docId) docLaneByDocId.set(d.docId, d.docLane || null);
+    }
+    for (const a of Array.isArray(pkg?.analyses) ? pkg.analyses : []) {
+        const aId = a?.docId || a?.id;
+        if (aId && !docLaneByDocId.has(aId)) docLaneByDocId.set(aId, a.docLane || null);
+    }
+    const duznikParty = canonicalParties.find((p) => Array.isArray(p?.roles) && p.roles.includes('duznik') && p.oib);
     const queryDebtorOib = pkg?.query?.type === 'oib' && pkg?.query?.value
         ? String(pkg.query.value).trim()
-        : null;
+        : (duznikParty?.oib || pkg?.identity?.participantOibs?.[0] || null);
+    const isEntryActive = (entry) => {
+        if (!activeFrontier || activeFrontier.size === 0) return true;
+        const docId = entry.docId || entry.sourceId || null;
+        if (docId && activeFrontier.has(docId)) return true;
+        if (Array.isArray(entry.filings)) {
+            return entry.filings.some((f) => {
+                const fId = f?.docId || f?.sourceId || f?.analysisId || null;
+                return fId && activeFrontier.has(fId);
+            });
+        }
+        return !docId;
+    };
     const byCreditor = new Map();
     const cessionChains = Array.isArray(pkg?.reconciliation?.valueChanges)
         ? pkg.reconciliation.valueChanges.slice(0, 20).map((vc) => ({
@@ -155,9 +180,10 @@ function buildCreditorDigest(pkg) {
         if (!entry || EXCLUDED_DIGEST_AMOUNT_ROLES.has(entry.amountRole) || entry.direction === 'rejected') continue;
         if (entry.kind && entry.kind !== 'amount') continue;
         const docId = entry.docId || entry.sourceId || null;
-        if (activeFrontier && docId && !activeFrontier.has(docId)) continue;
+        if (!isEntryActive(entry)) continue;
 
-        const partyId = entry.recipientCanonicalPartyId || entry.canonicalPartyId || null;
+        const partyId = entry.recipientCanonicalPartyId
+            || (entry.canonicalPartyId && entry.payerCanonicalPartyId !== entry.canonicalPartyId ? entry.canonicalPartyId : null);
         const canonicalParty = partyId ? canonicalById.get(partyId) : null;
         const canonicalName = canonicalParty ? (canonicalParty.canonicalName || canonicalParty.name || null) : null;
         const rawPartyName = entry.recipientName || entry.transferee || null;
@@ -214,11 +240,13 @@ function buildCreditorDigest(pkg) {
             }
         }
 
-        const val = Number.isFinite(entry.valueEur) ? entry.valueEur : (Number.isFinite(entry.value) ? entry.value : null);
-        if (!Number.isFinite(val)) continue;
+        const val = Number.isFinite(entry.valueEur)
+            ? entry.valueEur
+            : ((!entry.currency || entry.currency === 'EUR') && Number.isFinite(entry.value) ? entry.value : null);
+        if (!Number.isFinite(val) || val <= 0) continue;
 
         const isPaid = entry.amountRole === 'paid' || entry.eventType === 'namirenje';
-        const isClaim = !isPaid && (!entry.amountRole || entry.amountRole === 'line_item' || entry.amountRole === 'principal');
+        const isClaim = !isPaid && (entry.amountRole === 'line_item' || entry.amountRole === 'principal');
         if (!isPaid && !isClaim) continue;
 
         const rankInfo = normalizePaymentRank(entry.isplatniRed);
@@ -233,6 +261,8 @@ function buildCreditorDigest(pkg) {
                 isplatniRed: rankLabel,
                 claimByDoc: new Map(),
                 paidByDoc: new Map(),
+                claimByRankDoc: new Map(),
+                paidByRankDoc: new Map(),
                 seenClaimCentKeys: new Set(),
                 seenPaidCentKeys: new Set(),
                 sourceChunkId: entry.sourceChunkId || null,
@@ -252,31 +282,57 @@ function buildCreditorDigest(pkg) {
             c.isplatniRed = rankLabel;
         }
         const docKey = docId || '__nodoc__';
-        const centKey = `${docKey}|${Math.round(val * 100)}`;
+        const regKey = entry.claimRegistryNumber ? String(entry.claimRegistryNumber).trim() : '';
+        const centKey = `${docKey}|${Math.round(val * 100)}|${regKey}`;
+        const isSchedule = Boolean(docId && docLaneByDocId.get(docId) === 'creditor_schedule');
+        const trackKey = (docId && trackKeyByDocId.get(docId)) || `doc:${docKey}`;
+        const addBucketAmount = (map, dKey, amount) => {
+            if (!map.has(dKey)) map.set(dKey, { sum: 0, isSchedule, trackKey });
+            map.get(dKey).sum += amount;
+        };
         if (isClaim) {
             if (!docId || !c.seenClaimCentKeys.has(centKey)) {
                 c.seenClaimCentKeys.add(centKey);
-                c.claimByDoc.set(docKey, (c.claimByDoc.get(docKey) || 0) + val);
+                addBucketAmount(c.claimByDoc, docKey, val);
+                if (!c.claimByRankDoc.has(rankLabel)) c.claimByRankDoc.set(rankLabel, new Map());
+                addBucketAmount(c.claimByRankDoc.get(rankLabel), docKey, val);
             }
             c.claimCount += 1;
         } else if (isPaid) {
             if (!docId || !c.seenPaidCentKeys.has(centKey)) {
                 c.seenPaidCentKeys.add(centKey);
-                c.paidByDoc.set(docKey, (c.paidByDoc.get(docKey) || 0) + val);
+                addBucketAmount(c.paidByDoc, docKey, val);
+                if (!c.paidByRankDoc.has(rankLabel)) c.paidByRankDoc.set(rankLabel, new Map());
+                addBucketAmount(c.paidByRankDoc.get(rankLabel), docKey, val);
             }
         }
         if (docId) c.sightingDocs.add(docId);
     }
 
+    const rollupTrackBucket = (tk) => (
+        /^(?:djelomicna_|zavrsna\||naknadna\||ispitane_trazbine\|)/.test(String(tk || ''))
+            ? tk
+            : '__non_snapshot__'
+    );
+    const sumMapByTrack = (byDocMap, preferSchedule = false) => {
+        if (!byDocMap || byDocMap.size === 0) return 0;
+        const entries = [...byDocMap.values()];
+        const scheduleEntries = preferSchedule ? entries.filter((item) => item.isSchedule) : [];
+        const pool = scheduleEntries.length > 0 ? scheduleEntries : entries;
+        const maxByTrack = new Map();
+        for (const item of pool) {
+            const tk = rollupTrackBucket(item.trackKey);
+            const prev = maxByTrack.get(tk) || 0;
+            if (item.sum > prev) maxByTrack.set(tk, item.sum);
+        }
+        return Number([...maxByTrack.values()].reduce((acc, v) => acc + v, 0).toFixed(2));
+    };
+
     const byRank = new Map();
     const creditors = [];
     for (const c of byCreditor.values()) {
-        const totalEur = c.claimByDoc.size > 0
-            ? Number(Math.max(...c.claimByDoc.values()).toFixed(2))
-            : 0;
-        const paidEur = c.paidByDoc.size > 0
-            ? Number(Math.max(...c.paidByDoc.values()).toFixed(2))
-            : 0;
+        const totalEur = sumMapByTrack(c.claimByDoc, true);
+        const paidEur = sumMapByTrack(c.paidByDoc, false);
         creditors.push({
             creditor: c.creditor,
             canonicalPartyId: c.canonicalPartyId,
@@ -289,13 +345,19 @@ function buildCreditorDigest(pkg) {
             ...(c.sourceChunkId ? { sourceChunkId: c.sourceChunkId } : {}),
         });
 
-        if (!byRank.has(c.isplatniRed)) {
-            byRank.set(c.isplatniRed, { isplatniRed: c.isplatniRed, count: 0, totalEur: 0, paidEur: 0 });
+        const rankKeys = new Set([...c.claimByRankDoc.keys(), ...c.paidByRankDoc.keys()]);
+        if (rankKeys.size === 0) rankKeys.add(c.isplatniRed);
+        for (const rKey of rankKeys) {
+            const rTotal = sumMapByTrack(c.claimByRankDoc.get(rKey), true);
+            const rPaid = sumMapByTrack(c.paidByRankDoc.get(rKey), false);
+            if (!byRank.has(rKey)) {
+                byRank.set(rKey, { isplatniRed: rKey, count: 0, totalEur: 0, paidEur: 0 });
+            }
+            const rankBucket = byRank.get(rKey);
+            rankBucket.count += 1;
+            rankBucket.totalEur = Number((rankBucket.totalEur + rTotal).toFixed(2));
+            rankBucket.paidEur = Number((rankBucket.paidEur + rPaid).toFixed(2));
         }
-        const rankBucket = byRank.get(c.isplatniRed);
-        rankBucket.count += 1;
-        rankBucket.totalEur = Number((rankBucket.totalEur + totalEur).toFixed(2));
-        rankBucket.paidEur = Number((rankBucket.paidEur + paidEur).toFixed(2));
     }
 
     const topCreditors = creditors

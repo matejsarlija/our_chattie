@@ -22,7 +22,7 @@
 
 const { normalizeText } = require('../retrieval/indexer');
 const { reconcileTrazbinaLifecycle, formatValue } = require('./propertyFlow');
-const { ACCOUNTING_TOTAL_LABEL_RE } = require('./partyRegistry');
+const { ACCOUNTING_TOTAL_LABEL_RE, NON_PARTY_ACCOUNT_LABEL_RE } = require('./partyRegistry');
 
 const DIVERGENCE_RATIO_THRESHOLD = 1.05;
 // Description keys shorter than this are too generic to group safely
@@ -90,21 +90,23 @@ function isSameDocument(a, b) {
 const effectiveFlowValue = (entry) => (Number.isFinite(entry?.valueEur) ? entry.valueEur : entry?.value);
 
 
+function normalizePartyGroupKey(entry) {
+    if (entry?.canonicalPartyId) return normalizeText(entry.canonicalPartyId);
+    const oib = entry?.recipientOib || entry?.payerOib || entry?.transfereeOib || entry?.transferorOib || '';
+    const cleanOib = String(oib).replace(/\D/g, '');
+    if (cleanOib.length === 11) return `oib:${cleanOib}`;
+    return '-';
+}
+
 function flowGroupKey(entry) {
     const key = descriptionKey(entry?.description || '');
     if (!key) return null;
     const scale = Number.isFinite(entry?.valueEur) ? 'EUR' : (entry?.currency || 'UNKNOWN');
     const reg = normalizeText(entry?.claimRegistryNumber || '') || '-';
-    const partyId = normalizeText(
-        entry?.canonicalPartyId
-        || entry?.recipientOib
-        || entry?.payerOib
-        || entry?.transfereeOib
-        || entry?.transferorOib
-        || '',
-    ) || '-';
+    const partyId = normalizePartyGroupKey(entry);
     const role = normalizeText(entry?.amountRole || '') || '-';
-    return `${scale}::${reg}::${partyId}::${entry?.assetType || 'drugo'}::${role}::${key}`;
+    const direction = normalizeText(entry?.direction || '') || '-';
+    return `${scale}::${reg}::${partyId}::${entry?.assetType || 'drugo'}::${role}::${direction}::${key}`;
 }
 
 // TD-3 — collapse structurally identical questions (same underlying pair,
@@ -235,7 +237,7 @@ function flagDivergentGroups(entries, { novac }) {
         if (!entry) continue;
         if (novac && entry.assetType !== 'novac') continue;
         if (!novac && (entry.assetType === 'novac' || entry.assetType === 'tražbina')) continue;
-        if (entry.description && ACCOUNTING_TOTAL_LABEL_RE.test(entry.description)) continue;
+        if (entry.description && (ACCOUNTING_TOTAL_LABEL_RE.test(entry.description) || NON_PARTY_ACCOUNT_LABEL_RE?.test(entry.description))) continue;
         const key = flowGroupKey(entry);
         if (!key) continue;
         const scale = Number.isFinite(entry?.valueEur) ? 'EUR' : (entry?.currency || 'UNKNOWN');
@@ -272,8 +274,18 @@ function flagDivergentGroups(entries, { novac }) {
                 kind: 'arithmetic'
             });
         } else {
+            if (isSameSourceDualStatement(groupEntries)) continue;
+            const groupRawCurrencies = new Set(groupEntries.map((e) => e?.currency || 'UNKNOWN'));
+            const groupSources = new Set(groupEntries.map((e) => filingProvenanceId(e) || e?.docId || e?.sourceId || e?.fileName).filter(Boolean));
+            if (groupSources.size > 1 && groupRawCurrencies.size === 1 && isHrkEurScaleRepresentation(values)) continue;
             const transferees = [...new Set(groupEntries.map((e) => String(e.transferee || '').trim()).filter(Boolean))];
-            const valueDiverges = values.length >= 2 && Math.max(...values) !== Math.min(...values) && Math.abs(Math.max(...values) - Math.min(...values)) > 0.01;
+            const min = values.length > 0 ? Math.min(...values) : 0;
+            const max = values.length > 0 ? Math.max(...values) : 0;
+            const valueDiverges = values.length >= 2 && max > 0 && (
+                min > 0
+                    ? (max / min > DIVERGENCE_RATIO_THRESHOLD && Math.abs(max - min) > 0.01)
+                    : max > 0.01
+            );
             const transfereeDiverges = transferees.length > 1;
             if (!valueDiverges && !transfereeDiverges) continue;
             conflicts.push({
@@ -309,8 +321,19 @@ function reconcileFlows(flows, context = {}) {
     const activeFrontier = Array.isArray(context.activeFrontierDocIds)
         ? new Set(context.activeFrontierDocIds)
         : null;
-    const entries = (Array.isArray(flows?.entries) ? flows.entries : [])
-        .filter((entry) => !activeFrontier || !entry?.sourceId || activeFrontier.has(entry.sourceId));
+    const allEntries = Array.isArray(flows?.entries) ? flows.entries : [];
+    const isEntryActive = (entry) => {
+        if (!activeFrontier || activeFrontier.size === 0) return true;
+        if (entry?.sourceId && activeFrontier.has(entry.sourceId)) return true;
+        if (Array.isArray(entry?.filings)) {
+            return entry.filings.some((f) => {
+                const fId = f?.docId || f?.sourceId || f?.analysisId || null;
+                return fId && activeFrontier.has(fId);
+            });
+        }
+        return !entry?.sourceId;
+    };
+    const entries = allEntries.filter(isEntryActive);
 
     // --- 1. Divergent same-key groups (per kind, novac first: legacy order).
     conflicts.push(...flagDivergentGroups(entries, { novac: true }));
@@ -416,10 +439,11 @@ function reconcileFlows(flows, context = {}) {
         });
     }
 
-    // --- 3. Tražbina lifecycle (assetType-gated, algorithm unchanged). ------
+    // --- 3. Tražbina lifecycle (run over allEntries before supersession pruning
+    // so earlier prijava -> later ustup cession chains remain intact). ------
     const lifecycle = reconcileTrazbinaLifecycle(
-        entries.filter((e) => e?.assetType === 'tražbina'),
-        entries,
+        allEntries.filter((e) => e?.assetType === 'tražbina'),
+        allEntries,
         context
     );
     conflicts.push(...lifecycle.conflicts);

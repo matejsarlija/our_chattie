@@ -384,35 +384,58 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         currentState: supersessionGraph.currentState,
     };
     const amendedBaseIds = new Set(supersessionGraph.edges.filter((edge) => edge.type === 'amends').map((edge) => edge.toDocId));
-    for (const baseDocId of amendedBaseIds) {
-        const base = analyses.find((analysis) => analysis.id === baseDocId);
-        const snapshot = supersessionGraph.effectiveSnapshots[baseDocId];
-        if (base && snapshot) {
-            base.amounts = snapshot.amounts;
-            base.propertyFlow = snapshot.propertyFlow;
+    const amendedPatchIds = new Set(supersessionGraph.edges.filter((edge) => edge.type === 'amends').map((edge) => edge.fromDocId));
+    const ledgerAnalyses = analyses.map((analysis) => {
+        const key = analysis?.docId || analysis?.id;
+        if (amendedBaseIds.has(key) && supersessionGraph.effectiveSnapshots[key]) {
+            const snapshot = supersessionGraph.effectiveSnapshots[key];
+            return {
+                ...analysis,
+                amounts: snapshot.amounts,
+                propertyFlow: snapshot.propertyFlow,
+            };
         }
-    }
-    for (const patchDocId of supersessionGraph.edges.filter((edge) => edge.type === 'amends').map((edge) => edge.fromDocId)) {
-        const patch = analyses.find((analysis) => analysis.id === patchDocId);
-        if (patch) {
-            patch.amounts = [];
-            patch.propertyFlow = [];
+        if (amendedPatchIds.has(key)) {
+            return {
+                ...analysis,
+                amounts: [],
+                propertyFlow: [],
+            };
         }
-    }
+        return analysis;
+    });
     // Supersession reduction happens before ledger construction. The returned
     // frontier drives reconciliation while amendment patches replace base rows.
-    // analyses for narrative/retrieval provenance, but flow/reconciliation
-    // must consume the deduped ledger so every surviving row keeps its filing
-    // identity instead of reverting to summary-shaped arrays.
+    // `analyses` stays immutable (Plane A) while `ledgerAnalyses` carries
+    // effective snapshots into the ledger.
     const partyRegistry = buildCanonicalParties(analyses, pkg.entries);
-    const factLedger = dedupeLedgerRows(buildFactLedger(analyses, { partyRegistry }));
+    const factLedger = dedupeLedgerRows(
+        buildFactLedger(ledgerAnalyses, { partyRegistry }),
+        { activeFrontierDocIds: supersessionGraph.activeFrontierDocIds },
+    );
 
     const activeFrontierSet = new Set(supersessionGraph.activeFrontierDocIds || []);
     const docLaneByDocId = new Map(analyses.map((a) => [a.docId || a.id, a.docLane || null]));
-    const queryDebtorOib = pkg.query?.type === 'oib' && pkg.query?.value ? String(pkg.query.value).trim() : null;
+    const trackKeyByDocId = new Map((supersessionGraph.documents || []).map((d) => [d.docId, d.trackKey || null]));
+    const duznikParty = partyRegistry.parties.find((p) => Array.isArray(p.roles) && p.roles.includes('duznik') && p.oib);
+    const queryDebtorOib = pkg.query?.type === 'oib' && pkg.query?.value
+        ? String(pkg.query.value).trim()
+        : (duznikParty?.oib || pkg.identity?.participantOibs?.[0] || null);
     const factCountByParty = new Map();
     const perDocClaimSumsByParty = new Map();
-    const EXCLUDED_CLAIM_ROLES = new Set(['total', 'subtotal', 'cost', 'fee']);
+    const EXCLUDED_CLAIM_ROLES = new Set(['total', 'subtotal', 'cost', 'fee', 'paid']);
+    const isRowInActiveFrontier = (row) => {
+        if (activeFrontierSet.size === 0) return true;
+        const docId = row.docId || row.doc?.docId || row.doc?.analysisId || null;
+        if (docId && activeFrontierSet.has(docId)) return true;
+        if (Array.isArray(row.filings)) {
+            return row.filings.some((f) => {
+                const fId = f?.docId || f?.sourceId || f?.analysisId || null;
+                return fId && activeFrontierSet.has(fId);
+            });
+        }
+        return !docId;
+    };
 
     for (const row of factLedger) {
         if (!row) continue;
@@ -429,10 +452,11 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
 
         if (row.kind !== 'amount') continue;
         const docId = row.docId || row.doc?.docId || row.doc?.analysisId || null;
-        if (activeFrontierSet.size > 0 && docId && !activeFrontierSet.has(docId)) continue;
-        if (row.amountRole && (EXCLUDED_CLAIM_ROLES.has(row.amountRole) || (row.amountRole !== 'line_item' && row.amountRole !== 'principal'))) continue;
+        if (!isRowInActiveFrontier(row)) continue;
+        if (row.amountRole && EXCLUDED_CLAIM_ROLES.has(row.amountRole)) continue;
+        if (!row.amountRole || (row.amountRole !== 'line_item' && row.amountRole !== 'principal')) continue;
         if (row.direction === 'rejected') continue;
-        if (!Number.isFinite(row.valueEur)) continue;
+        if (!Number.isFinite(row.valueEur) || row.valueEur <= 0) continue;
 
         const hasRecipient = Boolean(row.parties?.recipientName || row.parties?.recipientOib);
         const resolvedRecipientId = hasRecipient
@@ -454,10 +478,12 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
                 sum: 0,
                 seenCents: new Set(),
                 isSchedule: docId ? docLaneByDocId.get(docId) === 'creditor_schedule' : false,
+                trackKey: (docId && trackKeyByDocId.get(docId)) || `doc:${docKey}`,
             });
         }
         const bucket = byDoc.get(docKey);
-        const centsKey = Math.round(row.valueEur * 100);
+        const regKey = row.claimRegistryNumber ? String(row.claimRegistryNumber).trim() : '';
+        const centsKey = `${Math.round(row.valueEur * 100)}|${regKey}`;
         if (!docId || !bucket.seenCents.has(centsKey)) {
             bucket.seenCents.add(centsKey);
             bucket.sum += row.valueEur;
@@ -480,8 +506,19 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         const entries = [...byDoc.values()];
         const scheduleEntries = entries.filter((item) => item.isSchedule);
         const pool = scheduleEntries.length > 0 ? scheduleEntries : entries;
-        const maxSum = Math.max(...pool.map((item) => item.sum));
-        party.activeClaimTotalEur = Number(maxSum.toFixed(2));
+        const maxByTrack = new Map();
+        const rollupTrackBucket = (tk) => (
+            /^(?:djelomicna_|zavrsna\||naknadna\||ispitane_trazbine\|)/.test(String(tk || ''))
+                ? tk
+                : '__non_snapshot__'
+        );
+        for (const item of pool) {
+            const tk = rollupTrackBucket(item.trackKey);
+            const prev = maxByTrack.get(tk) || 0;
+            if (item.sum > prev) maxByTrack.set(tk, item.sum);
+        }
+        const totalSum = [...maxByTrack.values()].reduce((acc, v) => acc + v, 0);
+        party.activeClaimTotalEur = Number(totalSum.toFixed(2));
     }
 
     // Amount-assisted consolidation: merge 1-fact OIB-less OCR duplicates into OIB-anchored parties
@@ -545,7 +582,7 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         }
     }
     const flowAnalyses = factLedger.map((row, index) => ({
-        id: row?.doc?.analysisId || `ledger-${index + 1}`,
+        id: row?.doc?.docId || row?.doc?.analysisId || `ledger-${index + 1}`,
         fileName: row?.doc?.fileName || null,
         caseNumber: row?.doc?.caseNumber || null,
         sourceEntryIndex: row?.doc?.sourceEntryIndex ?? null,
@@ -553,24 +590,33 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         contentHash: row?.doc?.contentHash || null,
         entryDate: row?.date || row?.doc?.entryDate || null,
         amounts: row?.kind === 'amount' ? [{
-            description: row.description, amount: row.value, amountEur: row.valueEur,
+            description: row.description, amount: row.value,
+            ...(row.currency === 'EUR' && Number.isFinite(row.valueEur) ? { amountEur: row.valueEur } : {}),
+            ...(Number.isFinite(row.amountHrk) ? { amountHrk: row.amountHrk } : {}),
             currency: row.currency, date: row.date, direction: row.direction,
             amountRole: row.amountRole, eventType: row.eventType,
             valueRole: row.valueRole, crossCategoryFactId: row.crossCategoryFactId,
             legalEffect: row.legalEffect, references: row.references,
             relationshipBasis: row.relationshipBasis, payerName: row.parties?.payerName,
-            payerOib: row.parties?.payerOib, recipientName: row.parties?.recipientName,
-            recipientOib: row.parties?.recipientOib, canonicalPartyId: row.canonicalPartyId ?? null, isplatniRed: row.isplatniRed,
+            payerOib: row.parties?.payerOib, payerCanonicalPartyId: row.parties?.payerCanonicalPartyId ?? null,
+            recipientName: row.parties?.recipientName, recipientOib: row.parties?.recipientOib,
+            recipientCanonicalPartyId: row.parties?.recipientCanonicalPartyId ?? null,
+            canonicalPartyId: row.canonicalPartyId ?? null, isplatniRed: row.isplatniRed,
             claimRegistryNumber: row.claimRegistryNumber, filingReference: row.filingReference,
             quote: row.quote, grounded: row.grounded,
             sourcePages: row.sourcePages, sourceChunkId: row.sourceChunkId,
             filings: row.filings,
         }] : [],
         propertyFlow: row?.kind === 'property' ? [{
-            description: row.description, value: row.value, valueEur: row.valueEur,
-            currency: row.currency, date: row.date, assetType: row.assetType,
+            description: row.description, value: row.value,
+            ...(row.currency === 'EUR' && Number.isFinite(row.valueEur) ? { valueEur: row.valueEur } : {}),
+            ...(Number.isFinite(row.valueHrk) ? { valueHrk: row.valueHrk } : {}),
+            currency: row.currency, date: row.date, direction: row.direction, assetType: row.assetType,
             identifier: row.identifier, transferor: row.parties?.transferor,
-            transferee: row.parties?.transferee, eventType: row.eventType,
+            transferorOib: row.parties?.transferorOib ?? null,
+            transferee: row.parties?.transferee,
+            transfereeOib: row.parties?.transfereeOib ?? null,
+            eventType: row.eventType,
             legalEffect: row.legalEffect, references: row.references,
             relationshipBasis: row.relationshipBasis, canonicalPartyId: row.canonicalPartyId ?? null, isplatniRed: row.isplatniRed,
             claimRegistryNumber: row.claimRegistryNumber, filingReference: row.filingReference,
