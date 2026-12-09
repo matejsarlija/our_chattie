@@ -9,15 +9,21 @@ const ROLE_LABELS = {
   duznik: 'Dužnik',
   dužnik: 'Dužnik',
   vjerovnik: 'Vjerovnik',
+  razlucni_vjerovnik: 'Razlučni vjerovnik',
   stecajni_upravitelj: 'Stečajni upravitelj',
   bivsi_stecajni_upravitelj: 'Bivši stečajni upravitelj',
   platitelj: 'Platitelj',
   primatelj: 'Primatelj',
+  ustupitelj: 'Ustupitelj',
+  cesionar: 'Cesionar',
   prenositelj: 'Prenositelj',
   stjecatelj: 'Stjecatelj',
   kupac: 'Kupac',
   prodavatelj: 'Prodavatelj',
+  tuzitelj: 'Tužitelj',
+  tuzenik: 'Tuženik',
   sud: 'Sud',
+  ostalo: 'Ostalo',
 };
 
 function formatRoleLabel(role) {

@@ -1,6 +1,11 @@
 'use strict';
 
-const { buildCanonicalParties, normalizePartyName, extractValidOib } = require('../../court-analysis/reasoning/ledger/partyRegistry');
+const {
+    buildCanonicalParties,
+    canonicalizePartyRole,
+    normalizePartyName,
+    extractValidOib,
+} = require('../../court-analysis/reasoning/ledger/partyRegistry');
 
 describe('partyRegistry', () => {
     test('extractValidOib extracts ISO 7064 valid 11-digit OIBs and rejects invalid values', () => {
@@ -52,7 +57,7 @@ describe('partyRegistry', () => {
 
         const b2 = registry.parties.find((p) => p.canonicalPartyId === 'oib:57509775367');
         expect(b2).toBeDefined();
-        expect(b2.roles).toEqual(expect.arrayContaining(['vjerovnik', 'tuženik']));
+        expect(b2.roles).toEqual(expect.arrayContaining(['vjerovnik', 'tuzenik']));
         expect(b2.documentCount).toBe(2);
     });
 
@@ -179,5 +184,128 @@ describe('partyRegistry', () => {
         for (const label of leakage) {
             expect(registry.resolve(label)).toBeNull();
         }
+    });
+
+    test('canonicalizePartyRole maps Croatian variants into bounded buckets and drops garbage roles', () => {
+        expect(canonicalizePartyRole('stečajni vjerovnik II. višeg isplatnog reda')).toBe('vjerovnik');
+        expect(canonicalizePartyRole('razlučni / založni vjerovnik')).toBe('razlucni_vjerovnik');
+        expect(canonicalizePartyRole('bivši stečajni upravitelj')).toBe('stecajni_upravitelj');
+        expect(canonicalizePartyRole('prenositelj')).toBe('ustupitelj');
+        expect(canonicalizePartyRole('stjecatelj')).toBe('cesionar');
+        expect(canonicalizePartyRole('ovrhovoditelj')).toBe('tuzitelj');
+        expect(canonicalizePartyRole('tuženik')).toBe('tuzenik');
+        expect(canonicalizePartyRole('Trgovački sud u Splitu')).toBe('sud');
+        expect(canonicalizePartyRole('KERUM d.o.o.')).toBeNull();
+        expect(canonicalizePartyRole('Stečajna masa iza Town d.o.o.')).toBeNull();
+        expect(canonicalizePartyRole('OIB 66124057408')).toBeNull();
+        expect(canonicalizePartyRole('Ovo je jako dugačka rečenica koja opisuje cijeli postupak bez ikakve uloge')).toBeNull();
+    });
+
+    test('handles Kerum corpus regressions: OCR suffixes, lawsuit captions, role wrappers, public institutions, and accounting labels', () => {
+        expect(normalizePartyName('Javna ustanova NP Krka')).toBe('javna ustanova np krka');
+        expect(normalizePartyName('Kerum d.o.o. i dr.')).toBe('kerum');
+        expect(normalizePartyName('Đuro Đaković d.d.')).toBe('djuro djakovic');
+        expect(normalizePartyName('Djuro Djakovic d.d.')).toBe('djuro djakovic');
+
+        const registry = buildCanonicalParties([{
+            id: 'doc-kerum-1',
+            docId: 'doc-kerum-1',
+            documentParties: [
+                { name: 'Diokom Novi doo', oib: '14723663506', role: 'vjerovnik' },
+                { name: 'DENOMI NOVI d.o.o. u strefaju', oib: null, role: 'vjerovnik' },
+                { name: 'Stečajna masa iza Town d.o.o. u stečaju', oib: '20097668804', role: 'tuzitelj' },
+                { name: 'Stečajna masa iza Town d.o.o u stečaju protiv Kerum d.o.o. u stečaju', oib: null, role: 'tužitelj' },
+                { name: 'Tužitelj (stečajna masa iza Town d.o.o. u stečaju)', oib: null, role: 'tužitelj' },
+                { name: 'amum.amort.grad.obj.Diokom Maloprodaja', oib: null, role: 'vjerovnik' },
+                { name: '1. Potraživanja od kupaca', oib: null, role: 'vjerovnik' },
+                { name: 'Javna ustanova NP Krka', oib: null, role: 'vjerovnik' },
+            ],
+        }]);
+
+        expect(registry.resolve('DENOMI NOVI d.o.o. u strefaju')).toBe('oib:14723663506');
+        expect(registry.resolve('Stečajna masa iza Town d.o.o u stečaju protiv Kerum d.o.o. u stečaju')).toBe('oib:20097668804');
+        expect(registry.resolve('Tužitelj (stečajna masa iza Town d.o.o. u stečaju)')).toBe('oib:20097668804');
+        expect(registry.resolve('amum.amort.grad.obj.Diokom Maloprodaja')).toBeNull();
+        expect(registry.resolve('1. Potraživanja od kupaca')).toBeNull();
+        expect(registry.resolve('Javna ustanova NP Krka')).toBe('name:javna ustanova np krka');
+
+        const town = registry.parties.find((p) => p.canonicalPartyId === 'oib:20097668804');
+        expect(town.name).toBe('Stečajna masa iza Town d.o.o. u stečaju');
+    });
+
+    test('does not merge generic single tokens into unrelated multi-token OIB parties', () => {
+        const registry = buildCanonicalParties([{
+            documentParties: [
+                { name: 'Zagrebačka banka d.d.', oib: '92963223473', role: 'vjerovnik' },
+                { name: 'Banka', oib: null, role: 'vjerovnik' },
+                { name: 'Grad Split', oib: '12345678903', role: 'vjerovnik' },
+                { name: 'Split', oib: null, role: 'vjerovnik' },
+            ],
+        }]);
+
+        expect(registry.resolve('Banka')).toBe('name:banka');
+        expect(registry.resolve('Split')).toBe('name:split');
+        expect(registry.parties).toHaveLength(4);
+    });
+
+    test('replaces bare OIB display name when a real cleanName sighting arrives', () => {
+        const registry = buildCanonicalParties([{
+            documentParties: [
+                { name: null, oib: '12345678903', role: 'vjerovnik' },
+                { name: 'INA d.d.', oib: '12345678903', role: 'vjerovnik' },
+            ],
+        }]);
+
+        expect(registry.parties).toHaveLength(1);
+        expect(registry.parties[0].name).toBe('INA d.d.');
+    });
+
+    test('Pass-3 OIB-less clustering merges acronyms, token-swapped names, and keeps resolve() consistent', () => {
+        const registry = buildCanonicalParties([
+            {
+                id: 'd1',
+                docId: 'd1',
+                documentParties: [
+                    { name: 'Hrvatska poštanska banka d.d.', oib: null, role: 'vjerovnik' },
+                    { name: 'Ivan Horvat', oib: null, role: 'duznik' },
+                ],
+            },
+            {
+                id: 'd2',
+                docId: 'd2',
+                documentParties: [
+                    { name: 'HPB d.d.', oib: null, role: 'razlucni_vjerovnik' },
+                    { name: 'Horvat Ivan', oib: null, role: 'duznik' },
+                ],
+            },
+        ]);
+
+        expect(registry.parties).toHaveLength(2);
+        const hpbId = registry.resolve('Hrvatska poštanska banka d.d.');
+        expect(registry.resolve('HPB d.d.')).toBe(hpbId);
+        const horvatId = registry.resolve('Ivan Horvat');
+        expect(registry.resolve('Horvat Ivan')).toBe(horvatId);
+    });
+
+    test('prevents multi-party captions from poisoning Pass-1 OIB lookup and selects clean display names', () => {
+        const registry = buildCanonicalParties([{
+            id: 'd1',
+            docId: 'd1',
+            documentParties: [
+                { name: 'Diokom Novi d.o.o u stečaju protiv Kerum d.o.o. u stečaju', oib: '66124057408', role: 'vjerovnik' },
+                { name: 'Prodavatelj (stečajni dužnik KERUM d.o.o. u stečaju)', oib: '66124057408', role: 'duznik' },
+                { name: 'KERUM d.o.o. u stečaju', oib: '66124057408', role: 'duznik' },
+                { name: 'Diokom Novi doo', oib: '14723663506', role: 'vjerovnik' },
+                { name: 'DENOMI NOVI d.o.o. u strefaju', oib: null, role: 'primatelj' },
+                { name: 'TOWN d.o.o. u stačaju', oib: '29453005461', role: 'vjerovnik' },
+                { name: 'Town d.o.o. u stečaju', oib: '29453005461', role: 'vjerovnik' },
+            ],
+        }]);
+
+        expect(registry.resolve('DENOMI NOVI d.o.o. u strefaju')).toBe('oib:14723663506');
+        const kerum = registry.parties.find((p) => p.canonicalPartyId === 'oib:66124057408');
+        expect(kerum.name).toBe('KERUM d.o.o. u stečaju');
+        const town = registry.parties.find((p) => p.canonicalPartyId === 'oib:29453005461');
+        expect(town.name).toBe('Town d.o.o. u stečaju');
     });
 });

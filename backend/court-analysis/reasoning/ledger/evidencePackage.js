@@ -5,7 +5,12 @@ const { reconcileFlows } = require('./reconciliation');
 const { countGroundedClaims } = require('./grounding');
 const { classifyFileFailureDetailed } = require('../../../http/friendlyAnalysisError');
 const { buildFactLedger, dedupeLedgerRows } = require('./factLedger');
-const { buildCanonicalParties } = require('./partyRegistry');
+const {
+    buildCanonicalParties,
+    tokenSortSimilarity,
+    trigramSimilarity,
+    GENERIC_SINGLE_TOKEN_STOPWORDS,
+} = require('./partyRegistry');
 
 const { parseProceduralMetadataEntry } = require('../../utils/proceduralMetadata');
 const { collectProceduralEvents, reconcileProceduralEvents } = require('./proceduralFlow');
@@ -477,6 +482,67 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         const pool = scheduleEntries.length > 0 ? scheduleEntries : entries;
         const maxSum = Math.max(...pool.map((item) => item.sum));
         party.activeClaimTotalEur = Number(maxSum.toFixed(2));
+    }
+
+    // Amount-assisted consolidation: merge 1-fact OIB-less OCR duplicates into OIB-anchored parties
+    // when active claim amounts match within +-1 EUR / +-0.01% and names have moderate similarity.
+    const oibTargets = partyRegistry.parties.filter(
+        (p) => p.oib
+            && p.activeClaimTotalEur > 0
+            && p.normalizedName
+            && !(queryDebtorOib && (p.oib === queryDebtorOib || p.canonicalPartyId === `oib:${queryDebtorOib}`)),
+    );
+    const amountMergedIds = new Map();
+    if (oibTargets.length > 0) {
+        for (const src of partyRegistry.parties) {
+            if (src.oib || src.factCount !== 1 || src.activeClaimTotalEur <= 0 || !src.normalizedName) continue;
+            const srcTokens = new Set(src.normalizedName.split(/\s+/).filter(Boolean));
+            const matchingTargets = [];
+            for (const target of oibTargets) {
+                const tol = Math.max(1, target.activeClaimTotalEur * 0.0001);
+                if (Math.abs(src.activeClaimTotalEur - target.activeClaimTotalEur) > tol) continue;
+                const simOk = tokenSortSimilarity(src.normalizedName, target.normalizedName) >= 0.55
+                    || trigramSimilarity(src.normalizedName, target.normalizedName) >= 0.55;
+                let sharedBrandToken = false;
+                if (!simOk) {
+                    const targetTokens = target.normalizedName.split(/\s+/).filter(Boolean);
+                    sharedBrandToken = targetTokens.some(
+                        (tok) => tok.length >= 3 && !GENERIC_SINGLE_TOKEN_STOPWORDS.has(tok) && srcTokens.has(tok),
+                    );
+                }
+                if (simOk || sharedBrandToken) matchingTargets.push(target);
+            }
+            if (matchingTargets.length === 1) {
+                const target = matchingTargets[0];
+                amountMergedIds.set(src.canonicalPartyId, target.canonicalPartyId);
+                target.roles = Array.from(new Set([...(target.roles || []), ...(src.roles || [])])).sort();
+                target.aliases = Array.from(new Set([...(target.aliases || []), ...(src.aliases || [])])).sort();
+                target.factCount = (target.factCount || 0) + (src.factCount || 0);
+                target.documentCount = Math.max(target.documentCount || 0, src.documentCount || 0);
+                partyRegistry.mergedIdMap?.set(src.canonicalPartyId, target.canonicalPartyId);
+            }
+        }
+    }
+    if (amountMergedIds.size > 0) {
+        partyRegistry.parties = partyRegistry.parties.filter((p) => !amountMergedIds.has(p.canonicalPartyId));
+        for (const row of factLedger) {
+            if (!row) continue;
+            if (row.canonicalPartyId && amountMergedIds.has(row.canonicalPartyId)) {
+                row.canonicalPartyId = amountMergedIds.get(row.canonicalPartyId);
+            }
+            if (row.parties && typeof row.parties === 'object') {
+                for (const key of [
+                    'payerCanonicalPartyId',
+                    'recipientCanonicalPartyId',
+                    'transferorCanonicalPartyId',
+                    'transfereeCanonicalPartyId',
+                ]) {
+                    if (row.parties[key] && amountMergedIds.has(row.parties[key])) {
+                        row.parties[key] = amountMergedIds.get(row.parties[key]);
+                    }
+                }
+            }
+        }
     }
     const flowAnalyses = factLedger.map((row, index) => ({
         id: row?.doc?.analysisId || `ledger-${index + 1}`,

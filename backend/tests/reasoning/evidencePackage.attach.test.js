@@ -682,4 +682,43 @@ describe('attachAnalysesToEvidencePackage — structural entry-date fallback', (
         const adria = pkg.canonicalParties.find((p) => p.oib === '16582230172');
         expect(adria.activeClaimTotalEur).toBe(65756831.86);
     });
+
+    test('amount-assisted consolidation merges 1-fact OIB-less OCR duplicate into OIB party and updates factLedger IDs', () => {
+        const pkg = attachAnalysesToEvidencePackage(basePackage(), [{
+            analysis: {
+                individualAnalyses: [
+                    {
+                        docId: 'doc-a1',
+                        text: 'Popis 1.pdf',
+                        sourceEntryIndex: 0,
+                        docLane: 'creditor_schedule',
+                        aiResult: {
+                            caseNumber: 'St-1/2024',
+                            amounts: [
+                                { description: 'Tražbina 1', recipientName: 'ADRIA RESORTS d.o.o.', recipientOib: '16582230172', amount: 12345.67, currency: 'EUR', amountRole: 'line_item' },
+                            ],
+                        },
+                    },
+                    {
+                        docId: 'doc-a2',
+                        text: 'Popis 2.pdf',
+                        sourceEntryIndex: 1,
+                        docLane: 'creditor_schedule',
+                        aiResult: {
+                            caseNumber: 'St-1/2024',
+                            amounts: [
+                                { description: 'Tražbina 2', recipientName: 'AXRIA R3SORTS d.o.o.', recipientOib: null, amount: 12345.67, currency: 'EUR', amountRole: 'line_item' },
+                            ],
+                        },
+                    },
+                ],
+            },
+        }], null);
+
+        expect(pkg.canonicalParties).toHaveLength(1);
+        expect(pkg.canonicalParties[0].canonicalPartyId).toBe('oib:16582230172');
+        expect(pkg.canonicalParties[0].aliases).toEqual(expect.arrayContaining(['ADRIA RESORTS d.o.o.', 'AXRIA R3SORTS d.o.o.']));
+        expect(pkg.factLedger.every((f) => f.canonicalPartyId === 'oib:16582230172')).toBe(true);
+        expect(pkg.factLedger.every((f) => f.parties?.recipientCanonicalPartyId === 'oib:16582230172')).toBe(true);
+    });
 });
