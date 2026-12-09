@@ -361,33 +361,23 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
     }
 
     const supersessionGraph = buildSupersessionGraph(analyses);
-    if (supersessionContext.runId && supersessionContext.analysisStore?.persistSupersessionGraph) {
-        try {
-            supersessionContext.analysisStore.persistSupersessionGraph({
-                runId: supersessionContext.runId,
-                documents: supersessionGraph.documents.map((doc) => ({
-                    ...doc,
-                    snapshot: {
-                        ...(doc.snapshot || {}),
-                        fileName: doc.fileName || null,
-                        date: doc.date || null,
-                        docLane: doc.docLane || null,
-                        entryTitle: doc.entryTitle || null,
-                        amountRowCount: doc.amountRowCount ?? (doc.snapshot?.amounts?.length || 0),
-                        propertyRowCount: doc.propertyRowCount ?? (doc.snapshot?.propertyFlow?.length || 0),
-                    },
-                })),
-                edges: supersessionGraph.edges,
-                revisionDiffs: supersessionGraph.revisionDiffs,
-                currentState: supersessionGraph.currentState,
-            });
-        } catch (err) {
-            logger.error('evidencePackage.supersession', 'Failed to persist supersession graph', {
-                runId: supersessionContext.runId,
-                error: err.message,
-            });
-        }
-    }
+    const supersessionPayload = {
+        documents: supersessionGraph.documents.map((doc) => ({
+            ...doc,
+            snapshot: {
+                ...(doc.snapshot || {}),
+                fileName: doc.fileName || null,
+                date: doc.date || null,
+                docLane: doc.docLane || null,
+                entryTitle: doc.entryTitle || null,
+                amountRowCount: doc.amountRowCount ?? (doc.snapshot?.amounts?.length || 0),
+                propertyRowCount: doc.propertyRowCount ?? (doc.snapshot?.propertyFlow?.length || 0),
+            },
+        })),
+        edges: supersessionGraph.edges,
+        revisionDiffs: supersessionGraph.revisionDiffs,
+        currentState: supersessionGraph.currentState,
+    };
     const amendedBaseIds = new Set(supersessionGraph.edges.filter((edge) => edge.type === 'amends').map((edge) => edge.toDocId));
     for (const baseDocId of amendedBaseIds) {
         const base = analyses.find((analysis) => analysis.id === baseDocId);
@@ -651,7 +641,7 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
             trackKey, docId, activeDocIds, amountRowCount: snapshot.amounts.length, propertyRowCount: snapshot.propertyFlow.length,
         })),
     };
-    return {
+    const enriched = {
         ...pkg,
         sourceDocuments,
         canonicalParties: partyRegistry.parties,
@@ -665,6 +655,12 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         reconciliation,
         proceduralFlow: proceduralReconciliation,
     };
+    Object.defineProperty(enriched, 'supersessionPayload', {
+        value: supersessionPayload,
+        enumerable: false,
+        configurable: true,
+    });
+    return enriched;
 }
 
 function validateClusterEvidencePackage(pkg) {

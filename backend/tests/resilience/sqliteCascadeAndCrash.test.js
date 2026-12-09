@@ -83,7 +83,7 @@ describe('Resilience: SQLite Crash Recovery, Cascade Delete & FTS5 Integrity', (
                 runId: run.id,
                 parties: [{ canonicalPartyId: 'p-1', canonicalName: 'Kerum d.o.o.' }],
             });
-            expect(store.db.pragma('user_version', { simple: true })).toBe(6);
+            expect(store.db.pragma('user_version', { simple: true })).toBe(7);
             store.db.prepare('DELETE FROM runs WHERE id = ?').run(run.id);
             for (const table of ['run_documents', 'document_edges', 'revision_diffs', 'current_state', 'canonical_parties']) {
                 expect(store.db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE run_id = ?`).get(run.id).count).toBe(0);

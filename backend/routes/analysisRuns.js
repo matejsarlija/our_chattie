@@ -158,9 +158,9 @@ function createAnalysisRunsRouter({ analysisStore, readLimiter, writeLimiter, ru
         docId: req.query.docId || undefined,
         limit,
         offset,
+        includeText: false,
       });
-      const chunks = result.chunks.map(({ text, normalizedText, ...chunk }) => chunk);
-      return res.json({ chunks, total: result.total, limit, offset });
+      return res.json({ chunks: result.chunks, total: result.total, limit, offset });
     } catch (error) {
       logger.agent.error('[Analysis Chunks] search failed:', error.message);
       return res.status(404).json({ error: 'Analysis run not found.' });

@@ -118,71 +118,86 @@ function buildGroupMetadata({ cluster, clusterSummary, clusterId, primaryCluster
 }
 
 function persistReasoningArtifacts({ runId, analysisStore, enrichedEvidencePackage }) {
-    if (!runId || !analysisStore) return;
-    if (analysisStore.insertRunChunks) {
-        analysisStore.insertRunChunks({
+    if (!runId || !analysisStore || !enrichedEvidencePackage) return;
+    const chunks = (enrichedEvidencePackage.chunks || []).map((chunk) => ({
+        chunkId: chunk.id,
+        docId: chunk.metadata?.docId || chunk.id,
+        fileName: chunk.metadata?.fileName || null,
+        caseNumber: chunk.metadata?.caseNumber || null,
+        sourceEntryIndex: chunk.metadata?.sourceEntryIndex ?? null,
+        sourceLinkId: chunk.metadata?.sourceDocumentLinkId || null,
+        pageNumbers: chunk.metadata?.pageNumbers || [],
+        startIndex: chunk.metadata?.startIndex ?? null,
+        endIndex: chunk.metadata?.endIndex ?? null,
+        text: chunk.text,
+        normalizedText: normalizeText(chunk.text),
+    }));
+    const seenFactIds = new Set();
+    const facts = (enrichedEvidencePackage.factLedger || []).map((fact, index) => {
+        const baseId = fact.id ? `${runId}:${fact.id}` : `${runId}:fact:${index + 1}`;
+        const uniqueId = seenFactIds.has(baseId) ? `${baseId}:${index + 1}` : baseId;
+        seenFactIds.add(uniqueId);
+        return {
+            id: uniqueId,
+            kind: fact.kind,
+            description: fact.description,
+            value: fact.value,
+            valueEur: fact.valueEur,
+            valueHrk: fact.valueHrk ?? fact.amountHrk ?? null,
+            currency: fact.currency,
+            date: fact.date,
+            direction: fact.direction,
+            amountRole: fact.amountRole,
+            eventType: fact.eventType,
+            valueRole: fact.valueRole ?? null,
+            legalEffect: fact.legalEffect,
+            isplatniRed: fact.isplatniRed,
+            supersedes: fact.supersedes ?? null,
+            claimRegistryNumber: fact.claimRegistryNumber,
+            filingReference: fact.filingReference,
+            canonicalPartyId: fact.canonicalPartyId,
+            payerOib: fact.parties?.payerOib,
+            recipientOib: fact.parties?.recipientOib,
+            grounded: fact.grounded,
+            docId: fact.docId || fact.doc?.docId || fact.doc?.analysisId || fact.doc?.contentHash || null,
+            docHash: fact.doc?.contentHash,
+            sourceEntryIndex: fact.doc?.sourceEntryIndex,
+            sourceChunkId: fact.sourceChunkId,
+            sourceStartIndex: fact.sourceStartIndex ?? null,
+            sourceEndIndex: fact.sourceEndIndex ?? null,
+            sourcePages: fact.sourcePages,
+            rawJson: fact,
+        };
+    });
+    const parties = Array.isArray(enrichedEvidencePackage.canonicalParties)
+        ? enrichedEvidencePackage.canonicalParties
+        : [];
+    const supersession = enrichedEvidencePackage.supersessionPayload
+        || enrichedEvidencePackage.supersessionGraph
+        || {};
+
+    if (typeof analysisStore.persistRunReasoningBundle === 'function') {
+        analysisStore.persistRunReasoningBundle({
             runId,
-            chunks: (enrichedEvidencePackage.chunks || []).map((chunk) => ({
-                chunkId: chunk.id,
-                docId: chunk.metadata?.docId || chunk.id,
-                fileName: chunk.metadata?.fileName || null,
-                caseNumber: chunk.metadata?.caseNumber || null,
-                sourceEntryIndex: chunk.metadata?.sourceEntryIndex ?? null,
-                sourceLinkId: chunk.metadata?.sourceDocumentLinkId || null,
-                pageNumbers: chunk.metadata?.pageNumbers || [],
-                startIndex: chunk.metadata?.startIndex ?? null,
-                endIndex: chunk.metadata?.endIndex ?? null,
-                text: chunk.text,
-                normalizedText: normalizeText(chunk.text),
-            })),
+            supersession,
+            chunks,
+            facts,
+            parties,
         });
+        return;
+    }
+
+    if (analysisStore.persistSupersessionGraph && enrichedEvidencePackage.supersessionPayload) {
+        analysisStore.persistSupersessionGraph({ runId, ...enrichedEvidencePackage.supersessionPayload });
+    }
+    if (analysisStore.insertRunChunks) {
+        analysisStore.insertRunChunks({ runId, chunks });
     }
     if (analysisStore.insertRunFacts) {
-        const seenFactIds = new Set();
-        analysisStore.insertRunFacts({
-            runId,
-            facts: (enrichedEvidencePackage.factLedger || []).map((fact, index) => {
-                const baseId = fact.id ? `${runId}:${fact.id}` : `${runId}:fact:${index + 1}`;
-                const uniqueId = seenFactIds.has(baseId) ? `${baseId}:${index + 1}` : baseId;
-                seenFactIds.add(uniqueId);
-                return {
-                id: uniqueId,
-                kind: fact.kind,
-                description: fact.description,
-                value: fact.value,
-                valueEur: fact.valueEur,
-                valueHrk: fact.valueHrk ?? fact.amountHrk ?? null,
-                currency: fact.currency,
-                date: fact.date,
-                direction: fact.direction,
-                amountRole: fact.amountRole,
-                eventType: fact.eventType,
-                valueRole: fact.valueRole ?? null,
-                legalEffect: fact.legalEffect,
-                isplatniRed: fact.isplatniRed,
-                supersedes: fact.supersedes ?? null,
-                claimRegistryNumber: fact.claimRegistryNumber,
-                filingReference: fact.filingReference,
-                canonicalPartyId: fact.canonicalPartyId,
-                payerOib: fact.parties?.payerOib,
-                recipientOib: fact.parties?.recipientOib,
-                grounded: fact.grounded,
-                docHash: fact.doc?.contentHash,
-                sourceEntryIndex: fact.doc?.sourceEntryIndex,
-                sourceChunkId: fact.sourceChunkId,
-                sourceStartIndex: fact.sourceStartIndex ?? null,
-                sourceEndIndex: fact.sourceEndIndex ?? null,
-                sourcePages: fact.sourcePages,
-                rawJson: fact,
-                };
-            }),
-        });
+        analysisStore.insertRunFacts({ runId, facts });
     }
     if (analysisStore.persistCanonicalParties && Array.isArray(enrichedEvidencePackage.canonicalParties)) {
-        analysisStore.persistCanonicalParties({
-            runId,
-            parties: enrichedEvidencePackage.canonicalParties,
-        });
+        analysisStore.persistCanonicalParties({ runId, parties });
     }
 }
 

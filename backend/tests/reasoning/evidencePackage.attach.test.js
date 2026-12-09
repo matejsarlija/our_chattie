@@ -53,6 +53,9 @@ const chunkOf = (text, index) => ({
                     ],
                 },
             }], null, { runId: run.id, analysisStore: store });
+            expect(store.getSupersessionGraph({ runId: run.id }).documents).toHaveLength(0);
+            expect(pkg.supersessionPayload.documents).toHaveLength(2);
+            store.persistSupersessionGraph({ runId: run.id, ...pkg.supersessionPayload });
             const persisted = store.getSupersessionGraph({ runId: run.id });
             expect(persisted.documents).toHaveLength(2);
             expect(persisted.edges).toHaveLength(1);
@@ -638,6 +641,8 @@ describe('attachAnalysesToEvidencePackage — structural entry-date fallback', (
 
             expect(pkg.analyses[0]).toMatchObject({ docLane: 'creditor_schedule', entryTitle: 'Prvi diobeni popis' });
             expect(pkg.analyses[1]).toMatchObject({ docLane: 'creditor_schedule', entryTitle: 'Novi diobeni popis' });
+            expect(store.getSupersessionGraph({ runId: run.id }).documents).toHaveLength(0);
+            store.persistSupersessionGraph({ runId: run.id, ...pkg.supersessionPayload });
             const persisted = store.getSupersessionGraph({ runId: run.id });
             const persistedNewDoc = persisted.documents.find((d) => d.doc_id === 'new-schedule');
             const persistedOldDoc = persisted.documents.find((d) => d.doc_id === 'old-schedule');

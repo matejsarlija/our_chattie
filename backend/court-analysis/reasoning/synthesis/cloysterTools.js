@@ -136,21 +136,29 @@ function truncateToolOutput(payload, maxChars = MAX_TOOL_RESULT_CHARS) {
     return raw.slice(0, Math.max(0, maxChars - suffix.length)) + suffix;
 }
 
+function parsePageNumbers(rawJson) {
+    try {
+        const parsed = JSON.parse(rawJson || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
 function getFallbackTranscriptFromStore({ sqliteStore, runId, docId, page }) {
     if (!sqliteStore?.db || !runId) return null;
     try {
-        const chunks = sqliteStore.db.prepare(
-            'SELECT chunk_id, page_numbers_json, text FROM run_chunks WHERE run_id = ? AND doc_id = ? ORDER BY rowid LIMIT 20',
-        ).all(runId, docId);
-        const matching = chunks.filter((c) => {
-            if (!Number.isInteger(page)) return true;
-            try {
-                const pages = JSON.parse(c.page_numbers_json || '[]');
-                return pages.includes(page);
-            } catch {
-                return false;
-            }
-        });
+        const hasPage = Number.isInteger(page);
+        const chunks = hasPage
+            ? sqliteStore.db.prepare(
+                'SELECT chunk_id, page_numbers_json, text FROM run_chunks WHERE run_id = ? AND doc_id = ? ORDER BY rowid',
+            ).all(runId, docId)
+            : sqliteStore.db.prepare(
+                'SELECT chunk_id, page_numbers_json, text FROM run_chunks WHERE run_id = ? AND doc_id = ? ORDER BY rowid LIMIT 3',
+            ).all(runId, docId);
+        const matching = hasPage
+            ? chunks.filter((c) => parsePageNumbers(c.page_numbers_json).includes(page))
+            : chunks;
         const selected = (matching.length > 0 ? matching : chunks).slice(0, 3);
         if (selected.length === 0) return null;
         return selected.map((c) => `[${c.chunk_id}] ${c.text}`).join('\n\n').slice(0, 4000);
@@ -204,15 +212,63 @@ function createCloysterToolExecutor({
         if (name === 'query_creditor') {
             const limit = Math.min(Math.max(1, Number(args.limit) || 15), 30);
             const q = String(args.oib || args.query || '').trim();
-            const factsRes = sqliteStore?.listRunFacts && runId
-                ? sqliteStore.listRunFacts({
+            let partyMatches = [];
+            if (sqliteStore?.listRunParties && runId && (q || args.partyId)) {
+                const partiesRes = sqliteStore.listRunParties({
                     runId,
-                    partyId: args.partyId || undefined,
-                    q: q || undefined,
+                    partyId: args.partyId ? String(args.partyId) : undefined,
+                    search: q || undefined,
                     limit,
                     offset: 0,
-                })
-                : { facts: [], total: 0 };
+                });
+                partyMatches = (partiesRes.parties || []).slice(0, limit);
+            }
+
+            let facts = [];
+            let totalFacts = 0;
+            if (sqliteStore?.listRunFacts && runId) {
+                if (args.partyId) {
+                    const factsRes = sqliteStore.listRunFacts({
+                        runId,
+                        partyId: args.partyId,
+                        activeOnly: true,
+                        limit,
+                        offset: 0,
+                    });
+                    facts = factsRes.facts || [];
+                    totalFacts = factsRes.total ?? facts.length;
+                } else if (partyMatches.length > 0) {
+                    const seenIds = new Set();
+                    for (const party of partyMatches.slice(0, 5)) {
+                        const factsRes = sqliteStore.listRunFacts({
+                            runId,
+                            partyId: party.partyId,
+                            activeOnly: true,
+                            limit,
+                            offset: 0,
+                        });
+                        totalFacts += factsRes.total ?? 0;
+                        for (const f of factsRes.facts || []) {
+                            if (seenIds.has(f.id)) continue;
+                            seenIds.add(f.id);
+                            facts.push(f);
+                            if (facts.length >= limit) break;
+                        }
+                        if (facts.length >= limit) break;
+                    }
+                } else {
+                    const factsRes = sqliteStore.listRunFacts({
+                        runId,
+                        activeOnly: true,
+                        q: q || undefined,
+                        limit,
+                        offset: 0,
+                    });
+                    facts = factsRes.facts || [];
+                    totalFacts = factsRes.total ?? facts.length;
+                }
+            }
+
             const digestMatches = (evidencePackage?.creditorDigest?.topCreditors || []).filter((c) => {
                 if (args.partyId && c.canonicalPartyId === args.partyId) return true;
                 if (args.oib && c.oib === args.oib) return true;
@@ -220,14 +276,64 @@ function createCloysterToolExecutor({
                 return false;
             });
             return truncateToolOutput({
+                parties: partyMatches,
                 digestMatches,
-                facts: (factsRes.facts || []).map(compactFact),
-                totalFacts: factsRes.total,
+                facts: facts.map(compactFact),
+                totalFacts,
             }, maxResultChars);
         }
 
         if (name === 'query_diffs') {
             const limit = Math.min(Math.max(1, Number(args.limit) || 25), 50);
+            if (sqliteStore?.db && runId) {
+                const diffRows = args.trackKey
+                    ? sqliteStore.db.prepare('SELECT * FROM revision_diffs WHERE run_id = ? AND track_key = ? ORDER BY id').all(runId, String(args.trackKey))
+                    : sqliteStore.db.prepare('SELECT * FROM revision_diffs WHERE run_id = ? ORDER BY id').all(runId);
+                const edgeRows = args.trackKey
+                    ? sqliteStore.db.prepare(`
+                        SELECT de.* FROM document_edges de
+                        WHERE de.run_id = ?
+                          AND EXISTS (
+                            SELECT 1 FROM run_documents rd
+                            WHERE rd.run_id = de.run_id
+                              AND rd.track_key = ?
+                              AND (rd.doc_id = de.from_doc_id OR rd.doc_id = de.to_doc_id)
+                          )
+                        ORDER BY de.id
+                    `).all(runId, String(args.trackKey))
+                    : sqliteStore.db.prepare('SELECT * FROM document_edges WHERE run_id = ? ORDER BY id').all(runId);
+
+                let diffs = diffRows.map((row) => {
+                    try {
+                        return JSON.parse(row.diff_json);
+                    } catch {
+                        return row;
+                    }
+                });
+                let edges = edgeRows.map((row) => ({
+                    id: row.id,
+                    fromDocId: row.from_doc_id,
+                    toDocId: row.to_doc_id,
+                    type: row.edge_type,
+                    details: (() => {
+                        try {
+                            return JSON.parse(row.details_json || '{}');
+                        } catch {
+                            return {};
+                        }
+                    })(),
+                }));
+                if (args.docId) {
+                    diffs = diffs.filter((d) => d.docId === args.docId || d.baseDocId === args.docId);
+                    edges = edges.filter((e) => e.fromDocId === args.docId || e.toDocId === args.docId);
+                }
+                return truncateToolOutput({
+                    revisionDiffs: diffs.slice(0, limit),
+                    edges: edges.slice(0, limit),
+                    totalDiffs: diffs.length,
+                    totalEdges: edges.length,
+                }, maxResultChars);
+            }
             if (sqliteStore?.getSupersessionGraph && runId) {
                 const graph = sqliteStore.getSupersessionGraph({ runId });
                 let diffs = (graph.revisionDiffs || []).map((row) => {
@@ -251,7 +357,13 @@ function createCloysterToolExecutor({
                     })(),
                 }));
                 if (args.trackKey) {
+                    const trackDocIds = new Set(
+                        (graph.documents || [])
+                            .filter((d) => d.track_key === args.trackKey)
+                            .map((d) => d.doc_id),
+                    );
                     diffs = diffs.filter((d) => d.trackKey === args.trackKey);
+                    edges = edges.filter((e) => trackDocIds.has(e.fromDocId) || trackDocIds.has(e.toDocId));
                 }
                 if (args.docId) {
                     diffs = diffs.filter((d) => d.docId === args.docId || d.baseDocId === args.docId);
@@ -279,9 +391,9 @@ function createCloysterToolExecutor({
                 operator: args.operator === 'OR' ? 'OR' : 'AND',
                 limit,
                 offset,
+                includeText: false,
             });
-            const compact = (res.chunks || []).map(({ text, normalizedText, ...rest }) => rest);
-            return truncateToolOutput({ chunks: compact, total: res.total }, maxResultChars);
+            return truncateToolOutput({ chunks: res.chunks || [], total: res.total }, maxResultChars);
         }
 
         if (name === 'read_chunk') {
@@ -293,19 +405,20 @@ function createCloysterToolExecutor({
                 return truncateToolOutput(chunk ? { found: true, chunk } : { found: false }, maxResultChars);
             }
             if (args.docId && sqliteStore.db) {
-                const rows = sqliteStore.db.prepare(
-                    `SELECT chunk_id, doc_id, file_name, case_number, source_entry_index,
-                            page_numbers_json, start_index, end_index, text
-                     FROM run_chunks WHERE run_id = ? AND doc_id = ? ORDER BY rowid LIMIT 20`,
-                ).all(runId, String(args.docId));
-                const filtered = Number.isInteger(args.page)
-                    ? rows.filter((r) => {
-                        try {
-                            return JSON.parse(r.page_numbers_json || '[]').includes(args.page);
-                        } catch {
-                            return false;
-                        }
-                    })
+                const hasPage = Number.isInteger(args.page);
+                const rows = hasPage
+                    ? sqliteStore.db.prepare(
+                        `SELECT chunk_id, doc_id, file_name, case_number, source_entry_index,
+                                page_numbers_json, start_index, end_index, text
+                         FROM run_chunks WHERE run_id = ? AND doc_id = ? ORDER BY rowid`,
+                    ).all(runId, String(args.docId))
+                    : sqliteStore.db.prepare(
+                        `SELECT chunk_id, doc_id, file_name, case_number, source_entry_index,
+                                page_numbers_json, start_index, end_index, text
+                         FROM run_chunks WHERE run_id = ? AND doc_id = ? ORDER BY rowid LIMIT 5`,
+                    ).all(runId, String(args.docId));
+                const filtered = hasPage
+                    ? rows.filter((r) => parsePageNumbers(r.page_numbers_json).includes(args.page))
                     : rows;
                 return truncateToolOutput({
                     found: filtered.length > 0,
@@ -313,7 +426,7 @@ function createCloysterToolExecutor({
                         chunkId: r.chunk_id,
                         docId: r.doc_id,
                         fileName: r.file_name,
-                        pageNumbers: JSON.parse(r.page_numbers_json || '[]'),
+                        pageNumbers: parsePageNumbers(r.page_numbers_json),
                         text: r.text,
                     })),
                 }, maxResultChars);
