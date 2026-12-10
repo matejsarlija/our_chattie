@@ -527,6 +527,9 @@ export default function AnalysisFlowsSection({ runId, flows, reconciliation, sou
   const headerTotalCount = useRemoteMode ? remoteAllCount : localRows.length;
   const rowSources = new Set((useRemoteMode ? remoteRows : localRows).flatMap((row) => [...row.moneyEntries, ...row.propertyEntries]
     .map((entry) => entry?.docId).filter(Boolean)));
+  const sourceDocCount = useRemoteMode
+    ? (Array.isArray(sourceDocuments) && sourceDocuments.length > 0 ? sourceDocuments.length : null)
+    : rowSources.size;
   const ungroundedCount = (useRemoteMode ? remoteRows : localRows).filter((row) => !rowGrounding(row)).length;
 
   const changeView = (nextView) => {
@@ -553,7 +556,8 @@ export default function AnalysisFlowsSection({ runId, flows, reconciliation, sou
           <div>
             <h2 className="sec-title">Dokazi: financijske i imovinske stavke</h2>
             <p className="mt-1 text-sm text-ink-muted">
-              {headerTotalCount} {useRemoteMode ? 'aktivnih zapisa' : 'jedinstvenih prikazanih zapisa'} · {rowSources.size} izvornih dokumenata
+              {headerTotalCount} {useRemoteMode ? 'aktivnih zapisa' : 'jedinstvenih prikazanih zapisa'}
+              {sourceDocCount !== null ? ` · ${sourceDocCount} izvornih dokumenata` : ''}
             </p>
           </div>
           {ungroundedCount > 0 ? (

@@ -60,6 +60,10 @@ describe('OuterCataloguePanel & PartiesDirectoryPanel [R382-019]', () => {
     expect(screen.getByText('Diobeni popis v2.pdf')).toBeInTheDocument();
     expect(screen.getByText('Aktivna verzija')).toBeInTheDocument();
 
+    const trackSpan = screen.getByTitle('track:dioba:4 St-2/2013:zavrsna:I_visi_red');
+    expect(trackSpan).toBeInTheDocument();
+    expect(trackSpan.className).toContain('truncate');
+
     fireEvent.click(screen.getByRole('button', { name: 'Otvori dokaz' }));
     expect(onOpenEvidence).toHaveBeenCalledWith(expect.objectContaining({
       docId: 'doc-v2',

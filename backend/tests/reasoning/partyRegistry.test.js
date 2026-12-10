@@ -308,4 +308,24 @@ describe('partyRegistry', () => {
         const town = registry.parties.find((p) => p.canonicalPartyId === 'oib:29453005461');
         expect(town.name).toBe('Town d.o.o. u stečaju');
     });
+
+    test('rejects slash-joined role headers as display names and strips single-alias caption tails', () => {
+        const registry = buildCanonicalParties([{
+            id: 'd1',
+            docId: 'd1',
+            documentParties: [
+                { name: 'Primatelj tražbina / Cesionar', oib: '82023167977', role: 'cesionar' },
+                { name: 'ADRIS GRUPA d.d.', oib: '82023167977', role: 'vjerovnik' },
+                { name: 'Primatelj tražbina / Cesionar', oib: null, role: 'cesionar' },
+                { name: 'Rovinjska močvara j.d.o.o protiv Kerum d.o.o. u stečaju', oib: null, role: 'primatelj' },
+                { name: 'Hypo Group kao osporavatelj za Kerum d.o.o. u stečaju', oib: null, role: 'primatelj' },
+            ],
+        }]);
+
+        const adris = registry.parties.find((p) => p.canonicalPartyId === 'oib:82023167977');
+        expect(adris.name).toBe('ADRIS GRUPA d.d.');
+        expect(registry.resolve('Primatelj tražbina / Cesionar')).toBeNull();
+        expect(registry.parties.find((p) => p.canonicalPartyId === 'name:rovinjska mocvara').name).toBe('Rovinjska močvara j.d.o.o');
+        expect(registry.parties.find((p) => p.canonicalPartyId === 'name:hypo group kao osporavatelj za kerum').name).toBe('Hypo Group');
+    });
 });

@@ -332,4 +332,50 @@ describe('Wave 3 (Phase 2): Supersession Graph, FactLedger, Deduping & Rollups',
         });
         expect(distDigest.topCreditors[0].paidEur).toBe(6000);
     });
+
+    test('does not double activeClaimTotalEur or totalEur when same-rank claim appears in both ispitane_trazbine and zavrsna schedules', () => {
+        const makeSchedule = (docId, fileName, amount) => ({
+            caseResult: { caseNumber: 'St-2/2013', court: 'TS Split', participants: [] },
+            analysis: {
+                individualAnalyses: [{
+                    id: docId,
+                    docId,
+                    contentHash: `hash-${docId}`,
+                    fileName,
+                    docLane: 'creditor_schedule',
+                    entryDate: '2025-10-13',
+                    aiResult: {
+                        documentParties: [{ name: 'Diokom Novi d.o.o.', oib: '14723663506', role: 'vjerovnik' }],
+                        amounts: [{
+                            description: 'Utvrđena tražbina II. reda',
+                            amount,
+                            currency: 'EUR',
+                            amountRole: 'line_item',
+                            recipientName: 'Diokom Novi d.o.o.',
+                            recipientOib: '14723663506',
+                            isplatniRed: 'II. viši isplatni red',
+                            quote: `Diokom Novi d.o.o. ${amount} EUR`,
+                        }],
+                        propertyFlow: [],
+                        proceduralEvents: [],
+                    },
+                }],
+            },
+        });
+
+        const pkg = attachAnalysesToEvidencePackage(
+            { query: { type: 'oib', value: '66124057408' }, entries: [] },
+            [
+                makeSchedule('doc-ispit', 'Tablica ispitanih tražbina.pdf', 1126450.92),
+                makeSchedule('doc-zavrsna', 'Prijedlog završne diobe.pdf', 1126450.92),
+            ],
+        );
+
+        const diokom = pkg.canonicalParties.find((p) => p.oib === '14723663506');
+        expect(diokom.activeClaimTotalEur).toBe(1126450.92);
+
+        const digest = buildCreditorDigest(pkg);
+        expect(digest.topCreditors).toHaveLength(1);
+        expect(digest.topCreditors[0].totalEur).toBe(1126450.92);
+    });
 });

@@ -7,7 +7,8 @@ const isOpaqueHash = (value) => typeof value === 'string' && /^[a-f0-9]{24,64}$/
 const formatCitationLine = (citation) => {
   const chunks = [];
   const rawSource = citation.source ? String(citation.source).trim() : '';
-  const hasFileName = Boolean(citation.fileName && String(citation.fileName).trim());
+  const rawFileName = citation.fileName ? String(citation.fileName).trim() : '';
+  const hasFileName = Boolean(rawFileName);
   const hasLocationOrPage = Boolean(
     citation.page
     || citation.pageNumber
@@ -23,7 +24,9 @@ const formatCitationLine = (citation) => {
       chunks.push(rawSource);
     }
   }
-  if (hasFileName) chunks.push(String(citation.fileName));
+  if (hasFileName && !chunks.some((c) => c.toLowerCase() === rawFileName.toLowerCase())) {
+    chunks.push(rawFileName);
+  }
 
   if (citation.page || citation.pageNumber) {
     const page = citation.page || citation.pageNumber;

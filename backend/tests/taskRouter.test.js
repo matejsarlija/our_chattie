@@ -164,4 +164,61 @@ describe('TaskRouter', () => {
         expect(seen[0].tools).toEqual(tools);
         expect(seen[0].toolChoice).toBe('none');
     });
+
+    describe('STAGE2_MODEL_OVERRIDE', () => {
+        const originalOverride = process.env.STAGE2_MODEL_OVERRIDE;
+
+        afterEach(() => {
+            if (originalOverride === undefined) {
+                delete process.env.STAGE2_MODEL_OVERRIDE;
+            } else {
+                process.env.STAGE2_MODEL_OVERRIDE = originalOverride;
+            }
+        });
+
+        test('leaves defaults unchanged when STAGE2_MODEL_OVERRIDE is unset', () => {
+            delete process.env.STAGE2_MODEL_OVERRIDE;
+            const router = createTaskRouter();
+            expect(router.resolveTaskConfig('InvestigateCase')).toMatchObject({
+                model: GEMINI_FLASH_MODEL,
+                fallbackModel: null,
+                provider: expect.objectContaining({
+                    order: ['Google AI Studio', 'Google Vertex'],
+                    data_collection: 'deny',
+                }),
+            });
+            expect(router.resolveTaskConfig('ExtractDoc').model).toBe(Z_AI_PRIMARY_MODEL);
+        });
+
+        test('routes Stage 2 tasks to :free override without data_collection deny or Google provider order, leaving ExtractDoc untouched', () => {
+            process.env.STAGE2_MODEL_OVERRIDE = 'meta/muse-ember-1.1:free';
+            const router = createTaskRouter();
+
+            for (const taskType of ['InvestigateCase', 'SynthesizeCase', 'VerifyReport', 'VerifyFindings', 'FieldRepair', 'FullRepair']) {
+                const cfg = router.resolveTaskConfig(taskType);
+                expect(cfg.model).toBe('meta/muse-ember-1.1:free');
+                expect(cfg.fallbackModel).toBeNull();
+                expect(cfg.provider).toEqual({ allow_fallbacks: true, require_parameters: true });
+                expect(cfg.provider.data_collection).toBeUndefined();
+                expect(cfg.provider.order).toBeUndefined();
+            }
+
+            expect(router.resolveTaskConfig('ExtractDoc').model).toBe(Z_AI_PRIMARY_MODEL);
+            expect(router.resolveTaskConfig('TranscribePage').model).toBe(GEMMA_RASTER_MODEL);
+        });
+
+        test('keeps data_collection deny for non-:free STAGE2_MODEL_OVERRIDE while dropping Google-only order', () => {
+            process.env.STAGE2_MODEL_OVERRIDE = 'z-ai/glm-5.3-flashx-legal';
+            const router = createTaskRouter();
+
+            const cfg = router.resolveTaskConfig('InvestigateCase');
+            expect(cfg.model).toBe('z-ai/glm-5.3-flashx-legal');
+            expect(cfg.fallbackModel).toBeNull();
+            expect(cfg.provider).toEqual({
+                allow_fallbacks: true,
+                require_parameters: true,
+                data_collection: 'deny',
+            });
+        });
+    });
 });

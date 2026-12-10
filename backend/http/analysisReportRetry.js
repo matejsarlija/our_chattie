@@ -1,5 +1,15 @@
 const { friendlyAnalysisErrorMessage } = require('./friendlyAnalysisError');
 const { createCreditExhaustedLatch } = require('../llm/creditLatch');
+const { createUsageTracker, buildEnrichedTokenUsage } = require('../llm/usage');
+
+function hasCreditorDigestData(digest) {
+  return Boolean(
+    digest
+    && typeof digest === 'object'
+    && ((Array.isArray(digest.byIsplatniRed) && digest.byIsplatniRed.length > 0)
+      || (Array.isArray(digest.topCreditors) && digest.topCreditors.length > 0)),
+  );
+}
 
 function parseStoredResultJson(run) {
   const raw = run?.result_json ?? run?.resultJson ?? null;
@@ -64,11 +74,14 @@ function createAnalysisReportRetryHandler({ store, regenerate, composeNarrative 
     }
 
     let hydratedPackage = evidencePackage;
+    if (!hydratedPackage.creditorDigest && stored?.creditorDigest) {
+      hydratedPackage = { ...hydratedPackage, creditorDigest: stored.creditorDigest };
+    }
     if (!Array.isArray(evidencePackage.factLedger) && typeof store.listRunFacts === 'function') {
       try {
         const listed = store.listRunFacts({ runId: run.id, limit: 5000, offset: 0 });
         if (Array.isArray(listed?.facts) && listed.facts.length > 0) {
-          hydratedPackage = { ...evidencePackage, factLedger: listed.facts };
+          hydratedPackage = { ...hydratedPackage, factLedger: listed.facts };
         }
       } catch {
         // Non-fatal: continue with stored evidencePackage
@@ -77,12 +90,78 @@ function createAnalysisReportRetryHandler({ store, regenerate, composeNarrative 
 
     try {
       const creditLatch = createCreditExhaustedLatch({ runId: run.id, sqliteStore: store });
-      const report = await regenerate(hydratedPackage, { runId: run.id, analysisStore: store, creditLatch });
+      const usageTracker = createUsageTracker();
+      const report = await regenerate(hydratedPackage, {
+        runId: run.id,
+        analysisStore: store,
+        creditLatch,
+        tracker: usageTracker,
+      });
       const narrative = compose(report);
+      const nextCreditorDigest = hasCreditorDigestData(report?.meta?.creditorDigest)
+        ? report.meta.creditorDigest
+        : (stored?.creditorDigest || report?.meta?.creditorDigest || null);
+      const prevScorecard = run?.scorecard && typeof run.scorecard === 'object' ? run.scorecard : {};
+      const nextScorecard = {
+        ...prevScorecard,
+        verificationStatus: report?.meta?.verification?.status
+          || report?.verification?.status
+          || prevScorecard.verificationStatus
+          || 'complete',
+        stageTimings: {
+          ...(prevScorecard.stageTimings || {}),
+          ...(report?.meta?.stageTimings || {}),
+          ...(report?.meta?.verification?.durationMs != null
+            ? { verifyMs: report.meta.verification.durationMs }
+            : {}),
+        },
+      };
+      const enrichedUsage = buildEnrichedTokenUsage({
+        usageTracker,
+        sqliteStore: store,
+        runId: run.id,
+      });
+      const prevUsage = run?.token_usage && typeof run.token_usage === 'object' ? run.token_usage : {};
+      const stageTotals = Object.values(enrichedUsage.byStage || {}).reduce(
+        (acc, stage) => ({
+          inputTokens: acc.inputTokens + (Number(stage?.inputTokens) || 0),
+          outputTokens: acc.outputTokens + (Number(stage?.outputTokens) || 0),
+          calls: acc.calls + (Number(stage?.calls) || 0),
+        }),
+        { inputTokens: 0, outputTokens: 0, calls: 0 },
+      );
+      const hasStageTraces = stageTotals.calls > 0;
+      const nextInputTokens = hasStageTraces
+        ? Math.max(enrichedUsage.inputTokens, stageTotals.inputTokens, Number(prevUsage.inputTokens) || 0)
+        : (enrichedUsage.inputTokens || Number(prevUsage.inputTokens) || 0);
+      const nextOutputTokens = hasStageTraces
+        ? Math.max(enrichedUsage.outputTokens, stageTotals.outputTokens, Number(prevUsage.outputTokens) || 0)
+        : (enrichedUsage.outputTokens || Number(prevUsage.outputTokens) || 0);
+      const nextTokenUsage = {
+        ...enrichedUsage,
+        inputTokens: nextInputTokens,
+        outputTokens: nextOutputTokens,
+        totalTokens: nextInputTokens + nextOutputTokens,
+        calls: hasStageTraces
+          ? Math.max(enrichedUsage.calls, stageTotals.calls, Number(prevUsage.calls) || 0)
+          : (enrichedUsage.calls || Number(prevUsage.calls) || 0),
+        cacheHitDocs: prevUsage.cacheHitDocs ?? enrichedUsage.cacheHitDocs ?? 0,
+        adminFastPathDocs: prevUsage.adminFastPathDocs ?? enrichedUsage.adminFastPathDocs ?? 0,
+        modelsUsed: enrichedUsage.modelsUsed?.length
+          ? enrichedUsage.modelsUsed
+          : (Array.isArray(prevUsage.modelsUsed) ? prevUsage.modelsUsed : []),
+      };
       const updated = await store.updateAnalysisRunReport({
         analysisId: run.id,
         resultText: narrative,
-        resultJson: { report, comparativeAnalysis: narrative, reportError: null },
+        resultJson: {
+          report,
+          comparativeAnalysis: narrative,
+          reportError: null,
+          ...(nextCreditorDigest !== null ? { creditorDigest: nextCreditorDigest } : {}),
+        },
+        scorecard: nextScorecard,
+        tokenUsage: nextTokenUsage,
       });
       await store.appendAnalysisEvent({
         analysisId: run.id,

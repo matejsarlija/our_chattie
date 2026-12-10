@@ -99,7 +99,7 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                   key={item.id}
                   className="rounded-lg border border-line bg-surface p-3.5"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <Badge>{edgeLabel}</Badge>
                       <span className="pill pill-warn whitespace-normal text-left">
@@ -107,7 +107,9 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                         <span>{deltaText}</span>
                       </span>
                     </div>
-                    <span className="break-all font-mono text-xs text-ink-muted">{item.trackKey}</span>
+                    <span className="min-w-0 max-w-full truncate font-mono text-xs text-ink-muted" title={item.trackKey}>
+                      {item.trackKey}
+                    </span>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                     <span className="min-w-0 break-words">
@@ -124,6 +126,7 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                       <Button
                         variant="secondary"
                         size="sm"
+                        className="shrink-0"
                         onClick={() => onOpenEvidence({
                           docId: item.docId,
                           fileName: item.diff?.fileName || undefined,

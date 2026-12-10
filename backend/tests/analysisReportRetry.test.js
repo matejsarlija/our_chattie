@@ -277,4 +277,58 @@ describe('POST /api/analysis/runs/:id/report', () => {
     expect(res.body.run.error_message).toBeNull();
     expect(res.body.run.result_json.report.generationMode).toBe('llm');
   });
+
+  test('preserves creditorDigest and updates scorecard.verificationStatus and token_usage.modelsUsed from traces', async () => {
+    const run = await store.createAnalysisRun({ oib: '66124057408', queryType: 'oib', queryValue: '66124057408' });
+    store.insertRunFacts({
+      runId: run.id,
+      facts: [{ id: 'fact-preserve-1', kind: 'amount', description: 'Tražbina', value: 1000, currency: 'EUR', grounded: true }],
+    });
+    const storedDigest = {
+      byIsplatniRed: [{ isplatniRed: 'II. viši isplatni red', count: 1, totalEur: 1000, paidEur: 0 }],
+      topCreditors: [{ creditor: 'Creditor X', totalEur: 1000, paidEur: 0 }],
+    };
+    await store.completeAnalysisRun({
+      analysisId: run.id,
+      partialReason: 'provider-credits-exhausted',
+      resultText: 'fallback',
+      scorecard: { verificationStatus: 'partial', stageTimings: { stage2Ms: 500 } },
+      tokenUsage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, calls: 1, cacheHitDocs: 5, modelsUsed: ['z-ai/glm-5.3-flash'] },
+      resultJson: {
+        comparativeAnalysis: 'fallback',
+        creditorDigest: storedDigest,
+        report: { generationMode: 'deterministic_fallback', fallbackReason: 'provider-credits-exhausted', findings: [] },
+        clusterEvidencePackage: { clusterId: 'ST-2/2013', coverage: { analyzed: 5, total: 5 } },
+      },
+    });
+    store.db.prepare(`
+      INSERT INTO llm_traces (id, run_id, task_type, prompt_hash, requested_model, actual_model, input_tokens, output_tokens, cost_usd, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run('tr-1', run.id, 'InvestigateCase', 'h1', 'meta/muse-ember-1.1:free', 'meta/muse-ember-1.1:free', 5000, 1200, 0, '2026-12-10T16:48:00.000Z');
+
+    const upgradedReport = {
+      generationMode: 'llm',
+      findings: [{ text: 'AI nalaz' }],
+      timeline: [],
+      conflicts: [],
+      meta: {
+        verification: { status: 'complete', durationMs: 1234 },
+        stageTimings: { stage2Ms: 4200 },
+        creditorDigest: { byIsplatniRed: [], topCreditors: [] },
+      },
+    };
+    const regenerate = jest.fn().mockResolvedValue(upgradedReport);
+    const app = makeApp(store, regenerate);
+
+    const res = await request(app).post(`/api/analysis/runs/${run.id}/report`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.run.result_json.creditorDigest).toEqual(storedDigest);
+    expect(res.body.run.scorecard.verificationStatus).toBe('complete');
+    expect(res.body.run.scorecard.stageTimings.stage2Ms).toBe(4200);
+    expect(res.body.run.scorecard.stageTimings.verifyMs).toBe(1234);
+    expect(res.body.run.token_usage.modelsUsed).toContain('meta/muse-ember-1.1:free');
+    expect(res.body.run.token_usage.byStage.synthesis.inputTokens).toBe(5000);
+    expect(res.body.run.token_usage.cacheHitDocs).toBe(5);
+  });
 });

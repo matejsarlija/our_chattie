@@ -310,15 +310,18 @@ function buildCreditorDigest(pkg) {
     }
 
     const rollupTrackBucket = (tk) => (
-        /^(?:djelomicna_|zavrsna\||naknadna\||ispitane_trazbine\|)/.test(String(tk || ''))
+        /^(?:djelomicna_|zavrsna\||naknadna\|)/.test(String(tk || ''))
             ? tk
             : '__non_snapshot__'
     );
-    const sumMapByTrack = (byDocMap, preferSchedule = false) => {
+    const sumMapByTrack = (byDocMap, { preferSchedule = false, sumAcrossSnapshotTracks = false } = {}) => {
         if (!byDocMap || byDocMap.size === 0) return 0;
         const entries = [...byDocMap.values()];
         const scheduleEntries = preferSchedule ? entries.filter((item) => item.isSchedule) : [];
         const pool = scheduleEntries.length > 0 ? scheduleEntries : entries;
+        if (!sumAcrossSnapshotTracks) {
+            return Number(Math.max(...pool.map((item) => item.sum)).toFixed(2));
+        }
         const maxByTrack = new Map();
         for (const item of pool) {
             const tk = rollupTrackBucket(item.trackKey);
@@ -331,8 +334,16 @@ function buildCreditorDigest(pkg) {
     const byRank = new Map();
     const creditors = [];
     for (const c of byCreditor.values()) {
-        const totalEur = sumMapByTrack(c.claimByDoc, true);
-        const paidEur = sumMapByTrack(c.paidByDoc, false);
+        const rankKeys = new Set([...c.claimByRankDoc.keys(), ...c.paidByRankDoc.keys()]);
+        if (rankKeys.size === 0) rankKeys.add(c.isplatniRed);
+        const classifiedClaimRanks = [...c.claimByRankDoc.keys()].filter((k) => k !== 'Neklasificirano');
+        const claimRankPool = classifiedClaimRanks.length > 0 ? classifiedClaimRanks : [...c.claimByRankDoc.keys()];
+        const totalEur = Number(
+            claimRankPool
+                .reduce((acc, rKey) => acc + sumMapByTrack(c.claimByRankDoc.get(rKey), { preferSchedule: true, sumAcrossSnapshotTracks: false }), 0)
+                .toFixed(2),
+        );
+        const paidEur = sumMapByTrack(c.paidByDoc, { preferSchedule: false, sumAcrossSnapshotTracks: true });
         creditors.push({
             creditor: c.creditor,
             canonicalPartyId: c.canonicalPartyId,
@@ -345,11 +356,9 @@ function buildCreditorDigest(pkg) {
             ...(c.sourceChunkId ? { sourceChunkId: c.sourceChunkId } : {}),
         });
 
-        const rankKeys = new Set([...c.claimByRankDoc.keys(), ...c.paidByRankDoc.keys()]);
-        if (rankKeys.size === 0) rankKeys.add(c.isplatniRed);
         for (const rKey of rankKeys) {
-            const rTotal = sumMapByTrack(c.claimByRankDoc.get(rKey), true);
-            const rPaid = sumMapByTrack(c.paidByRankDoc.get(rKey), false);
+            const rTotal = sumMapByTrack(c.claimByRankDoc.get(rKey), { preferSchedule: true, sumAcrossSnapshotTracks: false });
+            const rPaid = sumMapByTrack(c.paidByRankDoc.get(rKey), { preferSchedule: false, sumAcrossSnapshotTracks: true });
             if (!byRank.has(rKey)) {
                 byRank.set(rKey, { isplatniRed: rKey, count: 0, totalEur: 0, paidEur: 0 });
             }

@@ -1116,7 +1116,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       if (!result.changes) throw new Error('Analysis run not found.');
       return requireRun(analysisId);
     },
-    async updateAnalysisRunReport({ analysisId, resultText, resultJson = null, scorecard = undefined }) {
+    async updateAnalysisRunReport({ analysisId, resultText, resultJson = null, scorecard = undefined, tokenUsage = undefined }) {
       const run = requireRun(analysisId);
       const merged = resultJson == null ? run.result_json : { ...(run.result_json || {}), ...resultJson };
       const bounded = stripDuplicateAiResults(merged);
@@ -1134,12 +1134,13 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         resultJson: bounded,
       });
       const nextScorecard = scorecard !== undefined ? stringify(scorecard) : run.scorecard_json;
+      const nextTokenUsage = tokenUsage !== undefined ? stringify(tokenUsage) : run.token_usage_json;
       db.transaction(() => {
         db.prepare(`INSERT INTO run_artifacts (run_id, result_text, result_json) VALUES (?, ?, ?)
           ON CONFLICT(run_id) DO UPDATE SET result_text = COALESCE(excluded.result_text, run_artifacts.result_text), result_json = excluded.result_json`)
           .run(analysisId, resultText ?? run.result_text ?? null, stringify(bounded));
-        db.prepare(`UPDATE runs SET status = ?, partial_reason = ?, error_message = ?, summary_json = ?, scorecard_json = ?, updated_at = ? WHERE id = ?`)
-          .run(nextStatus, nextPartialReason, nextErrorMessage, stringify(nextSummary), nextScorecard, nowIso(), analysisId);
+        db.prepare(`UPDATE runs SET status = ?, partial_reason = ?, error_message = ?, summary_json = ?, scorecard_json = ?, token_usage_json = ?, updated_at = ? WHERE id = ?`)
+          .run(nextStatus, nextPartialReason, nextErrorMessage, stringify(nextSummary), nextScorecard, nextTokenUsage, nowIso(), analysisId);
       })();
       return requireRun(analysisId);
     },

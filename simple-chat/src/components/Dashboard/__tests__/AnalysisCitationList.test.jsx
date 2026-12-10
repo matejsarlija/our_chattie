@@ -81,4 +81,19 @@ describe('AnalysisCitationList', () => {
 
     expect(screen.getByText('Stečajni spis | Rješenje.pdf | str. 3')).toBeInTheDocument();
   });
+
+  test('deduplicates fileName when source matches fileName case-insensitively', () => {
+    render(
+      <AnalysisCitationList
+        citations={[
+          { source: 'Podnesak.pdf', fileName: 'Podnesak.pdf' },
+          { source: ' Rjesenje.pdf ', fileName: 'rjesenje.pdf', page: 2 },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText('Podnesak.pdf')).toBeInTheDocument();
+    expect(screen.queryByText('Podnesak.pdf | Podnesak.pdf')).not.toBeInTheDocument();
+    expect(screen.getByText('Rjesenje.pdf | str. 2')).toBeInTheDocument();
+  });
 });

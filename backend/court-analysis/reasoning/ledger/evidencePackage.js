@@ -5,6 +5,7 @@ const { reconcileFlows } = require('./reconciliation');
 const { countGroundedClaims } = require('./grounding');
 const { classifyFileFailureDetailed } = require('../../../http/friendlyAnalysisError');
 const { buildFactLedger, dedupeLedgerRows } = require('./factLedger');
+const { normalizePaymentRank } = require('./paymentRank');
 const {
     buildCanonicalParties,
     tokenSortSimilarity,
@@ -471,14 +472,19 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         if (!perDocClaimSumsByParty.has(creditorPartyId)) {
             perDocClaimSumsByParty.set(creditorPartyId, new Map());
         }
-        const byDoc = perDocClaimSumsByParty.get(creditorPartyId);
+        const byRank = perDocClaimSumsByParty.get(creditorPartyId);
+        const rankInfo = normalizePaymentRank(row.isplatniRed);
+        const rankKey = rankInfo.label || (rankInfo.collective ? 'Niži isplatni redovi' : 'Neklasificirano');
+        if (!byRank.has(rankKey)) {
+            byRank.set(rankKey, new Map());
+        }
+        const byDoc = byRank.get(rankKey);
         const docKey = docId || '__nodoc__';
         if (!byDoc.has(docKey)) {
             byDoc.set(docKey, {
                 sum: 0,
                 seenCents: new Set(),
                 isSchedule: docId ? docLaneByDocId.get(docId) === 'creditor_schedule' : false,
-                trackKey: (docId && trackKeyByDocId.get(docId)) || `doc:${docKey}`,
             });
         }
         const bucket = byDoc.get(docKey);
@@ -490,6 +496,14 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         }
     }
 
+    const maxFromRankDocs = (byDocMap) => {
+        if (!byDocMap || byDocMap.size === 0) return 0;
+        const entries = [...byDocMap.values()];
+        const scheduleEntries = entries.filter((item) => item.isSchedule);
+        const pool = scheduleEntries.length > 0 ? scheduleEntries : entries;
+        return Math.max(...pool.map((item) => item.sum));
+    };
+
     for (const party of partyRegistry.parties) {
         const pId = party.canonicalPartyId;
         party.factCount = factCountByParty.get(pId) || 0;
@@ -498,26 +512,14 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
             party.activeClaimTotalEur = 0;
             continue;
         }
-        const byDoc = perDocClaimSumsByParty.get(pId);
-        if (!byDoc || byDoc.size === 0) {
+        const byRank = perDocClaimSumsByParty.get(pId);
+        if (!byRank || byRank.size === 0) {
             party.activeClaimTotalEur = 0;
             continue;
         }
-        const entries = [...byDoc.values()];
-        const scheduleEntries = entries.filter((item) => item.isSchedule);
-        const pool = scheduleEntries.length > 0 ? scheduleEntries : entries;
-        const maxByTrack = new Map();
-        const rollupTrackBucket = (tk) => (
-            /^(?:djelomicna_|zavrsna\||naknadna\||ispitane_trazbine\|)/.test(String(tk || ''))
-                ? tk
-                : '__non_snapshot__'
-        );
-        for (const item of pool) {
-            const tk = rollupTrackBucket(item.trackKey);
-            const prev = maxByTrack.get(tk) || 0;
-            if (item.sum > prev) maxByTrack.set(tk, item.sum);
-        }
-        const totalSum = [...maxByTrack.values()].reduce((acc, v) => acc + v, 0);
+        const classifiedKeys = [...byRank.keys()].filter((k) => k !== 'Neklasificirano');
+        const keysToSum = classifiedKeys.length > 0 ? classifiedKeys : [...byRank.keys()];
+        const totalSum = keysToSum.reduce((acc, rKey) => acc + maxFromRankDocs(byRank.get(rKey)), 0);
         party.activeClaimTotalEur = Number(totalSum.toFixed(2));
     }
 

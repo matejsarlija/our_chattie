@@ -12,6 +12,14 @@ const Z_AI_PRIMARY_MODEL = 'z-ai/glm-5.3-flash';
 const GEMMA_RASTER_MODEL = 'google/gemma-4-31b-it';
 const GEMINI_FLASH_MODEL = 'google/gemini-3.1-flash-lite';
 const GEMINI_SYNTHESIS_MODEL = GEMINI_FLASH_MODEL;
+const STAGE2_OVERRIDE_TASKS = new Set([
+    'InvestigateCase',
+    'SynthesizeCase',
+    'VerifyReport',
+    'VerifyFindings',
+    'FieldRepair',
+    'FullRepair',
+]);
 
 const Z_AI_PROVIDER_PREF = Object.freeze({
     order: ['Novita', 'DeepInfra', 'Z.AI'],
@@ -161,6 +169,24 @@ const TASK_ROUTES = Object.freeze({
     }),
 });
 
+function resolveRoute(taskType) {
+    const route = TASK_ROUTES[taskType];
+    if (!route) return null;
+    const stage2Override = String(process.env.STAGE2_MODEL_OVERRIDE || '').trim();
+    if (!stage2Override || !STAGE2_OVERRIDE_TASKS.has(taskType)) {
+        return route;
+    }
+    const isFree = stage2Override.endsWith(':free');
+    return {
+        ...route,
+        model: stage2Override,
+        fallbackModel: null,
+        provider: isFree
+            ? { allow_fallbacks: true, require_parameters: true }
+            : { allow_fallbacks: true, require_parameters: true, data_collection: 'deny' },
+    };
+}
+
 function buildProviderPreferenceWithIgnore(baseProvider, ignoredProviders = []) {
     if (!baseProvider && ignoredProviders.length === 0) return undefined;
     const base = baseProvider ? { ...baseProvider } : {};
@@ -204,7 +230,7 @@ function createTaskRouter({
     }
 
     function resolveTaskConfig(taskType, overrides = {}) {
-        const route = TASK_ROUTES[taskType];
+        const route = resolveRoute(taskType);
         if (!route) {
             throw new Error(`Unknown LLM taskType: ${taskType}`);
         }
@@ -405,6 +431,8 @@ module.exports = {
     GEMMA_PROVIDER_PREF,
     GEMINI_PROVIDER_PREF,
     TASK_ROUTES,
+    STAGE2_OVERRIDE_TASKS,
+    resolveRoute,
     buildProviderPreferenceWithIgnore,
     createTaskRouter,
 };

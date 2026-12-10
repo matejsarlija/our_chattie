@@ -394,4 +394,43 @@ describe('grounding + property-flow UI surfacing', () => {
     fireEvent.click(screen.getByRole('button', { name: /Povijest tražbina\s*1/i }));
     expect(screen.getByRole('region', { name: 'Povijest tražbina' })).toBeInTheDocument();
   });
+
+  test('remote mode uses run-level sourceDocuments count (or omits doc count when empty) instead of page-scoped rowSources', async () => {
+    getRunFacts.mockResolvedValue({
+      facts: [
+        { id: 'f-1', kind: 'amount', description: 'Stavka 1', valueEur: 100, grounded: true, docId: 'doc-1' },
+      ],
+      total: 42,
+      kindCounts: { amount: 40, property: 2 },
+    });
+
+    const { rerender } = render(
+      <AnalysisFlowsSection
+        runId="run-doc-count"
+        flows={{ entries: [] }}
+        sourceDocuments={[
+          { docId: 'doc-1', fileName: 'A.pdf' },
+          { docId: 'doc-2', fileName: 'B.pdf' },
+          { docId: 'doc-3', fileName: 'C.pdf' },
+        ]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('42 aktivnih zapisa · 3 izvornih dokumenata')).toBeInTheDocument();
+    });
+
+    rerender(
+      <AnalysisFlowsSection
+        runId="run-doc-count"
+        flows={{ entries: [] }}
+        sourceDocuments={[]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('42 aktivnih zapisa')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/izvornih dokumenata/)).not.toBeInTheDocument();
+  });
 });
