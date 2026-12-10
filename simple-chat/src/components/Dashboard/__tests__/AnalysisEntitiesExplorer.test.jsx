@@ -3,7 +3,7 @@
  */
 
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import AnalysisEntitiesExplorer from '../AnalysisEntitiesExplorer';
 import { getRunFacts } from '../../../lib/apiClient';
 
@@ -203,5 +203,59 @@ describe('AnalysisEntitiesExplorer & useRunFacts', () => {
         expect.any(Object),
       );
     });
+  });
+
+  test('renders canonical roleCounts pills, filters out raw prose roles, and toggles significantOnly', () => {
+    getRunFacts.mockResolvedValue({ facts: [], total: 0 });
+    const setPartyFilter = vi.fn();
+
+    render(
+      <AnalysisEntitiesExplorer
+        runId="run-roles"
+        unfilteredPartiesTotal={300}
+        partiesDirectory={{
+          parties: [
+            {
+              partyId: 'oib:11111111111',
+              canonicalName: 'Vjerovnik Jedan d.o.o.',
+              oib: '11111111111',
+              roles: ['vjerovnik', 'Stečajni vjerovnik prvog višeg isplatnog reda d.o.o.'],
+              aliases: [],
+              activeClaimTotalEur: 1200,
+              factCount: 3,
+            },
+          ],
+          total: 300,
+          roleCounts: [
+            { role: 'vjerovnik', count: 229 },
+            { role: 'duznik', count: 12 },
+            { role: 'Stečajni vjerovnik prvog višeg isplatnog reda u predmetu d.o.o.', count: 1 },
+          ],
+          loading: false,
+          error: '',
+          filters: { search: '', role: '', significantOnly: false },
+          setFilter: setPartyFilter,
+          offset: 0,
+          limit: 30,
+          hasNext: true,
+          hasPrev: false,
+          nextPage: vi.fn(),
+          prevPage: vi.fn(),
+        }}
+      />,
+    );
+
+    const roleGroup = screen.getByRole('group', { name: 'Filtriraj stranke po ulozi' });
+    expect(within(roleGroup).getByRole('button', { name: 'Vjerovnik (229)' })).toBeInTheDocument();
+    expect(within(roleGroup).getByRole('button', { name: 'Dužnik (12)' })).toBeInTheDocument();
+    expect(within(roleGroup).queryByRole('button', { name: /Stečajni vjerovnik prvog višeg isplatnog reda/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Vjerovnik (229)' }));
+    expect(setPartyFilter).toHaveBeenCalledWith('role', 'vjerovnik');
+
+    const toggleBtn = screen.getByRole('button', { name: 'Sve stranke' });
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggleBtn);
+    expect(setPartyFilter).toHaveBeenCalledWith('significantOnly', true);
   });
 });

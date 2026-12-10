@@ -102,7 +102,9 @@ export default function AnalysisEntitiesExplorer({
   );
   const remoteTotal = Number.isFinite(Number(partiesDirectory?.total)) ? Number(partiesDirectory.total) : 0;
   const hasRemoteFilter = Boolean(
-    partiesDirectory?.filters?.search?.trim() || partiesDirectory?.filters?.role,
+    partiesDirectory?.filters?.search?.trim()
+      || partiesDirectory?.filters?.role
+      || partiesDirectory?.filters?.significantOnly,
   );
   const hasRemoteParties = Boolean(
     partiesDirectory
@@ -133,6 +135,30 @@ export default function AnalysisEntitiesExplorer({
     if (activeRoleFilter) roles.add(String(activeRoleFilter).toLowerCase());
     return Array.from(roles).sort();
   }, [parties, remoteParties, activeRoleFilter]);
+
+  const rolePills = useMemo(() => {
+    const remoteCounts = Array.isArray(partiesDirectory?.roleCounts)
+      ? partiesDirectory.roleCounts
+      : [];
+    if (hasRemoteParties && remoteCounts.length > 0) {
+      const seen = new Set();
+      const items = [];
+      for (const entry of remoteCounts) {
+        const key = String(entry?.role || '').trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        if (!ROLE_LABELS[key] && key !== String(activeRoleFilter || '').toLowerCase()) continue;
+        seen.add(key);
+        items.push({ role: key, count: Number(entry?.count) || 0 });
+      }
+      if (activeRoleFilter && !seen.has(String(activeRoleFilter).toLowerCase())) {
+        items.push({ role: String(activeRoleFilter).toLowerCase(), count: null });
+      }
+      return items;
+    }
+    return availableRoles
+      .filter((role) => Boolean(ROLE_LABELS[role]) || role === activeRoleFilter)
+      .map((role) => ({ role, count: null }));
+  }, [hasRemoteParties, partiesDirectory?.roleCounts, availableRoles, activeRoleFilter]);
 
   const filteredParties = useMemo(() => {
     if (!roleFilter) return parties;
@@ -257,7 +283,7 @@ export default function AnalysisEntitiesExplorer({
           </div>
 
           {hasRemoteParties ? (
-            <div className="mt-3 flex items-center gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <div className="min-w-0 flex-1">
                 <Input
                   type="search"
@@ -272,10 +298,21 @@ export default function AnalysisEntitiesExplorer({
                   Očisti
                 </Button>
               ) : null}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                aria-pressed={Boolean(partiesDirectory?.filters?.significantOnly)}
+                title="Prikaži samo stranke s OIB-om, aktivnim potraživanjem > 0 EUR ili najmanje 2 činjenice"
+                className={partiesDirectory?.filters?.significantOnly ? 'border-accent bg-info-surface text-ink' : ''}
+                onClick={() => partiesDirectory.setFilter('significantOnly', !partiesDirectory?.filters?.significantOnly)}
+              >
+                {partiesDirectory?.filters?.significantOnly ? 'Samo značajne stranke' : 'Sve stranke'}
+              </Button>
             </div>
           ) : null}
 
-          {availableRoles.length > 0 ? (
+          {rolePills.length > 0 ? (
             <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtriraj stranke po ulozi">
               <button
                 type="button"
@@ -289,7 +326,7 @@ export default function AnalysisEntitiesExplorer({
               >
                 Sve ({allPillCount})
               </button>
-              {availableRoles.map((role) => (
+              {rolePills.map(({ role, count }) => (
                 <button
                   key={role}
                   type="button"
@@ -301,7 +338,7 @@ export default function AnalysisEntitiesExplorer({
                       : 'border-line bg-surface-muted text-ink-muted hover:text-ink'
                   }`}
                 >
-                  {formatRoleLabel(role)}
+                  {count !== null ? `${formatRoleLabel(role)} (${count})` : formatRoleLabel(role)}
                 </button>
               ))}
             </div>

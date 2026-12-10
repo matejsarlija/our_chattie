@@ -163,8 +163,8 @@ export const getRunRevisions = (runId, { trackKey, limit, offset } = {}, { signa
   { signal },
 );
 
-export const getRunParties = (runId, { search, role, limit, offset } = {}, { signal } = {}) => apiFetch(
-  `/api/analysis/runs/${encodeURIComponent(runId)}/parties${buildQueryString({ search, role, limit, offset })}`,
+export const getRunParties = (runId, { search, role, significantOnly, limit, offset } = {}, { signal } = {}) => apiFetch(
+  `/api/analysis/runs/${encodeURIComponent(runId)}/parties${buildQueryString({ search, role, significantOnly, limit, offset })}`,
   { signal },
 );
 

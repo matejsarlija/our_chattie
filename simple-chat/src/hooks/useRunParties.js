@@ -4,6 +4,7 @@ import { getRunParties } from '../lib/apiClient';
 const DEFAULT_FILTERS = {
   search: '',
   role: '',
+  significantOnly: false,
 };
 
 const DEFAULT_LIMIT = 30;
@@ -11,6 +12,7 @@ const DEFAULT_LIMIT = 30;
 export function useRunParties(runId, { limit = DEFAULT_LIMIT, enabled = true } = {}) {
   const [parties, setParties] = useState([]);
   const [total, setTotal] = useState(0);
+  const [roleCounts, setRoleCounts] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
@@ -27,6 +29,7 @@ export function useRunParties(runId, { limit = DEFAULT_LIMIT, enabled = true } =
     if (!enabled || !runId) {
       setParties([]);
       setTotal(0);
+      setRoleCounts([]);
       setLoading(false);
       setError('');
       return undefined;
@@ -46,18 +49,21 @@ export function useRunParties(runId, { limit = DEFAULT_LIMIT, enabled = true } =
       params.search = String(filters.search).trim();
     }
     if (filters.role) params.role = filters.role;
+    if (filters.significantOnly) params.significantOnly = true;
 
     Promise.resolve(getRunParties(runId, params, { signal: controller.signal }))
       .then((data) => {
         if (controller.signal.aborted) return;
         setParties(Array.isArray(data?.parties) ? data.parties : []);
         setTotal(Number.isFinite(Number(data?.total)) ? Number(data.total) : 0);
+        setRoleCounts(Array.isArray(data?.roleCounts) ? data.roleCounts : []);
         setLoading(false);
       })
       .catch((err) => {
         if (err?.name === 'AbortError' || controller.signal.aborted) return;
         setParties([]);
         setTotal(0);
+        setRoleCounts([]);
         setLoading(false);
         setError(err?.message || 'Učitavanje imenika stranaka nije uspjelo.');
       });
@@ -91,6 +97,7 @@ export function useRunParties(runId, { limit = DEFAULT_LIMIT, enabled = true } =
   return {
     parties,
     total,
+    roleCounts,
     loading,
     error,
     filters,

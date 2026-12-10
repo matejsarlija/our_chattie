@@ -1,6 +1,8 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import { formatEur } from '../ui/format';
+import Callout from '../ui/Callout';
 import LifecycleTimeline from '../ui/LifecycleTimeline';
+import { useRunFacts } from '../../hooks/useRunFacts';
 
 const ASSET_TYPE_LABELS = {
   nekretnina: 'nekretnina',
@@ -26,6 +28,7 @@ const EVENT_TYPE_LABELS = {
 
 const AMOUNT_ROLE_LABELS = {
   total: 'ukupno',
+  subtotal: 'međuzbroj',
   line_item: 'stavka',
   principal: 'glavnica',
   cost: 'trošak',
@@ -71,6 +74,53 @@ function dateSortKey(value) {
   const cro = raw.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
   if (cro) return Number(`${cro[3]}${cro[2].padStart(2, '0')}${cro[1].padStart(2, '0')}`);
   return 0;
+}
+
+function mapFactToFlowEntry(fact) {
+  if (!fact || typeof fact !== 'object') return null;
+  const raw = fact.raw && typeof fact.raw === 'object' ? fact.raw : {};
+  const amountEur = isNum(fact.valueEur)
+    ? fact.valueEur
+    : (isNum(raw.amountEur) ? raw.amountEur : (fact.currency === 'EUR' && isNum(fact.value) ? fact.value : null));
+  const sourceCurrency = fact.currency || raw.sourceCurrency || raw.currency || null;
+  const sourceAmount = fact.valueHrk ?? raw.sourceAmount ?? (sourceCurrency && sourceCurrency !== 'EUR' ? fact.value : null);
+  return {
+    ...raw,
+    id: fact.id,
+    kind: fact.kind,
+    description: fact.description ?? raw.description ?? '',
+    date: fact.date ?? raw.date ?? '',
+    amountEur,
+    sourceAmount,
+    sourceCurrency,
+    currency: fact.currency ?? raw.currency ?? null,
+    valueEur: fact.valueEur ?? amountEur,
+    valueHrk: fact.valueHrk ?? null,
+    direction: fact.direction ?? raw.direction ?? null,
+    amountRole: fact.amountRole ?? raw.amountRole ?? null,
+    eventType: fact.eventType ?? raw.eventType ?? null,
+    valueRole: fact.valueRole ?? raw.valueRole ?? null,
+    legalEffect: fact.legalEffect ?? raw.legalEffect ?? null,
+    isplatniRed: fact.isplatniRed ?? raw.isplatniRed ?? null,
+    claimRegistryNumber: fact.claimRegistryNumber ?? raw.claimRegistryNumber ?? null,
+    filingReference: fact.filingReference ?? raw.filingReference ?? null,
+    canonicalPartyId: fact.canonicalPartyId ?? raw.canonicalPartyId ?? null,
+    grounded: Boolean(fact.grounded),
+    docId: fact.docId || raw.docId || null,
+    fileName: raw.fileName || null,
+    sourceChunkId: fact.sourceChunkId || raw.sourceChunkId || null,
+    sourcePages: Array.isArray(fact.sourcePages) ? fact.sourcePages : (Array.isArray(raw.sourcePages) ? raw.sourcePages : []),
+    quote: raw.quote || fact.quote || '',
+    transferor: raw.transferor || null,
+    transferee: raw.transferee || null,
+    payerName: raw.payerName || null,
+    recipientName: raw.recipientName || null,
+    from: raw.from || null,
+    to: raw.to || null,
+    assetType: raw.assetType || null,
+    identifier: raw.identifier || null,
+    parties: Array.isArray(raw.parties) ? raw.parties : [],
+  };
 }
 
 function buildEvidenceRows(entries) {
@@ -251,7 +301,7 @@ function RecordDetails({ row, sourceDocumentsById, onOpenEvidence }) {
           <ul className="mt-1 space-y-1">
             {moneyEntries.map((entry, index) => (
               <li key={entry?.id || `money-detail-${index}`}>
-                {[DIRECTION_LABELS[entry?.direction] || entry?.direction, AMOUNT_ROLE_LABELS[entry?.amountRole] || entry?.amountRole, EVENT_TYPE_LABELS[entry?.eventType] || entry?.eventType, entry?.claimRegistryNumber ? `redni broj ${entry.claimRegistryNumber}` : null, entry?.filingReference]
+                {[DIRECTION_LABELS[entry?.direction] || entry?.direction, AMOUNT_ROLE_LABELS[entry?.amountRole] || entry?.amountRole, EVENT_TYPE_LABELS[entry?.eventType] || entry?.eventType, entry?.isplatniRed ? `isplatni red ${entry.isplatniRed}` : null, entry?.claimRegistryNumber ? `redni broj ${entry.claimRegistryNumber}` : null, entry?.filingReference]
                   .filter(Boolean).join(' · ') || 'Novčana stavka'}
                 {entry?.sourceCurrency && entry.sourceCurrency !== 'EUR'
                   ? ` · izvorno ${formatSourceAmount(entry.sourceAmount, entry.sourceCurrency)}`
@@ -314,9 +364,20 @@ function EvidenceRow({ row, sourceDocumentsById, onOpenEvidence }) {
   const eventTypes = [...new Set([...row.moneyEntries, ...row.propertyEntries]
     .map((entry) => EVENT_TYPE_LABELS[entry?.eventType] || entry?.eventType)
     .filter(Boolean))];
-  const parties = [...new Set([...row.moneyEntries, ...row.propertyEntries]
-    .flatMap((entry) => [entry?.transferor, entry?.transferee, entry?.payerName || entry?.from, entry?.recipientName || entry?.to])
-    .filter(Boolean))];
+  const partyList = Array.isArray(row.moneyEntries[0]?.parties) && row.moneyEntries[0].parties.length > 0
+    ? row.moneyEntries[0].parties
+    : (Array.isArray(row.propertyEntries[0]?.parties) ? row.propertyEntries[0].parties : []);
+  const parties = [...new Set([
+    ...row.moneyEntries,
+    ...row.propertyEntries,
+  ].flatMap((entry) => [
+    entry?.transferor,
+    entry?.transferee,
+    entry?.payerName || entry?.from,
+    entry?.recipientName || entry?.to,
+    ...(Array.isArray(entry?.parties) ? entry.parties.map((p) => (typeof p === 'string' ? p : p?.name || p?.canonicalName)) : []),
+  ]).filter(Boolean))];
+  void partyList;
   const multipleCategories = row.moneyEntries.length > 0 && row.propertyEntries.length > 0;
   const sources = rowsForSources(row, sourceDocumentsById);
   const amountLabel = isNum(figure.value)
@@ -381,57 +442,108 @@ function matchesClaimHistory(change, search) {
   return text.includes(search);
 }
 
-export default function AnalysisFlowsSection({ flows, reconciliation, sourceDocuments = [], onOpenEvidence }) {
+export default function AnalysisFlowsSection({ runId, flows, reconciliation, sourceDocuments = [], onOpenEvidence }) {
   const [activeView, setActiveView] = useState('all');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const deferredSearch = useDeferredValue(normalizeSearch(search));
-  const entries = Array.isArray(flows?.entries) ? flows.entries : [];
-  const moneyEntries = entries.filter((entry) => entry?.kind === 'amount');
-  const propertyEntries = entries.filter((entry) => entry?.kind === 'property');
-  const changes = Array.isArray(reconciliation?.valueChanges) ? reconciliation.valueChanges : [];
-  const sourceDocumentsById = useMemo(
-    () => new Map((Array.isArray(sourceDocuments) ? sourceDocuments : []).map((document) => [document.id, document])),
-    [sourceDocuments],
+  const remoteFacts = useRunFacts(runId, {
+    limit: 20,
+    enabled: Boolean(runId),
+    initialFilters: { kind: 'amount,property', activeOnly: true },
+  });
+  const localEntries = useMemo(() => (Array.isArray(flows?.entries) ? flows.entries : []), [flows?.entries]);
+  const changes = useMemo(() => (Array.isArray(reconciliation?.valueChanges) ? reconciliation.valueChanges : []), [reconciliation?.valueChanges]);
+  const sourceDocumentsById = useMemo(() => {
+    const map = new Map();
+    for (const document of Array.isArray(sourceDocuments) ? sourceDocuments : []) {
+      if (!document) continue;
+      if (document.docId) map.set(document.docId, document);
+      if (document.id) map.set(document.id, document);
+    }
+    return map;
+  }, [sourceDocuments]);
+
+  const remoteEntries = useMemo(
+    () => (Array.isArray(remoteFacts.facts) ? remoteFacts.facts.map(mapFactToFlowEntry).filter(Boolean) : []),
+    [remoteFacts.facts],
   );
-  const rows = useMemo(
-    () => buildEvidenceRows(entries),
-    [entries],
+  const hasRemoteSearch = Boolean(remoteFacts.filters?.q && remoteFacts.filters.q.trim());
+  const remoteKindTotal = (remoteFacts.kindCounts?.amount || 0) + (remoteFacts.kindCounts?.property || 0);
+  const useRemoteMode = Boolean(
+    runId && (
+      remoteFacts.loading
+      || remoteFacts.error
+      || remoteFacts.total > 0
+      || remoteKindTotal > 0
+      || remoteEntries.length > 0
+      || hasRemoteSearch
+      || localEntries.length === 0
+    ),
   );
-  const filteredRows = useMemo(() => rows.filter((row) => {
+
+  const localRows = useMemo(() => buildEvidenceRows(localEntries), [localEntries]);
+  const remoteRows = useMemo(() => buildEvidenceRows(remoteEntries), [remoteEntries]);
+
+  const filteredLocalRows = useMemo(() => localRows.filter((row) => {
     if (activeView === 'money' && !row.categories.has('money')) return false;
     if (activeView === 'property' && !row.categories.has('property')) return false;
     if (activeView === 'claim-history') return false;
     return rowSearchText(row, sourceDocumentsById).includes(deferredSearch);
-  }), [rows, activeView, deferredSearch, sourceDocumentsById]);
+  }), [localRows, activeView, deferredSearch, sourceDocumentsById]);
+
   const filteredChanges = useMemo(
     () => changes.filter((change) => matchesClaimHistory(change, deferredSearch)),
     [changes, deferredSearch],
   );
-  if (rows.length === 0 && changes.length === 0) return null;
 
-  const views = [
-    { id: 'all', label: 'Sve', count: rows.length },
-    ...(moneyEntries.length > 0 ? [{ id: 'money', label: 'Novčane stavke', count: rows.filter((row) => row.categories.has('money')).length }] : []),
-    ...(propertyEntries.length > 0 ? [{ id: 'property', label: 'Imovina', count: rows.filter((row) => row.categories.has('property')).length }] : []),
-    ...(changes.length > 0 ? [{ id: 'claim-history', label: 'Povijest tražbina', count: changes.length }] : []),
-  ];
+  if (!useRemoteMode && localRows.length === 0 && changes.length === 0) return null;
+
   const isClaimHistory = activeView === 'claim-history';
-  const visibleRows = filteredRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const remoteAllCount = remoteKindTotal > 0 ? remoteKindTotal : remoteFacts.total;
+  const remoteMoneyCount = remoteFacts.kindCounts?.amount || 0;
+  const remotePropertyCount = remoteFacts.kindCounts?.property || 0;
+
+  const localMoneyCount = localRows.filter((row) => row.categories.has('money')).length;
+  const localPropertyCount = localRows.filter((row) => row.categories.has('property')).length;
+
+  const views = useRemoteMode
+    ? [
+        { id: 'all', label: 'Sve', count: remoteAllCount },
+        ...(remoteMoneyCount > 0 || activeView === 'money' ? [{ id: 'money', label: 'Novčane stavke', count: remoteMoneyCount }] : []),
+        ...(remotePropertyCount > 0 || activeView === 'property' ? [{ id: 'property', label: 'Imovina', count: remotePropertyCount }] : []),
+        ...(changes.length > 0 ? [{ id: 'claim-history', label: 'Povijest tražbina', count: changes.length }] : []),
+      ]
+    : [
+        { id: 'all', label: 'Sve', count: localRows.length },
+        ...(localMoneyCount > 0 ? [{ id: 'money', label: 'Novčane stavke', count: localMoneyCount }] : []),
+        ...(localPropertyCount > 0 ? [{ id: 'property', label: 'Imovina', count: localPropertyCount }] : []),
+        ...(changes.length > 0 ? [{ id: 'claim-history', label: 'Povijest tražbina', count: changes.length }] : []),
+      ];
+
+  const activeRows = useRemoteMode ? remoteRows : filteredLocalRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const visibleChanges = filteredChanges;
-  const visibleCount = isClaimHistory ? filteredChanges.length : filteredRows.length;
-  const pageCount = isClaimHistory ? 1 : Math.ceil(visibleCount / PAGE_SIZE);
-  const rowSources = new Set(rows.flatMap((row) => [...row.moneyEntries, ...row.propertyEntries]
+  const localPageCount = Math.ceil(filteredLocalRows.length / PAGE_SIZE);
+  const headerTotalCount = useRemoteMode ? remoteAllCount : localRows.length;
+  const rowSources = new Set((useRemoteMode ? remoteRows : localRows).flatMap((row) => [...row.moneyEntries, ...row.propertyEntries]
     .map((entry) => entry?.docId).filter(Boolean)));
-  const ungroundedCount = rows.filter((row) => !rowGrounding(row)).length;
+  const ungroundedCount = (useRemoteMode ? remoteRows : localRows).filter((row) => !rowGrounding(row)).length;
 
   const changeView = (nextView) => {
     setActiveView(nextView);
     setPage(0);
+    if (runId && nextView !== 'claim-history') {
+      const nextKind = nextView === 'money' ? 'amount' : nextView === 'property' ? 'property' : 'amount,property';
+      remoteFacts.setFilter('kind', nextKind);
+    }
   };
   const changeSearch = (event) => {
-    setSearch(event.target.value);
+    const nextValue = event.target.value;
+    setSearch(nextValue);
     setPage(0);
+    if (runId) {
+      remoteFacts.setFilter('q', nextValue);
+    }
   };
 
   return (
@@ -441,7 +553,7 @@ export default function AnalysisFlowsSection({ flows, reconciliation, sourceDocu
           <div>
             <h2 className="sec-title">Dokazi: financijske i imovinske stavke</h2>
             <p className="mt-1 text-sm text-ink-muted">
-              {rows.length} jedinstvenih prikazanih zapisa · {rowSources.size} izvornih dokumenata
+              {headerTotalCount} {useRemoteMode ? 'aktivnih zapisa' : 'jedinstvenih prikazanih zapisa'} · {rowSources.size} izvornih dokumenata
             </p>
           </div>
           {ungroundedCount > 0 ? (
@@ -490,26 +602,60 @@ export default function AnalysisFlowsSection({ flows, reconciliation, sourceDocu
               <p className="mt-4 rounded-md border border-dashed border-line-control p-4 text-sm text-ink-muted">Nema povijesti tražbina koja odgovara pretrazi.</p>
             )}
           </div>
+        ) : useRemoteMode && remoteFacts.loading ? (
+          <p className="mt-4 text-sm text-ink-muted" role="status">Učitavanje stavki…</p>
+        ) : useRemoteMode && remoteFacts.error ? (
+          <div className="mt-4">
+            <Callout tone="danger" role="alert">{remoteFacts.error}</Callout>
+          </div>
         ) : (
           <>
-            {visibleRows.length > 0 ? (
+            {activeRows.length > 0 ? (
               <ul className="mt-3" data-testid="evidence-register-rows">
-                {visibleRows.map((row) => <EvidenceRow key={row.id} row={row} sourceDocumentsById={sourceDocumentsById} onOpenEvidence={onOpenEvidence} />)}
+                {activeRows.map((row) => <EvidenceRow key={row.id} row={row} sourceDocumentsById={sourceDocumentsById} onOpenEvidence={onOpenEvidence} />)}
               </ul>
             ) : (
               <p className="mt-4 rounded-md border border-dashed border-line-control p-4 text-sm text-ink-muted">
-                {rows.length === 0 ? 'U ovoj analizi nema financijskih ni imovinskih zapisa.' : 'Nema zapisa koji odgovaraju pretrazi.'}
+                {headerTotalCount === 0 && !hasRemoteSearch && !deferredSearch
+                  ? 'U ovoj analizi nema financijskih ni imovinskih zapisa.'
+                  : 'Nema zapisa koji odgovaraju pretrazi.'}
               </p>
             )}
           </>
         )}
 
-        {pageCount > 1 ? (
+        {!isClaimHistory && useRemoteMode && (remoteFacts.hasPrev || remoteFacts.hasNext || remoteFacts.total > activeRows.length) ? (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-muted">
-            <span>Prikaz {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, visibleCount)} od {visibleCount}</span>
+            <span>
+              Prikaz {remoteFacts.offset + 1}–{Math.min(remoteFacts.offset + remoteRows.length, remoteFacts.total)} od {remoteFacts.total}
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={remoteFacts.prevPage}
+                disabled={!remoteFacts.hasPrev}
+                className="rounded border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50"
+              >
+                Prethodna
+              </button>
+              <button
+                type="button"
+                onClick={remoteFacts.nextPage}
+                disabled={!remoteFacts.hasNext}
+                className="rounded border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50"
+              >
+                Sljedeća
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {!isClaimHistory && !useRemoteMode && localPageCount > 1 ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-muted">
+            <span>Prikaz {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, filteredLocalRows.length)} od {filteredLocalRows.length}</span>
             <div className="flex gap-2">
               <button type="button" onClick={() => setPage((value) => Math.max(0, value - 1))} disabled={page === 0} className="rounded border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50">Prethodna</button>
-              <button type="button" onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))} disabled={page >= pageCount - 1} className="rounded border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50">Sljedeća</button>
+              <button type="button" onClick={() => setPage((value) => Math.min(localPageCount - 1, value + 1))} disabled={page >= localPageCount - 1} className="rounded border border-line-control px-2.5 py-1.5 text-ink disabled:opacity-50">Sljedeća</button>
             </div>
           </div>
         ) : null}

@@ -1445,7 +1445,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       }));
       return { revisionDiffs, edges, currentState, total };
     },
-    listRunParties({ runId, partyId, search, role, limit = 20, offset = 0 }) {
+    listRunParties({ runId, partyId, search, role, significantOnly, limit = 20, offset = 0 }) {
       assertRunExists(runId);
       const clauses = ['run_id = ?'];
       const params = [runId];
@@ -1462,9 +1462,24 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         clauses.push('EXISTS (SELECT 1 FROM json_each(roles_json) WHERE hr_lower(value) = hr_lower(?))');
         params.push(String(role));
       }
+      if (significantOnly === true) {
+        clauses.push("((oib IS NOT NULL AND oib != '') OR fact_count >= 2 OR active_claim_total_eur > 0)");
+      }
       const where = clauses.join(' AND ');
       const total = db.prepare(`SELECT COUNT(*) AS total FROM canonical_parties WHERE ${where}`).get(...params).total;
-      if (total > 0 || search || role || partyId) {
+      const roleCounts = db.prepare(`
+        SELECT hr_lower(trim(j.value)) AS role, COUNT(DISTINCT cp.party_id) AS count
+        FROM canonical_parties cp, json_each(cp.roles_json) j
+        WHERE cp.run_id = ?
+          ${significantOnly === true ? "AND ((cp.oib IS NOT NULL AND cp.oib != '') OR cp.fact_count >= 2 OR cp.active_claim_total_eur > 0)" : ''}
+          AND j.value IS NOT NULL
+          AND trim(j.value) != ''
+          AND length(trim(j.value)) <= 35
+          AND hr_lower(j.value) NOT LIKE '%d.o.o.%'
+        GROUP BY hr_lower(trim(j.value))
+        ORDER BY count DESC, role ASC
+      `).all(runId).map((r) => ({ role: r.role, count: r.count }));
+      if (total > 0 || search || role || partyId || significantOnly === true) {
         const parties = db.prepare(`SELECT * FROM canonical_parties WHERE ${where} ORDER BY active_claim_total_eur DESC, canonical_name ASC LIMIT ? OFFSET ?`)
           .all(...params, limit, offset)
           .map((row) => ({
@@ -1476,7 +1491,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
             activeClaimTotalEur: row.active_claim_total_eur,
             factCount: row.fact_count,
           }));
-        return { parties, total };
+        return { parties, total, roleCounts };
       }
       // Fallback for legacy runs before canonical_parties table
       const art = db.prepare('SELECT result_json FROM run_artifacts WHERE run_id = ?').get(runId);
@@ -1493,18 +1508,14 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         activeClaimTotalEur: p.activeClaimTotalEur ?? 0,
         factCount: p.factCount ?? 0,
       }));
-      return { parties: slice, total: legacy.length };
+      return { parties: slice, total: legacy.length, roleCounts: [] };
     },
     listRunFacts({ runId, kind, partyId, grounded, activeOnly, q, limit = 20, offset = 0 }) {
       assertRunExists(runId);
-      const clauses = ['run_id = ?'];
-      const params = [runId];
-      if (kind) {
-        clauses.push('kind = ?');
-        params.push(kind);
-      }
+      const baseClauses = ['run_id = ?'];
+      const baseParams = [runId];
       if (partyId) {
-        clauses.push(`(
+        baseClauses.push(`(
           EXISTS (
             SELECT 1 FROM run_fact_parties fp
             WHERE fp.run_id = run_facts.run_id AND fp.fact_id = run_facts.id AND fp.party_id = ?
@@ -1514,14 +1525,14 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
             AND NOT EXISTS (SELECT 1 FROM run_fact_parties fp2 WHERE fp2.run_id = run_facts.run_id)
           )
         )`);
-        params.push(partyId, partyId);
+        baseParams.push(partyId, partyId);
       }
       if (grounded !== undefined && grounded !== null) {
-        clauses.push('grounded = ?');
-        params.push(grounded ? 1 : 0);
+        baseClauses.push('grounded = ?');
+        baseParams.push(grounded ? 1 : 0);
       }
       if (activeOnly === true) {
-        clauses.push(`(CASE
+        baseClauses.push(`(CASE
           WHEN run_facts.doc_id IS NULL THEN 1
           WHEN EXISTS (
             SELECT 1 FROM run_documents d_f
@@ -1553,7 +1564,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       if (q) {
         const normQ = normalizeCroatianForFts(q);
         const pattern = `%${normQ}%`;
-        clauses.push(`(
+        baseClauses.push(`(
           hr_norm(COALESCE(description, '')) LIKE ?
           OR hr_norm(COALESCE(filing_reference, '')) LIKE ?
           OR hr_norm(COALESCE(claim_registry_number, '')) LIKE ?
@@ -1563,10 +1574,37 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
           OR hr_norm(COALESCE(canonical_party_id, '')) LIKE ?
           OR hr_norm(raw_json) LIKE ?
         )`);
-        params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+        baseParams.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+      }
+      const clauses = [...baseClauses];
+      const params = [...baseParams];
+      const kinds = Array.isArray(kind)
+        ? kind.map((k) => String(k).trim()).filter(Boolean)
+        : (typeof kind === 'string' && kind.trim()
+            ? kind.split(',').map((k) => k.trim()).filter(Boolean)
+            : []);
+      if (kinds.length === 1) {
+        clauses.push('kind = ?');
+        params.push(kinds[0]);
+      } else if (kinds.length > 1) {
+        clauses.push(`kind IN (${kinds.map(() => '?').join(', ')})`);
+        params.push(...kinds);
       }
       const where = clauses.join(' AND ');
+      const baseWhere = baseClauses.join(' AND ');
       const total = db.prepare(`SELECT COUNT(*) AS total FROM run_facts WHERE ${where}`).get(...params).total;
+      const kindCountRows = db.prepare(`
+        SELECT kind, COUNT(*) AS count
+        FROM run_facts
+        WHERE ${baseWhere} AND kind IN ('amount', 'property')
+        GROUP BY kind
+      `).all(...baseParams);
+      const kindCounts = { amount: 0, property: 0 };
+      for (const r of kindCountRows) {
+        if (r.kind === 'amount' || r.kind === 'property') {
+          kindCounts[r.kind] = r.count;
+        }
+      }
       const rows = db.prepare(`SELECT * FROM run_facts WHERE ${where} ORDER BY rowid LIMIT ? OFFSET ?`)
         .all(...params, limit, offset)
         .map((row) => {
@@ -1603,7 +1641,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
             raw,
           };
         });
-      return { facts: rows, total };
+      return { facts: rows, total, kindCounts };
     },
     getRunChunk({ runId, chunkId }) {
       assertRunExists(runId);

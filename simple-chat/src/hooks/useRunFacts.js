@@ -11,25 +11,32 @@ const DEFAULT_FILTERS = {
 
 const DEFAULT_LIMIT = 50;
 
-export function useRunFacts(runId, { limit = DEFAULT_LIMIT, enabled = true } = {}) {
+export function useRunFacts(runId, { limit = DEFAULT_LIMIT, enabled = true, initialFilters = null } = {}) {
+  const buildInitialFilters = useCallback(
+    () => (initialFilters ? { ...DEFAULT_FILTERS, ...initialFilters } : DEFAULT_FILTERS),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [initialFilters?.kind, initialFilters?.partyId, initialFilters?.grounded, initialFilters?.activeOnly, initialFilters?.q],
+  );
   const [facts, setFacts] = useState([]);
   const [total, setTotal] = useState(0);
+  const [kindCounts, setKindCounts] = useState({ amount: 0, property: 0 });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [filters, setFilters] = useState(buildInitialFilters);
   const [offset, setOffset] = useState(0);
 
   const abortRef = useRef(null);
 
   useEffect(() => {
-    setFilters(DEFAULT_FILTERS);
+    setFilters(buildInitialFilters());
     setOffset(0);
-  }, [runId]);
+  }, [runId, buildInitialFilters]);
 
   useEffect(() => {
     if (!enabled || !runId) {
       setFacts([]);
       setTotal(0);
+      setKindCounts({ amount: 0, property: 0 });
       setLoading(false);
       setError('');
       return undefined;
@@ -65,12 +72,21 @@ export function useRunFacts(runId, { limit = DEFAULT_LIMIT, enabled = true } = {
         if (controller.signal.aborted) return;
         setFacts(Array.isArray(data?.facts) ? data.facts : []);
         setTotal(Number.isFinite(Number(data?.total)) ? Number(data.total) : 0);
+        setKindCounts(
+          data?.kindCounts && typeof data.kindCounts === 'object'
+            ? {
+                amount: Number(data.kindCounts.amount) || 0,
+                property: Number(data.kindCounts.property) || 0,
+              }
+            : { amount: 0, property: 0 },
+        );
         setLoading(false);
       })
       .catch((err) => {
         if (err?.name === 'AbortError' || controller.signal.aborted) return;
         setFacts([]);
         setTotal(0);
+        setKindCounts({ amount: 0, property: 0 });
         setLoading(false);
         setError(err?.message || 'Učitavanje činjenica nije uspjelo.');
       });
@@ -95,8 +111,8 @@ export function useRunFacts(runId, { limit = DEFAULT_LIMIT, enabled = true } = {
 
   const resetFilters = useCallback(() => {
     setOffset(0);
-    setFilters(DEFAULT_FILTERS);
-  }, []);
+    setFilters(buildInitialFilters());
+  }, [buildInitialFilters]);
 
   const hasPrev = offset > 0;
   const hasNext = offset + facts.length < total;
@@ -112,6 +128,7 @@ export function useRunFacts(runId, { limit = DEFAULT_LIMIT, enabled = true } = {
   return {
     facts,
     total,
+    kindCounts,
     loading,
     error,
     filters,

@@ -1,6 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AnalysisCoverageBanner from '../AnalysisCoverageBanner';
 import AnalysisFlowsSection from '../AnalysisFlowsSection';
+import { getRunFacts } from '../../../lib/apiClient';
+
+vi.mock('../../../lib/apiClient', () => ({
+  getRunFacts: vi.fn(),
+}));
 function renderFlows(entries = [], valueChanges = [], sourceDocuments = []) {
   return render(
     <AnalysisFlowsSection
@@ -244,5 +249,149 @@ describe('grounding + property-flow UI surfacing', () => {
     renderFlows([], [{ description: 'Tražbina vjerovnika', finding: 'Tražbina ustupljena je za 15,000 EUR.' }]);
     fireEvent.click(screen.getByRole('button', { name: 'Povijest tražbina 1' }));
     expect(screen.getByText(/Tražbina ustupljena je za 15,000 EUR\./)).toBeInTheDocument();
+  });
+
+  test('queries SQLite /facts with kind=amount,property&activeOnly=true when runId is provided, supports sub-tabs, search, pagination, and EvidenceDrawer', async () => {
+    const onOpenEvidence = vi.fn();
+    getRunFacts.mockImplementation(async (_runId, params) => {
+      if (params.kind === 'amount') {
+        return {
+          facts: [
+            {
+              id: 'amt-1',
+              kind: 'amount',
+              description: 'Tražbina I. višeg isplatnog reda',
+              valueEur: 4200,
+              amountRole: 'subtotal',
+              direction: 'potraživanje',
+              grounded: true,
+              docId: 'doc-100',
+              sourceChunkId: 'chunk-100',
+              sourcePages: [3],
+              raw: { quote: 'Utvrđuje se međuzbroj 4.200,00 EUR', fileName: 'Tablica.pdf' },
+            },
+          ],
+          total: 25,
+          kindCounts: { amount: 25, property: 4 },
+        };
+      }
+      if (params.kind === 'property') {
+        return {
+          facts: [
+            {
+              id: 'prop-1',
+              kind: 'property',
+              description: 'Nekretnina k.č. 44/1',
+              valueEur: 95000,
+              grounded: true,
+              docId: 'doc-200',
+              raw: { assetType: 'nekretnina', eventType: 'prijava' },
+            },
+          ],
+          total: 4,
+          kindCounts: { amount: 25, property: 4 },
+        };
+      }
+      if (params.offset === 20) {
+        return {
+          facts: [
+            {
+              id: 'amt-page2',
+              kind: 'amount',
+              description: 'Stavka na drugoj stranici',
+              valueEur: 500,
+              grounded: true,
+              docId: 'doc-100',
+            },
+          ],
+          total: 29,
+          kindCounts: { amount: 25, property: 4 },
+        };
+      }
+      return {
+        facts: [
+          {
+            id: 'amt-1',
+            kind: 'amount',
+            description: 'Tražbina I. višeg isplatnog reda',
+            valueEur: 4200,
+            amountRole: 'subtotal',
+            grounded: true,
+            docId: 'doc-100',
+            sourceChunkId: 'chunk-100',
+            sourcePages: [3],
+            raw: { quote: 'Utvrđuje se međuzbroj 4.200,00 EUR' },
+          },
+        ],
+        total: 29,
+        kindCounts: { amount: 25, property: 4 },
+      };
+    });
+
+    render(
+      <AnalysisFlowsSection
+        runId="run-sqlite-1"
+        flows={{ entries: [] }}
+        reconciliation={{ valueChanges: [{ description: 'Promjena', finding: 'Ustup tražbine.' }] }}
+        sourceDocuments={[{ docId: 'doc-100', fileName: 'Tablica_trazbina.pdf', url: 'https://court.example/t.pdf' }]}
+        onOpenEvidence={onOpenEvidence}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(getRunFacts).toHaveBeenCalledWith(
+        'run-sqlite-1',
+        expect.objectContaining({ kind: 'amount,property', activeOnly: true, limit: 20, offset: 0 }),
+        expect.any(Object),
+      );
+    });
+
+    expect(screen.getByRole('button', { name: /Sve\s*29/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Novčane stavke\s*25/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Imovina\s*4/i })).toBeInTheDocument();
+    expect(screen.getByText('Tražbina I. višeg isplatnog reda')).toBeInTheDocument();
+
+    // Expand details and open EvidenceDrawer + verify subtotal label
+    fireEvent.click(screen.getByText('Tražbina I. višeg isplatnog reda'));
+    expect(screen.getByText('međuzbroj')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Prikaži u kontekstu' }));
+    expect(onOpenEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chunkId: 'chunk-100',
+        docId: 'doc-100',
+        fileName: 'Tablica_trazbina.pdf',
+      }),
+    );
+
+    // Pagination -> Sljedeća
+    fireEvent.click(screen.getByRole('button', { name: 'Sljedeća' }));
+    await waitFor(() => {
+      expect(screen.getByText('Stavka na drugoj stranici')).toBeInTheDocument();
+    });
+
+    // Switch to Imovina
+    fireEvent.click(screen.getByRole('button', { name: /Imovina\s*4/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Nekretnina k.č. 44/1')).toBeInTheDocument();
+    });
+
+    // Server-side search
+    fireEvent.change(screen.getByPlaceholderText('Traži opis, stranku ili dokument'), {
+      target: { value: 'čestica' },
+    });
+    await waitFor(() => {
+      expect(getRunFacts).toHaveBeenCalledWith(
+        'run-sqlite-1',
+        expect.objectContaining({ q: 'čestica' }),
+        expect.any(Object),
+      );
+    });
+
+    // Clear search and switch to Povijest tražbina
+    fireEvent.change(screen.getByPlaceholderText('Traži opis, stranku ili dokument'), {
+      target: { value: '' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Povijest tražbina\s*1/i }));
+    expect(screen.getByRole('region', { name: 'Povijest tražbina' })).toBeInTheDocument();
   });
 });

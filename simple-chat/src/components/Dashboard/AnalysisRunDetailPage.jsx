@@ -32,6 +32,7 @@ import { useAnalysisEvents } from "../../hooks/useAnalysisEvents";
 import { useEvidenceDrawer } from "../../hooks/useEvidenceDrawer";
 import { useChangeDetection } from "../../hooks/useChangeDetection";
 import { useRunParties } from "../../hooks/useRunParties";
+import { useRunFacts } from "../../hooks/useRunFacts";
 import { retryAnalysisReport } from "../../lib/apiClient";
 import { env } from "../../lib/env";
 import { formatDateTime } from "../ui/format";
@@ -204,12 +205,25 @@ export default function AnalysisRunDetailPage() {
       reconciliation: pkg?.reconciliation || null,
     };
   }, [parsedResult]);
+  const flowFactsSummary = useRunFacts(id, {
+    limit: 1,
+    enabled: Boolean(id && run),
+    initialFilters: { kind: "amount,property", activeOnly: true },
+  });
+  const sqliteFlowCount =
+    (flowFactsSummary.kindCounts.amount + flowFactsSummary.kindCounts.property) ||
+    flowFactsSummary.total ||
+    0;
   const flowEntryCount = Array.isArray(flows?.flows?.entries) ? flows.flows.entries.length : 0;
   const evidencePackage = parsedResult?.clusterEvidencePackage || null;
-  const flowsTabCount = evidencePackage?.factLedgerCount
-    || evidencePackage?.flows?.count
-    || flowEntryCount;
-  const hasFlowData = flowEntryCount > 0 || (Array.isArray(flows?.reconciliation?.valueChanges) && flows.reconciliation.valueChanges.length > 0);
+  const flowsTabCount =
+    sqliteFlowCount > 0
+      ? sqliteFlowCount
+      : (evidencePackage?.flows?.count || flowEntryCount);
+  const hasFlowData =
+    sqliteFlowCount > 0 ||
+    flowEntryCount > 0 ||
+    (Array.isArray(flows?.reconciliation?.valueChanges) && flows.reconciliation.valueChanges.length > 0);
   const sourceDocuments = useMemo(() => {
     const pkg = parsedResult?.clusterEvidencePackage;
     const analyses = Array.isArray(pkg?.analyses) ? pkg.analyses : [];
@@ -247,10 +261,10 @@ export default function AnalysisRunDetailPage() {
     setUnfilteredPartiesTotal(0);
   }, [id]);
   useEffect(() => {
-    if (!runParties.filters.search && !runParties.filters.role && runParties.total > 0) {
+    if (!runParties.filters.search && !runParties.filters.role && !runParties.filters.significantOnly && runParties.total > 0) {
       setUnfilteredPartiesTotal(runParties.total);
     }
-  }, [runParties.filters.search, runParties.filters.role, runParties.total]);
+  }, [runParties.filters.search, runParties.filters.role, runParties.filters.significantOnly, runParties.total]);
   const partiesBadgeCount = unfilteredPartiesTotal > 0
     ? unfilteredPartiesTotal
     : (runParties.total > 0 ? runParties.total : canonicalParties.length);
@@ -572,6 +586,7 @@ export default function AnalysisRunDetailPage() {
                 <TabsContent value="flows" className="space-y-4">
                   {hasFlowData ? (
                     <AnalysisFlowsSection
+                      runId={id}
                       flows={flows.flows}
                       reconciliation={flows.reconciliation}
                       sourceDocuments={sourceDocuments}

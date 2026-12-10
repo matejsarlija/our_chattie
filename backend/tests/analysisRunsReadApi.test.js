@@ -215,4 +215,95 @@ describe('analysis run thin read APIs', () => {
     expect(analysisStore.db.prepare('SELECT COUNT(*) AS c FROM canonical_parties WHERE run_id = ?').get(run.id).c).toBe(0);
     expect(analysisStore.db.prepare('SELECT COUNT(*) AS c FROM run_documents WHERE run_id = ?').get(run.id).c).toBe(0);
   });
+
+  test('supports significantOnly & roleCounts on /parties and comma-separated kind & kindCounts on /facts', async () => {
+    const run = await analysisStore.createAnalysisRun({ queryType: 'case_number', queryValue: 'St-99/2026' });
+    analysisStore.persistCanonicalParties({
+      runId: run.id,
+      parties: [
+        {
+          canonicalPartyId: 'p-oib',
+          canonicalName: 'OIB Vjerovnik d.o.o.',
+          oib: '12345678901',
+          roles: ['vjerovnik', 'Stečajni vjerovnik prvog višeg isplatnog reda u predmetu d.o.o.'],
+          aliases: [],
+          activeClaimTotalEur: 0,
+          factCount: 1,
+        },
+        {
+          canonicalPartyId: 'p-multi',
+          canonicalName: 'Multi Fact Stranka',
+          oib: null,
+          roles: ['vjerovnik', 'kupac'],
+          aliases: [],
+          activeClaimTotalEur: 0,
+          factCount: 2,
+        },
+        {
+          canonicalPartyId: 'p-claim',
+          canonicalName: 'Active Claim Stranka',
+          oib: null,
+          roles: ['duznik'],
+          aliases: [],
+          activeClaimTotalEur: 500,
+          factCount: 1,
+        },
+        {
+          canonicalPartyId: 'p-noise',
+          canonicalName: 'Jedna Činjenica Bez OIB-a',
+          oib: null,
+          roles: ['ostalo', 'NEKI D.O.O. ZAPIS IZ TEKSTA'],
+          aliases: [],
+          activeClaimTotalEur: 0,
+          factCount: 1,
+        },
+      ],
+    });
+
+    const allParties = await request(app).get(`/api/analysis/runs/${run.id}/parties`);
+    expect(allParties.status).toBe(200);
+    expect(allParties.body.total).toBe(4);
+    expect(allParties.body.roleCounts).toEqual(expect.arrayContaining([
+      { role: 'vjerovnik', count: 2 },
+      { role: 'duznik', count: 1 },
+      { role: 'kupac', count: 1 },
+      { role: 'ostalo', count: 1 },
+    ]));
+    expect(allParties.body.roleCounts.some((r) => r.role.length > 35 || r.role.includes('d.o.o.'))).toBe(false);
+
+    const sigParties = await request(app).get(`/api/analysis/runs/${run.id}/parties?significantOnly=true`);
+    expect(sigParties.status).toBe(200);
+    expect(sigParties.body.total).toBe(3);
+    expect(sigParties.body.parties.map((p) => p.partyId)).not.toContain('p-noise');
+
+    analysisStore.persistSupersessionGraph({
+      runId: run.id,
+      documents: [
+        { docId: 'd-old', sourceEntryIndex: 1, filingReference: '4 St-99/2026-1', trackKey: 'track:t1', snapshot: { docLane: 'creditor_schedule', fileName: 'Old.pdf', date: '2026-01-01' } },
+        { docId: 'd-new', sourceEntryIndex: 2, filingReference: '4 St-99/2026-2', trackKey: 'track:t1', snapshot: { docLane: 'creditor_schedule', fileName: 'New.pdf', date: '2026-02-01' } },
+      ],
+      edges: [{ id: 'e-1', fromDocId: 'd-new', toDocId: 'd-old', type: 'supersedes', reason: 'newer', confidence: 0.9 }],
+      revisionDiffs: [],
+      currentState: [{ trackKey: 'track:t1', docId: 'd-new', filingReference: '4 St-99/2026-2', activeDocIds: ['d-new'] }],
+    });
+    analysisStore.insertRunFacts({
+      runId: run.id,
+      facts: [
+        { id: 'f-amt-old', kind: 'amount', description: 'Stari iznos', valueEur: 100, doc: { docId: 'd-old' }, docHash: 'd-old', grounded: true },
+        { id: 'f-amt-new', kind: 'amount', description: 'Aktivni iznos', valueEur: 250, doc: { docId: 'd-new' }, docHash: 'd-new', grounded: true },
+        { id: 'f-prop-new', kind: 'property', description: 'Aktivna nekretnina', valueEur: 50000, doc: { docId: 'd-new' }, docHash: 'd-new', grounded: true },
+        { id: 'f-party-new', kind: 'party', description: 'Stranka', doc: { docId: 'd-new' }, docHash: 'd-new', grounded: true },
+        { id: 'f-proc-new', kind: 'procedural_outcome', description: 'Ishod', doc: { docId: 'd-new' }, docHash: 'd-new', grounded: true },
+      ],
+    });
+
+    const factsRes = await request(app).get(`/api/analysis/runs/${run.id}/facts?kind=amount,property&activeOnly=true`);
+    expect(factsRes.status).toBe(200);
+    expect(factsRes.body.total).toBe(2);
+    expect(factsRes.body.facts.map((f) => f.id)).toEqual(['f-amt-new', 'f-prop-new']);
+    expect(factsRes.body.kindCounts).toEqual({ amount: 1, property: 1 });
+
+    const badKind = await request(app).get(`/api/analysis/runs/${run.id}/facts?kind=amount,bogus`);
+    expect(badKind.status).toBe(400);
+  });
 });

@@ -247,7 +247,7 @@ describe('AnalysisRunDetailPage metadata modules', () => {
     expect(screen.getByText('Persisted next step.')).toBeInTheDocument();
   });
 
-  test('TU-1: lawyer-first section order on a complete run', () => {
+  test('TU-1: lawyer-first section order on a complete run', async () => {
     useAnalysisRunDetail.mockReturnValue({
       run: {
         id: 'run-1',
@@ -322,7 +322,9 @@ describe('AnalysisRunDetailPage metadata modules', () => {
 
     // Flows tab shows financial/property entries
     fireEvent.click(screen.getByRole('tab', { name: /Tražbine i imovina/i }));
-    expect(screen.getAllByText('Novčane stavke').length).toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(screen.getAllByText('Novčane stavke').length).toBeGreaterThan(0);
+    });
 
     // Timeline tab shows latest procedural step
     fireEvent.click(screen.getByRole('tab', { name: /Kronologija i spisi/i }));
@@ -1401,7 +1403,7 @@ describe('AnalysisRunDetailPage report retry', () => {
     expect(screen.getByRole('button', { name: 'Ponovi izradu izvještaja' })).toBeInTheDocument();
   });
 
-  test('uses SQLite /parties total on Tab 2 badge and full factLedgerCount on Tab 3 badge', async () => {
+  test('uses SQLite /parties total on Tab 2 badge and flows.count (not factLedgerCount) on Tab 3 badge', async () => {
     getRunParties.mockResolvedValue({
       parties: [
         {
@@ -1448,11 +1450,52 @@ describe('AnalysisRunDetailPage report retry', () => {
     await waitFor(() => {
       expect(screen.getByRole('tab', { name: /Stranke i vjerovnici\s*1296/i })).toBeInTheDocument();
     });
-    expect(screen.getByRole('tab', { name: /Tražbine i imovina\s*412/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Tražbine i imovina\s*310/i })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /Tražbine i imovina\s*412/i })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: /Stranke i vjerovnici/i }));
     expect(screen.getByText('Puni Vjerovnik d.o.o.')).toBeInTheDocument();
     expect(screen.queryByText('Preview Stranka 0')).not.toBeInTheDocument();
+  });
+
+  test('uses SQLite kindCounts on Tab 3 badge and enables Tab 3 even when flows.entries is empty', async () => {
+    const { getRunFacts } = await import('../../../lib/apiClient');
+    getRunFacts.mockResolvedValue({
+      facts: [
+        {
+          id: 'f-prop-1',
+          kind: 'property',
+          description: 'Čestica 123/4 k.o. Split',
+          valueEur: 150000,
+          grounded: true,
+          docId: 'doc-1',
+        },
+      ],
+      total: 155,
+      kindCounts: { amount: 120, property: 35 },
+    });
+
+    mockDetail({
+      ...baseRun,
+      result_json: {
+        ...baseRun.result_json,
+        clusterEvidencePackage: {
+          clusterId: 'ST-2/2013',
+          factLedgerCount: 999,
+          flows: { count: 0, entries: [] },
+        },
+      },
+    });
+
+    render(<AnalysisRunDetailPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /Tražbine i imovina\s*155/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('tab', { name: /Tražbine i imovina/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Čestica 123/4 k.o. Split')).toBeInTheDocument();
+    });
   });
 
   test('falls back to canonicalParties.length on Tab 2 badge and flows.count on Tab 3 badge', () => {
