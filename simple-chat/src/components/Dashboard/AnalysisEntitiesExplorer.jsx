@@ -65,6 +65,13 @@ function normalizeCreditors(creditorDigest) {
   return [];
 }
 
+function normalizeRankSummary(creditorDigest) {
+  if (!creditorDigest || Array.isArray(creditorDigest) || !Array.isArray(creditorDigest.byIsplatniRed)) {
+    return [];
+  }
+  return creditorDigest.byIsplatniRed.filter((item) => item && typeof item === 'object');
+}
+
 function formatFactAmount(fact) {
   if (typeof fact?.valueEur === 'number' && Number.isFinite(fact.valueEur)) {
     const eur = formatEur(fact.valueEur);
@@ -120,6 +127,10 @@ export default function AnalysisEntitiesExplorer({
 
   const creditors = useMemo(
     () => normalizeCreditors(creditorDigest),
+    [creditorDigest],
+  );
+  const rankSummary = useMemo(
+    () => normalizeRankSummary(creditorDigest),
     [creditorDigest],
   );
 
@@ -219,6 +230,7 @@ export default function AnalysisEntitiesExplorer({
     && !hasRemoteParties
     && !partiesDirectory?.loading
     && creditors.length === 0
+    && rankSummary.length === 0
     && !loading
     && !error
     && total === 0
@@ -457,74 +469,127 @@ export default function AnalysisEntitiesExplorer({
         </section>
 
         <section className="card p-4 sm:p-5" aria-labelledby="top-creditors-heading">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <p className="eyebrow">Stečajne i ovršne tražbine</p>
               <h2 id="top-creditors-heading" className="mt-0.5 text-lg font-semibold tracking-tight text-ink">
-                Pregled vjerovnika
+                Najveći vjerovnici po iznosu
               </h2>
+              {creditors.length > 0 || rankSummary.length > 0 ? (
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  Prikaz do 25 najvećih vjerovnika; za sve stranke koristite imenik lijevo.
+                </p>
+              ) : null}
             </div>
-            {creditors.length > 0 ? <Badge tone="neutral">{creditors.length}</Badge> : null}
+            {creditors.length > 0 ? (
+              <Badge tone="neutral">{creditors.length >= 25 ? 'Top 25' : creditors.length}</Badge>
+            ) : null}
           </div>
 
-          {creditors.length === 0 ? (
+          {creditors.length === 0 && rankSummary.length === 0 ? (
             <p className="mt-4 text-sm text-ink-muted">
               Sažetak vjerovnika nije dostupan za ovaj predmet.
             </p>
           ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full border-collapse text-left text-sm" data-testid="creditor-digest-table">
-                <thead>
-                  <tr className="border-b border-line bg-surface-muted text-xs uppercase tracking-wide text-ink-muted">
-                    <th className="px-3 py-2 font-medium">Vjerovnik</th>
-                    <th className="px-3 py-2 font-medium">Red</th>
-                    <th className="px-3 py-2 text-right font-medium">Iznos (EUR)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {creditors.map((creditor, index) => {
-                    const name = creditor.creditor || creditor.name || 'Nepoznat vjerovnik';
-                    const isSelected = Boolean(
-                      creditor.canonicalPartyId && filters.partyId === creditor.canonicalPartyId,
-                    );
-                    const hasLifecycle = Boolean(
-                      creditor.cession || creditor.ustup || creditor.lifecycleEvents?.length > 0 || creditor.eventType === 'ustup',
-                    );
-                    const totalEur = typeof creditor.totalEur === 'number'
-                      ? creditor.totalEur
-                      : (typeof creditor.amountEur === 'number' ? creditor.amountEur : null);
+            <>
+              {rankSummary.length > 0 ? (() => {
+                const hasAnyRankPaid = rankSummary.some((r) => typeof r.paidEur === 'number' && r.paidEur > 0);
+                return (
+                  <div className="mt-3 overflow-x-auto rounded-md border border-line">
+                    <table className="w-full border-collapse text-left text-xs" data-testid="creditor-rank-summary-table">
+                      <thead>
+                        <tr className="border-b border-line bg-surface-muted uppercase tracking-wide text-ink-muted">
+                          <th className="px-3 py-2 font-medium">Isplatni red</th>
+                          <th className="px-3 py-2 text-right font-medium">Vjerovnika</th>
+                          <th className="px-3 py-2 text-right font-medium">Utvrđeno</th>
+                          {hasAnyRankPaid ? <th className="px-3 py-2 text-right font-medium">Namireno</th> : null}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {rankSummary.map((row, idx) => (
+                          <tr key={`${row.isplatniRed || 'rank'}-${idx}`}>
+                            <td className="px-3 py-2 font-medium text-ink">{row.isplatniRed || 'Neklasificirano'}</td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-ink-muted">
+                              {typeof row.count === 'number' ? row.count : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-ink">
+                              {typeof row.totalEur === 'number' ? formatEur(row.totalEur) : '—'}
+                            </td>
+                            {hasAnyRankPaid ? (
+                              <td className="px-3 py-2 text-right font-mono tabular-nums text-ink-muted">
+                                {typeof row.paidEur === 'number' && row.paidEur > 0 ? formatEur(row.paidEur) : '—'}
+                              </td>
+                            ) : null}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })() : null}
 
-                    return (
-                      <tr
-                        key={`${creditor.canonicalPartyId || name}-${index}`}
-                        className={isSelected ? 'bg-info-surface' : 'hover:bg-surface-muted/60'}
-                      >
-                        <td className="px-3 py-2">
-                          <button
-                            type="button"
-                            onClick={() => handleSelectCreditor(creditor)}
-                            className="text-left font-medium text-ink hover:text-accent hover:underline"
-                          >
-                            {name}
-                          </button>
-                          {hasLifecycle ? (
-                            <span className="ml-2 inline-block rounded-full border border-line bg-warning-surface px-2 py-0.5 text-xs text-warning">
-                              Ustup / prijenos
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="px-3 py-2 text-xs whitespace-nowrap text-ink-muted">
-                          {creditor.isplatniRed || '—'}
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums text-ink">
-                          {totalEur !== null ? formatEur(totalEur) : '—'}
-                        </td>
+              {creditors.length > 0 ? (
+                <div className="mt-3 max-h-96 overflow-x-auto overflow-y-auto">
+                  <table className="w-full border-collapse text-left text-sm" data-testid="creditor-digest-table">
+                    <thead>
+                      <tr className="border-b border-line bg-surface-muted text-xs uppercase tracking-wide text-ink-muted">
+                        <th className="px-3 py-2 font-medium">Vjerovnik</th>
+                        <th className="px-3 py-2 font-medium">Red</th>
+                        <th className="px-3 py-2 text-right font-medium">Iznos (EUR)</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {creditors.map((creditor, index) => {
+                        const name = creditor.creditor || creditor.name || 'Nepoznat vjerovnik';
+                        const isSelected = Boolean(
+                          creditor.canonicalPartyId && filters.partyId === creditor.canonicalPartyId,
+                        );
+                        const hasLifecycle = Boolean(
+                          creditor.cession || creditor.ustup || creditor.lifecycleEvents?.length > 0 || creditor.eventType === 'ustup',
+                        );
+                        const totalEur = typeof creditor.totalEur === 'number'
+                          ? creditor.totalEur
+                          : (typeof creditor.amountEur === 'number' ? creditor.amountEur : null);
+                        const paidEur = typeof creditor.paidEur === 'number' && creditor.paidEur > 0
+                          ? creditor.paidEur
+                          : null;
+
+                        return (
+                          <tr
+                            key={`${creditor.canonicalPartyId || name}-${index}`}
+                            className={isSelected ? 'bg-info-surface' : 'hover:bg-surface-muted/60'}
+                          >
+                            <td className="px-3 py-2">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectCreditor(creditor)}
+                                className="text-left font-medium text-ink hover:text-accent hover:underline"
+                              >
+                                {name}
+                              </button>
+                              {hasLifecycle ? (
+                                <span className="ml-2 inline-block rounded-full border border-line bg-warning-surface px-2 py-0.5 text-xs text-warning">
+                                  Ustup / prijenos
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="px-3 py-2 text-xs whitespace-nowrap text-ink-muted">
+                              {creditor.isplatniRed || '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-ink">
+                              <div>{totalEur !== null ? formatEur(totalEur) : '—'}</div>
+                              {paidEur !== null ? (
+                                <div className="text-[11px] text-ink-muted">namireno {formatEur(paidEur)}</div>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </>
           )}
         </section>
       </div>

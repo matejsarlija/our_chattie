@@ -258,4 +258,58 @@ describe('AnalysisEntitiesExplorer & useRunFacts', () => {
     fireEvent.click(toggleBtn);
     expect(setPartyFilter).toHaveBeenCalledWith('significantOnly', true);
   });
+
+  test('renders byIsplatniRed rank summary, Top 25 badge when 25 creditors present, and namireno subtitle when paidEur > 0', () => {
+    getRunFacts.mockResolvedValue({ facts: [], total: 0 });
+    const top25 = Array.from({ length: 25 }, (_, i) => ({
+      canonicalPartyId: `oib:${String(10000000000 + i)}`,
+      creditor: `Vjerovnik ${i + 1} d.o.o.`,
+      isplatniRed: i === 0 ? 'II. viši isplatni red' : 'Neklasificirano',
+      totalEur: 50000 - i * 1000,
+      paidEur: i === 0 ? 12500 : 0,
+    }));
+
+    const { rerender } = render(
+      <AnalysisEntitiesExplorer
+        runId="run-ranks-paid"
+        creditorDigest={{
+          byIsplatniRed: [
+            { isplatniRed: 'II. viši isplatni red', count: 17, totalEur: 33631260.72, paidEur: 12500 },
+            { isplatniRed: 'I. viši isplatni red', count: 9, totalEur: 25704.76, paidEur: 0 },
+          ],
+          topCreditors: top25,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { name: 'Najveći vjerovnici po iznosu' })).toBeInTheDocument();
+    expect(screen.getByText('Top 25')).toBeInTheDocument();
+
+    const rankTable = screen.getByTestId('creditor-rank-summary-table');
+    expect(within(rankTable).getByText('Namireno')).toBeInTheDocument();
+    expect(within(rankTable).getByText('17')).toBeInTheDocument();
+    expect(within(rankTable).getByText('33.631.260,72 €')).toBeInTheDocument();
+    expect(within(rankTable).getByText('12.500,00 €')).toBeInTheDocument();
+
+    const digestTable = screen.getByTestId('creditor-digest-table');
+    expect(within(digestTable).getByText('namireno 12.500,00 €')).toBeInTheDocument();
+
+    // Omits Namireno column when no rank has paidEur > 0
+    rerender(
+      <AnalysisEntitiesExplorer
+        runId="run-ranks-unpaid"
+        creditorDigest={{
+          byIsplatniRed: [
+            { isplatniRed: 'I. viši isplatni red', count: 4, totalEur: 10000, paidEur: 0 },
+          ],
+          topCreditors: top25.slice(0, 2),
+        }}
+      />,
+    );
+
+    const updatedRankTable = screen.getByTestId('creditor-rank-summary-table');
+    expect(within(updatedRankTable).queryByText('Namireno')).not.toBeInTheDocument();
+    expect(screen.queryByText('Top 25')).not.toBeInTheDocument();
+    expect(screen.getByText('2')).toBeInTheDocument();
+  });
 });
