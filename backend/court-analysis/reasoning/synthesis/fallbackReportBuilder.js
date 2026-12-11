@@ -2,6 +2,7 @@
 
 const { SCHEMA_VERSION } = require('../schema/schema');
 const { buildTimeline } = require('./timelineBuilder');
+const { buildCreditorDigest, hasCreditorDigestData } = require('../ledger/creditorDigest');
 
 const MAX_FALLBACK_FINDINGS = 12;
 
@@ -100,6 +101,10 @@ function buildFallbackReport(evidencePackage, { fallbackReason = 'synthesis-fail
     }));
 
     
+    const creditorDigest = hasCreditorDigestData(pkg.creditorDigest)
+        ? pkg.creditorDigest
+        : buildCreditorDigest(pkg);
+
     return {
         schemaVersion: SCHEMA_VERSION,
         generationMode: 'deterministic_fallback',
@@ -115,6 +120,7 @@ function buildFallbackReport(evidencePackage, { fallbackReason = 'synthesis-fail
             clusterId: pkg.clusterId || null,
             caseNumber: pkg.primaryCaseNumber || pkg.clusterId || null,
             coverage: pkg.coverage || null,
+            creditorDigest,
             fallbackReason,
             reasonDetail: reasonDetail || null,
             generatedAt: new Date().toISOString(),

@@ -308,6 +308,50 @@ function fuzzyNameMatch(left, right) {
     return false;
 }
 
+function isBareOib(value) {
+    return typeof value === 'string' && /^\d{11}$/.test(value.trim());
+}
+
+function scoreDisplayName(alias) {
+    if (!alias || isBareOib(alias)) return -1000;
+    let score = 100;
+    if (isRoleOnlyLabel(alias)) score -= 80;
+    if (LAWSUIT_TAIL_RE.test(alias)) score -= 40;
+    if (LEADING_ROLE_WRAPPER_RE.test(alias) || LEADING_ROLE_PREFIX_RE.test(alias)) score -= 35;
+    if (OCR_STECAJ_RE.test(alias)) score -= 30;
+    if (TRAILING_DATE_SUFFIX_RE.test(alias)) score -= 25;
+    if (/^kredit\s+/i.test(alias)) score -= 25;
+    if (/\bkao\s+\w+\s+za\b/i.test(alias)) score -= 35;
+    if (PARENTHETICAL_NOTE_RE.test(alias)) score -= 20;
+    if (INLINE_OIB_TEST_RE.test(alias)) score -= 15;
+    if (LEADING_ALLCAPS_WORD_RE.test(alias)) score -= 6;
+    if (alias === alias.toUpperCase() && alias.length > 6) score -= 5;
+    score += Math.min(alias.length, 40) * 0.1;
+    return score;
+}
+
+function sanitizeDisplayName(value) {
+    if (typeof value !== 'string') return value;
+    const stripped = value.replace(DISPLAY_CAPTION_TAIL_RE, '').trim();
+    return stripped.length >= 3 ? stripped : value;
+}
+
+function pickBestDisplayName(aliases, fallback) {
+    const list = Array.from(aliases || []).filter((a) => a && !isBareOib(a));
+    if (list.length === 0) return sanitizeDisplayName(fallback);
+    let best = list[0];
+    let bestScore = scoreDisplayName(best);
+    for (let i = 1; i < list.length; i += 1) {
+        const candidate = list[i];
+        const candidateScore = scoreDisplayName(candidate);
+        if (candidateScore > bestScore) {
+            best = candidate;
+            bestScore = candidateScore;
+        }
+    }
+    return sanitizeDisplayName(best);
+}
+
 function dominantOibFromCounts(counts) {
     if (!counts || counts.size === 0) return null;
     if (counts.size === 1) return counts.keys().next().value;
@@ -421,48 +465,6 @@ function buildCanonicalParties(analyses = [], entries = []) {
         const resolved = matchedOibs.values().next().value || null;
         resolvedOibCache.set(normName, resolved);
         return resolved;
-    };
-
-    const isBareOib = (value) => typeof value === 'string' && /^\d{11}$/.test(value.trim());
-
-    const scoreDisplayName = (alias) => {
-        if (!alias || isBareOib(alias)) return -1000;
-        let score = 100;
-        if (isRoleOnlyLabel(alias)) score -= 80;
-        if (LAWSUIT_TAIL_RE.test(alias)) score -= 40;
-        if (LEADING_ROLE_WRAPPER_RE.test(alias) || LEADING_ROLE_PREFIX_RE.test(alias)) score -= 35;
-        if (OCR_STECAJ_RE.test(alias)) score -= 30;
-        if (TRAILING_DATE_SUFFIX_RE.test(alias)) score -= 25;
-        if (/^kredit\s+/i.test(alias)) score -= 25;
-        if (/\bkao\s+\w+\s+za\b/i.test(alias)) score -= 35;
-        if (PARENTHETICAL_NOTE_RE.test(alias)) score -= 20;
-        if (INLINE_OIB_TEST_RE.test(alias)) score -= 15;
-        if (LEADING_ALLCAPS_WORD_RE.test(alias)) score -= 6;
-        if (alias === alias.toUpperCase() && alias.length > 6) score -= 5;
-        score += Math.min(alias.length, 40) * 0.1;
-        return score;
-    };
-
-    const sanitizeDisplayName = (value) => {
-        if (typeof value !== 'string') return value;
-        const stripped = value.replace(DISPLAY_CAPTION_TAIL_RE, '').trim();
-        return stripped.length >= 3 ? stripped : value;
-    };
-
-    const pickBestDisplayName = (aliases, fallback) => {
-        const list = Array.from(aliases || []).filter((a) => a && !isBareOib(a));
-        if (list.length === 0) return sanitizeDisplayName(fallback);
-        let best = list[0];
-        let bestScore = scoreDisplayName(best);
-        for (let i = 1; i < list.length; i += 1) {
-            const candidate = list[i];
-            const candidateScore = scoreDisplayName(candidate);
-            if (candidateScore > bestScore) {
-                best = candidate;
-                bestScore = candidateScore;
-            }
-        }
-        return sanitizeDisplayName(best);
     };
 
     const recordSighting = ({ name, oib, role, docId = null }) => {
@@ -677,6 +679,7 @@ module.exports = {
     isAccountingTotalLabel,
     isRoleOnlyLabel,
     isNonPartyAccountLabel,
+    pickBestDisplayName,
     canonicalizePartyRole,
     extractValidOib,
     normalizePartyName,

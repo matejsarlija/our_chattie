@@ -331,4 +331,99 @@ describe('POST /api/analysis/runs/:id/report', () => {
     expect(res.body.run.token_usage.byStage.synthesis.inputTokens).toBe(5000);
     expect(res.body.run.token_usage.cacheHitDocs).toBe(5);
   });
+
+  test('rebuilds creditorDigest from SQLite facts and canonical_parties on retry when stored creditorDigest is missing on slimmed artifacts', async () => {
+    const run = await store.createAnalysisRun({ oib: '66124057408', queryType: 'oib', queryValue: '66124057408' });
+    store.persistRunReasoningBundle({
+      runId: run.id,
+      documents: [
+        {
+          docId: 'doc-sched-1',
+          trackKey: 'zavrsna|II_visi_red|none|all',
+          isActiveHead: true,
+          snapshot: { docLane: 'creditor_schedule', fileName: 'Dioba.pdf' },
+        },
+      ],
+      parties: [
+        {
+          canonicalPartyId: 'oib:82023167977',
+          name: 'Primatelj tražbina / Cesionar',
+          oib: '82023167977',
+          roles: ['cesionar', 'vjerovnik'],
+          aliases: ['Primatelj tražbina / Cesionar', 'ADRIS GRUPA d.d., Rovinj'],
+          activeClaimTotalEur: 27682562.91,
+          factCount: 1,
+        },
+      ],
+      facts: [
+        {
+          id: 'fact-cred-1',
+          kind: 'amount',
+          description: 'Utvrđena tražbina',
+          value: 27682562.91,
+          valueEur: 27682562.91,
+          currency: 'EUR',
+          amountRole: 'line_item',
+          isplatniRed: 'II. viši isplatni red',
+          canonicalPartyId: 'oib:82023167977',
+          recipientOib: '82023167977',
+          grounded: true,
+          docId: 'doc-sched-1',
+          sourceChunkId: 'chunk-1',
+          parties: {
+            recipientCanonicalPartyId: 'oib:82023167977',
+            recipientOib: '82023167977',
+          },
+        },
+      ],
+    });
+    await store.completeAnalysisRun({
+      analysisId: run.id,
+      partialReason: 'provider-credits-exhausted',
+      resultText: 'fallback',
+      resultJson: {
+        comparativeAnalysis: 'fallback',
+        report: { generationMode: 'deterministic_fallback', fallbackReason: 'provider-credits-exhausted', findings: [] },
+        clusterEvidencePackage: {
+          clusterId: 'ST-2/2013',
+          query: { type: 'oib', value: '66124057408' },
+          coverage: { analyzed: 5, total: 5 },
+          flows: { count: 100, truncated: true, entries: [{ id: 'slim-1', kind: 'amount', valueEur: 123 }] },
+        },
+      },
+    });
+
+    const regenerate = jest.fn().mockImplementation(async (pkg) => ({
+      generationMode: 'llm',
+      findings: [{ text: 'AI nalaz' }],
+      timeline: [],
+      conflicts: [],
+      meta: { creditorDigest: pkg.creditorDigest },
+    }));
+    const app = makeApp(store, regenerate);
+
+    const res = await request(app).post(`/api/analysis/runs/${run.id}/report`);
+
+    expect(res.status).toBe(200);
+    expect(regenerate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        creditorDigest: expect.objectContaining({
+          topCreditors: expect.arrayContaining([
+            expect.objectContaining({
+              creditor: 'ADRIS GRUPA d.d., Rovinj',
+              oib: '82023167977',
+              totalEur: 27682562.91,
+            }),
+          ]),
+        }),
+      }),
+      expect.any(Object),
+    );
+    expect(res.body.run.result_json.creditorDigest.topCreditors[0]).toEqual(
+      expect.objectContaining({
+        creditor: 'ADRIS GRUPA d.d., Rovinj',
+        totalEur: 27682562.91,
+      }),
+    );
+  });
 });

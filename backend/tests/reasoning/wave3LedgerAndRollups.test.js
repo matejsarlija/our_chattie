@@ -7,7 +7,8 @@ const { reconcileFlows } = require('../../court-analysis/reasoning/ledger/reconc
 const { reconcileTrazbinaLifecycle } = require('../../court-analysis/reasoning/ledger/propertyFlow');
 const { normalizePaymentRank } = require('../../court-analysis/reasoning/ledger/paymentRank');
 const { attachAnalysesToEvidencePackage } = require('../../court-analysis/reasoning/ledger/evidencePackage');
-const { buildCreditorDigest } = require('../../court-analysis/reasoning/synthesis/synthesisInputBuilder');
+const { buildCreditorDigest, buildSynthesisInput } = require('../../court-analysis/reasoning/synthesis/synthesisInputBuilder');
+const { buildFallbackReport } = require('../../court-analysis/reasoning/synthesis/fallbackReportBuilder');
 const { resolveFactRetrievalChunkIds } = require('../../court-analysis/reasoning/retrieval/factChunkResolver');
 
 describe('Wave 3 (Phase 2): Supersession Graph, FactLedger, Deduping & Rollups', () => {
@@ -377,5 +378,71 @@ describe('Wave 3 (Phase 2): Supersession Graph, FactLedger, Deduping & Rollups',
         const digest = buildCreditorDigest(pkg);
         expect(digest.topCreditors).toHaveLength(1);
         expect(digest.topCreditors[0].totalEur).toBe(1126450.92);
+
+        // Phase 2 & deterministic fallback must populate creditorDigest directly ($0)
+        expect(pkg.creditorDigest?.topCreditors).toHaveLength(1);
+        expect(pkg.creditorDigest.topCreditors[0].totalEur).toBe(1126450.92);
+        const fallback = buildFallbackReport(pkg, { fallbackReason: 'provider-credits-exhausted' });
+        expect(fallback.meta?.creditorDigest?.topCreditors).toHaveLength(1);
+        expect(fallback.meta.creditorDigest.topCreditors[0].totalEur).toBe(1126450.92);
+    });
+
+    test('buildCreditorDigest falls back to factLedger when flows are truncated and upgrades role-only canonical names via aliases', () => {
+        const pkgWithTruncatedFlows = {
+            query: { type: 'oib', value: '66124057408' },
+            canonicalParties: [
+                {
+                    partyId: 'oib:82023167977',
+                    canonicalName: 'Primatelj tražbina / Cesionar',
+                    oib: '82023167977',
+                    aliases: ['Primatelj tražbina / Cesionar', 'ADRIS GRUPA d.d., Rovinj'],
+                },
+            ],
+            flows: {
+                truncated: true,
+                entries: [
+                    { id: 'slim-1', kind: 'amount', valueEur: 500000, docId: 'doc-1' },
+                ],
+            },
+            factLedger: [
+                {
+                    id: 'fact-1',
+                    kind: 'amount',
+                    description: 'Utvrđena tražbina',
+                    valueEur: 27682562.91,
+                    currency: 'EUR',
+                    amountRole: 'line_item',
+                    isplatniRed: 'II. viši isplatni red',
+                    canonicalPartyId: 'oib:82023167977',
+                    docId: 'doc-1',
+                    raw: {
+                        parties: {
+                            recipientCanonicalPartyId: 'oib:82023167977',
+                            recipientOib: '82023167977',
+                        },
+                    },
+                },
+            ],
+            sourceDocuments: [{ docId: 'doc-1', docLane: 'creditor_schedule' }],
+            supersessionGraph: {
+                activeFrontierDocIds: ['doc-1'],
+                documents: [{ docId: 'doc-1', trackKey: 'zavrsna|II_visi_red|none|all' }],
+            },
+        };
+
+        const digest = buildCreditorDigest(pkgWithTruncatedFlows);
+        expect(digest.topCreditors).toHaveLength(1);
+        expect(digest.topCreditors[0].creditor).toBe('ADRIS GRUPA d.d., Rovinj');
+        expect(digest.topCreditors[0].totalEur).toBe(27682562.91);
+
+        // buildSynthesisInput preserves pre-populated creditorDigest if flows were slimmed without factLedger
+        const prePopulatedPkg = {
+            ...pkgWithTruncatedFlows,
+            factLedger: [],
+            creditorDigest: digest,
+        };
+        const synInput = buildSynthesisInput(prePopulatedPkg, { results: [], queries: [] });
+        expect(synInput.creditorDigest.topCreditors).toHaveLength(1);
+        expect(synInput.creditorDigest.topCreditors[0].creditor).toBe('ADRIS GRUPA d.d., Rovinj');
     });
 });

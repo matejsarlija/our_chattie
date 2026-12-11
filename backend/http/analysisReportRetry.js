@@ -1,15 +1,8 @@
 const { friendlyAnalysisErrorMessage } = require('./friendlyAnalysisError');
 const { createCreditExhaustedLatch } = require('../llm/creditLatch');
 const { createUsageTracker, buildEnrichedTokenUsage } = require('../llm/usage');
-
-function hasCreditorDigestData(digest) {
-  return Boolean(
-    digest
-    && typeof digest === 'object'
-    && ((Array.isArray(digest.byIsplatniRed) && digest.byIsplatniRed.length > 0)
-      || (Array.isArray(digest.topCreditors) && digest.topCreditors.length > 0)),
-  );
-}
+const { hasCreditorDigestData, hydrateCreditorDigestFromStore } = require('../court-analysis/reasoning/ledger/creditorDigest');
+const { mapCreditorDigest } = require('./courtAnalysisPayload');
 
 function parseStoredResultJson(run) {
   const raw = run?.result_json ?? run?.resultJson ?? null;
@@ -74,8 +67,10 @@ function createAnalysisReportRetryHandler({ store, regenerate, composeNarrative 
     }
 
     let hydratedPackage = evidencePackage;
-    if (!hydratedPackage.creditorDigest && stored?.creditorDigest) {
+    if (!hasCreditorDigestData(hydratedPackage.creditorDigest) && hasCreditorDigestData(stored?.creditorDigest)) {
       hydratedPackage = { ...hydratedPackage, creditorDigest: stored.creditorDigest };
+    } else if (!hasCreditorDigestData(hydratedPackage.creditorDigest) && hasCreditorDigestData(stored?.report?.meta?.creditorDigest)) {
+      hydratedPackage = { ...hydratedPackage, creditorDigest: stored.report.meta.creditorDigest };
     }
     if (!Array.isArray(evidencePackage.factLedger) && typeof store.listRunFacts === 'function') {
       try {
@@ -85,6 +80,20 @@ function createAnalysisReportRetryHandler({ store, regenerate, composeNarrative 
         }
       } catch {
         // Non-fatal: continue with stored evidencePackage
+      }
+    }
+    if (!hasCreditorDigestData(hydratedPackage.creditorDigest)) {
+      try {
+        const rebuiltDigest = hydrateCreditorDigestFromStore({
+          store,
+          runId: run.id,
+          evidencePackage: hydratedPackage,
+        });
+        if (hasCreditorDigestData(rebuiltDigest)) {
+          hydratedPackage = { ...hydratedPackage, creditorDigest: rebuiltDigest };
+        }
+      } catch {
+        // Non-fatal: continue without rebuilt creditorDigest
       }
     }
 
@@ -99,8 +108,12 @@ function createAnalysisReportRetryHandler({ store, regenerate, composeNarrative 
       });
       const narrative = compose(report);
       const nextCreditorDigest = hasCreditorDigestData(report?.meta?.creditorDigest)
-        ? report.meta.creditorDigest
-        : (stored?.creditorDigest || report?.meta?.creditorDigest || null);
+        ? mapCreditorDigest(report.meta.creditorDigest)
+        : (hasCreditorDigestData(stored?.creditorDigest)
+            ? stored.creditorDigest
+            : (hasCreditorDigestData(hydratedPackage.creditorDigest)
+                ? mapCreditorDigest(hydratedPackage.creditorDigest)
+                : (stored?.creditorDigest || report?.meta?.creditorDigest || null)));
       const prevScorecard = run?.scorecard && typeof run.scorecard === 'object' ? run.scorecard : {};
       const nextScorecard = {
         ...prevScorecard,

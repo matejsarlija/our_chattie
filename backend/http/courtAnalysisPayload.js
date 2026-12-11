@@ -93,10 +93,15 @@ function slimFlowEntryForArtifact(entry) {
         amountEur: entry.amountEur ?? null,
         date: entry.date ?? null,
         direction: entry.direction ?? null,
+        amountRole: entry.amountRole ?? null,
         eventType: entry.eventType ?? null,
         valueRole: entry.valueRole ?? null,
         payerName: entry.payerName ?? null,
+        payerOib: entry.payerOib ?? null,
+        payerCanonicalPartyId: entry.payerCanonicalPartyId ?? null,
         recipientName: entry.recipientName ?? null,
+        recipientOib: entry.recipientOib ?? null,
+        recipientCanonicalPartyId: entry.recipientCanonicalPartyId ?? null,
         transferor: entry.transferor ?? null,
         transferee: entry.transferee ?? null,
         isplatniRed: entry.isplatniRed ?? null,
@@ -384,6 +389,7 @@ function mapClusterEvidencePackage(pkg) {
                 entryDate: doc.entryDate ?? null,
                 pageCount: doc.pageCount ?? null,
                 docClass: doc.docClass ?? null,
+                docLane: doc.docLane ?? null,
                 reasonCode: doc.reasonCode ?? null,
             }));
     }
@@ -483,5 +489,6 @@ function buildCourtAnalysisPayload(finalResult) {
 module.exports = {
     buildCourtAnalysisPayload,
     mapClusterEvidencePackage,
+    mapCreditorDigest,
     mapReportForArtifact,
 };

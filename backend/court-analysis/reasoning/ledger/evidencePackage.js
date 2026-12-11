@@ -6,6 +6,7 @@ const { countGroundedClaims } = require('./grounding');
 const { classifyFileFailureDetailed } = require('../../../http/friendlyAnalysisError');
 const { buildFactLedger, dedupeLedgerRows } = require('./factLedger');
 const { normalizePaymentRank } = require('./paymentRank');
+const { buildCreditorDigest } = require('./creditorDigest');
 const {
     buildCanonicalParties,
     tokenSortSimilarity,
@@ -715,6 +716,7 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         entryTitle: item.entryTitle || null,
         pageCount: item.pageCount ?? item.extraction?.pages ?? null,
         docClass: item.docClass || null,
+        docLane: item.docLane || null,
         ocrEngine: item.ocrEngine || item.extraction?.ocrEngine || null,
         fromCache: Boolean(item.fromCache),
         adminFastPath: Boolean(item.adminFastPath),
@@ -755,10 +757,21 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
             trackKey, docId, activeDocIds, amountRowCount: snapshot.amounts.length, propertyRowCount: snapshot.propertyFlow.length,
         })),
     };
+    const creditorDigest = buildCreditorDigest({
+        ...pkg,
+        sourceDocuments,
+        canonicalParties: partyRegistry.parties,
+        analyses,
+        factLedger,
+        flows,
+        supersessionGraph,
+        reconciliation,
+    });
     const enriched = {
         ...pkg,
         sourceDocuments,
         canonicalParties: partyRegistry.parties,
+        creditorDigest,
         analyses,
         factLedger,
         chunks,
