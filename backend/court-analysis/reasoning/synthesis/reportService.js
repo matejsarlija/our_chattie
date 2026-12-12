@@ -1,5 +1,6 @@
 const { synthesizeReport } = require('./synthesizer');
 const { verifyReport } = require('./verifier');
+const { hydrateRiskProvenance } = require('./cloysterInvestigator');
 const { retrieveEvidence } = require('../retrieval/retriever');
 const { annotateFindingsWithRetrieval } = require('../retrieval/findingProvenance');
 const { buildScopeContract } = require('../ledger/scopeContract');
@@ -80,13 +81,19 @@ async function generateClusterReport(clusterEvidencePackage, options = {}) {
         message: 'Provjeravam nalaze prema dokazima...'
     });
 
-    const verifiedReport = await verifyReport(report, reasoningEvidence, {
+    const verifiedReportRaw = await verifyReport(report, reasoningEvidence, {
         tracker: options.tracker,
         onUsage: options.onUsage,
         signal: options.signal,
         sqliteStore: options.analysisStore || null,
         creditLatch: options.creditLatch || null,
         taskRouter: options.taskRouter,
+        runId,
+    });
+    // #20 — also covers the deterministic-fallback path: hydrate chunkId/docId
+    // onto conflicts[]/openQuestions[] after verification (idempotent).
+    const verifiedReport = hydrateRiskProvenance(verifiedReportRaw, {
+        sqliteStore: options.analysisStore || null,
         runId,
     });
     logger.info('reportService.verify', 'Report verification result', {

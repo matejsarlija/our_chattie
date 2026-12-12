@@ -494,4 +494,154 @@ describe('buildCourtAnalysisPayload', () => {
         expect(payload.clusterEvidencePackage.supersessionGraph.activeFrontierDocIds).toHaveLength(60);
         expect(payload.clusterEvidencePackage.reconciliation.conflicts[0].sources[0].raw).toBeUndefined();
     });
+
+    // #19 — truncated filings (e.g. 115p kerum.pdf OCR page-cap) must survive
+    // the coverage/catalog slices, expose truncatedCount/truncatedFiles, and
+    // keep docLane/entryTitle while staying well under the 250 KB target.
+    test('prioritizes truncated/failed docs in slices, surfaces truncatedCount, preserves docLane/entryTitle < 250 KB', () => {
+        const coverage = {
+            analyzed: 790,
+            failed: 3,
+            partial: 134,
+            skippedNoise: 5,
+            total: 798,
+            coverageRatio: 0.99,
+            partialFiles: [
+                // routine partial entries first in source order — they must NOT
+                // crowd out the truncated filing when the slice caps at 25
+                ...Array.from({ length: 130 }, (_, i) => ({
+                    fileName: `partial-routine-${i}.pdf`,
+                    docId: `doc-partial-${i}`,
+                    degraded: true,
+                    reasonCode: 'chunk-failures',
+                    entryTitle: `Podnesak ${i}`,
+                    docLane: 'contract_or_substantive_filing',
+                    pageCount: 3,
+                })),
+                {
+                    fileName: 'kerum.pdf',
+                    docId: 'doc-kerum-115p',
+                    truncated: true,
+                    degraded: true,
+                    reasonCode: 'ocr-page-cap',
+                    pageCount: 115,
+                    entryTitle: 'Stečajni postupak nad KERUM d.o.o. u stečaju — rješenje',
+                    entryDate: '2026-01-15',
+                    entryDisplayId: '998877',
+                    docLane: 'court_ruling',
+                    skippedPageRanges: [{ from: 41, to: 95 }],
+                },
+                ...Array.from({ length: 3 }, (_, i) => ({
+                    fileName: `truncated-extra-${i}.pdf`,
+                    docId: `doc-trunc-${i}`,
+                    truncated: true,
+                    degraded: true,
+                    pageCount: 80 + i,
+                })),
+            ],
+            failedFiles: Array.from({ length: 3 }, (_, i) => ({
+                fileName: `failed-${i}.pdf`,
+                docId: `doc-failed-${i}`,
+                code: 'download-failed',
+                reason: 'HTTP 503',
+                entryTitle: `Prilog ${i}`,
+                docLane: 'noise_attachment',
+            })),
+            gaps: Array.from({ length: 134 }, (_, i) => `Djelomična analiza: file ${i}`),
+        };
+        const payload = buildCourtAnalysisPayload({
+            processedCases: [],
+            clusterEvidencePackage: {
+                coverage,
+                sourceDocuments: Array.from({ length: 798 }, (_, i) => ({
+                    docId: `doc-${i}`,
+                    fileName: `doc-${i}.pdf`,
+                    sourceEntryIndex: i,
+                    entryDisplayId: String(1000 + i),
+                    entryDate: '2026-01-10',
+                    entryTitle: `Objava ${i} — Podnesak`,
+                    pageCount: 2,
+                    docClass: 'digital_text',
+                    docLane: 'contract_or_substantive_filing',
+                    reasonCode: null,
+                })).map((doc, i) => (i === 500
+                    ? { ...doc, docId: 'doc-kerum-115p', fileName: 'kerum.pdf', pageCount: 115, docLane: 'court_ruling', entryTitle: 'Stečaj KERUM — rješenje' }
+                    : doc)),
+                entries: Array.from({ length: 346 }, (_, i) => ({ index: i, title: `Objava ${i}`, caseNumber: '4 St-2/2013' })),
+                documentLinks: Array.from({ length: 798 }, (_, i) => ({ id: `link-${i}`, url: `https://example.test/${i}`, text: `link ${i}` })),
+            },
+            report: { findings: [], conflicts: [], openQuestions: [] },
+        });
+
+        const bytes = Buffer.byteLength(JSON.stringify(payload));
+        expect(bytes).toBeLessThan(250 * 1024);
+
+        const slimCoverage = payload.clusterEvidencePackage.coverage;
+        expect(slimCoverage.truncatedCount).toBe(4);
+        expect(slimCoverage.partialFilesTotal).toBe(134);
+        expect(slimCoverage.partialFiles).toHaveLength(25);
+        // truncated filings are sorted ahead of routine partial entries
+        expect(slimCoverage.partialFiles[0]).toMatchObject({
+            fileName: 'kerum.pdf',
+            docId: 'doc-kerum-115p',
+            truncated: true,
+            pageCount: 115,
+            docLane: 'court_ruling',
+        });
+        expect(slimCoverage.partialFiles[0].entryTitle).toContain('KERUM');
+        expect(slimCoverage.partialFiles[0].entryDate).toBe('2026-01-15');
+        // all 4 truncated filings fit ahead of the 21 routine partial entries
+        expect(slimCoverage.partialFiles.slice(0, 4).every((f) => f.truncated === true)).toBe(true);
+        expect(slimCoverage.partialFiles.slice(4).every((f) => f.truncated === false)).toBe(true);
+        expect(slimCoverage.truncatedFiles).toHaveLength(4);
+        expect(slimCoverage.truncatedFiles[0].docId).toBe('doc-kerum-115p');
+        // failed files keep their own slim shape, distinct from truncated
+        expect(slimCoverage.failedFiles[0]).toMatchObject({ code: 'download-failed', docLane: 'noise_attachment' });
+        expect(slimCoverage.failedFiles[0].truncated).toBeUndefined();
+
+        // sourceDocuments slice keeps the truncated doc ahead of routine ones
+        expect(payload.clusterEvidencePackage.sourceDocumentsCount).toBe(798);
+        expect(payload.clusterEvidencePackage.sourceDocuments).toHaveLength(60);
+        const kerum = payload.clusterEvidencePackage.sourceDocuments.find((d) => d.docId === 'doc-kerum-115p');
+        expect(kerum).toMatchObject({
+            fileName: 'kerum.pdf',
+            truncated: true,
+            degraded: true,
+            docLane: 'court_ruling',
+            pageCount: 115,
+        });
+        expect(kerum.entryTitle).toBe('Stečaj KERUM — rješenje');
+        expect(payload.clusterEvidencePackage.sourceDocuments[0].docId).toBe('doc-kerum-115p');
+    });
+
+    // #20 — hydrated provenance on conflicts survives the artifact slim.
+    test('keeps hydrated chunkId/docId/sourcePages on slimmed conflicts and object openQuestions', () => {
+        const payload = buildCourtAnalysisPayload({
+            processedCases: [],
+            report: {
+                findings: [],
+                conflicts: [{
+                    finding: 'Različiti iznosi za istu namjenu.',
+                    reason: 'Dva dokumenta navode različite iznose.',
+                    sources: ['link-1'],
+                    source: 'reconciliation',
+                    kind: 'arithmetic',
+                    chunkId: 'chunk-abc123',
+                    docId: 'doc-kerum-115p',
+                    fileName: 'kerum.pdf',
+                    sourcePages: [41, 42, 43],
+                    citations: [{ chunkId: 'chunk-abc123', docId: 'doc-kerum-115p', text: '...' }],
+                }],
+                openQuestions: [{ text: 'Je li odluka pravomoćna?', chunkId: 'chunk-q1', docId: 'doc-r1', sourcePages: [3] }],
+            },
+        });
+        expect(payload.report.conflicts[0]).toMatchObject({
+            chunkId: 'chunk-abc123',
+            docId: 'doc-kerum-115p',
+            fileName: 'kerum.pdf',
+            sourcePages: [41, 42, 43],
+        });
+        expect(payload.report.conflicts[0].citations[0].chunkId).toBe('chunk-abc123');
+        expect(payload.report.openQuestions[0]).toMatchObject({ chunkId: 'chunk-q1', docId: 'doc-r1' });
+    });
 });

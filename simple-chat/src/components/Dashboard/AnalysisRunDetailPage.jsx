@@ -524,7 +524,6 @@ export default function AnalysisRunDetailPage() {
 
                   <AnalysisReportAnnex
                     findings={findings}
-                    timeline={reportTimeline}
                     hasStructuredReport={Boolean(report)}
                     onOpenEvidence={evidenceDrawer.openEvidence}
                   />

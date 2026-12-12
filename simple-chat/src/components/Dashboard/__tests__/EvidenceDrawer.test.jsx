@@ -180,4 +180,82 @@ describe('EvidenceDrawer', () => {
     });
     expect(screen.getByText(/Sačuvani citat/)).toBeInTheDocument();
   });
+
+  // #22 — page badges render cleanly for single and multi-page spans.
+  test('renders "str. X" badge for a single page and highlights the span from sourceStartIndex/sourceEndIndex', () => {
+    const text = 'Utvrđuje se iznos od 10.000,00 EUR za vjerovnika.';
+    const quote = 'iznos od 10.000,00 EUR';
+    const start = text.indexOf(quote);
+    render(
+      <EvidenceDrawer
+        isOpen
+        onClose={vi.fn()}
+        activeContext={{ chunkId: 'c-span', sourceStartIndex: start, sourceEndIndex: start + quote.length }}
+        chunk={{ id: 'c-span', fileName: 'Diobeni popis.pdf', pageNumbers: [7], text }}
+      />,
+    );
+    expect(screen.getByText(/str\. 7/)).toBeInTheDocument();
+    const mark = screen.getByText(quote);
+    expect(mark.tagName).toBe('MARK');
+    // a located span means no ungrounded note
+    expect(screen.queryByTestId('evidence-span-status')).not.toBeInTheDocument();
+  });
+
+  test('renders "str. X–Y" badge for multi-page spans', () => {
+    render(
+      <EvidenceDrawer
+        isOpen
+        onClose={vi.fn()}
+        activeContext={{ chunkId: 'c-multi', quote: 'diobi popisa' }}
+        chunk={{ id: 'c-multi', fileName: 'Rjesenje.pdf', pageNumbers: [3, 4, 5], text: 'Cijeli tekst rješenja o diobi popisa dokumenta.' }}
+      />,
+    );
+    expect(screen.getByText(/str\. 3–5/)).toBeInTheDocument();
+    expect(screen.getByText('diobi popisa').tagName).toBe('MARK');
+  });
+
+  // #22 — calm, explicit ungrounded state when the quote cannot be located.
+  test('shows ungrounded-span note and no highlight when the quote is not found in the chunk text', () => {
+    render(
+      <EvidenceDrawer
+        isOpen
+        onClose={vi.fn()}
+        activeContext={{ chunkId: 'c-miss', quote: 'potpuno odsutni tekst' }}
+        chunk={{ id: 'c-miss', fileName: 'Podnesak.pdf', pageNumbers: [2], text: 'Ovaj isječak ne sadrži traženi navod uopće.' }}
+      />,
+    );
+    const status = screen.getByTestId('evidence-span-status');
+    expect(status).toHaveAttribute('role', 'note');
+    expect(status).toHaveTextContent(/Navod nije pronađen u tekstu isječka/);
+    expect(document.querySelector('mark')).toBeNull();
+    // the saved quote is still shown verbatim above the text
+    expect(screen.getByText(/potpuno odsutni tekst/)).toBeInTheDocument();
+  });
+
+  // #22 — missing chunk pointer (no chunkId/sourceChunkId) gets its own note.
+  test('shows missing-chunkId note when neither chunkId nor sourceChunkId is present', () => {
+    render(
+      <EvidenceDrawer
+        isOpen
+        onClose={vi.fn()}
+        activeContext={{ fileName: 'Legacy.pdf' }}
+        chunk={{ id: 'fallback-chunk', fileName: 'Legacy.pdf', text: 'Tekst dohvaćen po dokumentu bez chunkId pokazivača.' }}
+      />,
+    );
+    expect(screen.getByTestId('evidence-span-status')).toHaveTextContent(/nedostaje chunkId/);
+    expect(screen.queryByText(/str\./)).not.toBeInTheDocument();
+  });
+
+  test('shows missing-chunkId note in the empty-chunk state as well', () => {
+    render(
+      <EvidenceDrawer
+        isOpen
+        onClose={vi.fn()}
+        activeContext={{ fileName: 'Legacy.pdf', quote: 'navod' }}
+        chunk={null}
+      />,
+    );
+    expect(screen.getByText('Tekst isječka nije dostupan.')).toBeInTheDocument();
+    expect(screen.getByTestId('evidence-span-status')).toHaveTextContent(/nedostaje chunkId/);
+  });
 });

@@ -63,11 +63,11 @@ function FindingsSection({ findings, showEmpty, onOpenEvidence }) {
 }
 
 /**
- * Findings annex - ONE owner for findings.
+ * Findings annex - ONE owner for structured findings. The timeline belongs to
+ * Tab 4 (CaseTimeline), so no `timeline` prop is accepted here.
  */
 export default function AnalysisReportAnnex({
   findings,
-  timeline: _unusedTimeline,
   hasStructuredReport = false,
   onOpenEvidence,
 }) {

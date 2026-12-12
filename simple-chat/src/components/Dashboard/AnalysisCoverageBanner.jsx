@@ -38,6 +38,14 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
   const totalClaims = Number.isFinite(coverage.totalClaims) ? coverage.totalClaims : null;
   const showGrounding = grounded !== null && totalClaims !== null && totalClaims > 0;
 
+  // #19 — truncated filings (e.g. OCR page-cap on 115p PDFs) are reported
+  // separately from failed files so a partial extraction never reads as a
+  // hard failure, and the total is shown even when the list itself is capped.
+  const partialFilesAll = Array.isArray(coverage.partialFiles) ? coverage.partialFiles : [];
+  const truncatedCount = Number.isFinite(coverage.truncatedCount)
+    ? coverage.truncatedCount
+    : partialFilesAll.filter((file) => file?.truncated === true).length;
+
   const ratio = formatRatio(coverage.coverageRatio)
     ?? (total && analyzed !== null ? formatRatio(analyzed / total) : null);
 
@@ -59,6 +67,9 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
             {skippedNoise ? ` · ${skippedNoise} preskočeno priloga` : ''}
             {failed ? ` · ${failed} nije uspjelo` : ''}
             {partial ? ` · ${partial} djelomično obrađeno` : ''}
+            {truncatedCount > 0 ? (
+              <span data-testid="truncated-count"> · {truncatedCount} skraćeno (nedostaju stranice)</span>
+            ) : null}
           </p>
         </div>
         {showGrounding ? (
@@ -116,17 +127,29 @@ export default function AnalysisCoverageBanner({ coverage, status }) {
           <ul className="mt-2 space-y-1 border-l-2 border-line pl-3">
             {partialFiles.map((file, index) => {
               const chunks = file.analysisChunks;
-              const detail = file.degraded && chunks
+              const isTruncated = file.truncated === true || file.extraction?.truncated === true;
+              const pages = Number.isFinite(file.pageCount)
+                ? file.pageCount
+                : Number.isFinite(file.extraction?.pages) ? file.extraction.pages : null;
+              const detail = file.degraded && chunks && !isTruncated
                 ? `${chunks.completed ?? 0}/${chunks.total ?? '?'} odlomaka analizirano`
-                : file.extraction?.truncated
-                  ? `izdvajanje teksta skraćeno${file.extraction.pages ? ` nakon ${file.extraction.pages} stranica` : ''}`
+                : isTruncated
+                  ? `izdvajanje teksta skraćeno${pages ? ` (${pages} str.)` : ''}`
                   : 'izdvajanje teksta nije potpuno';
               return (
                 <li key={file.docId || `${file.fileName || 'partial'}-${index}`} className="text-xs text-ink-muted">
                   <span className="font-medium text-ink">{file.fileName}</span>
-                  {(file.entryDate || file.entryDisplayId) && (
+                  {isTruncated ? (
+                    <span
+                      className="ml-1.5 rounded border border-line-control px-1 py-px text-[10px] font-medium text-ink-muted"
+                      data-testid="truncated-badge"
+                    >
+                      skraćeno
+                    </span>
+                  ) : null}
+                  {(file.entryDate || file.entryDisplayId || file.entryTitle) && (
                     <span className="ml-1.5 text-[11px] text-ink-muted">
-                      ({[file.entryDate, file.entryDisplayId].filter(Boolean).join(' · ')})
+                      ({[file.entryDate, file.entryDisplayId, file.entryTitle].filter(Boolean).join(' · ')})
                     </span>
                   )} — {detail}
                 </li>

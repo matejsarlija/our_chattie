@@ -73,6 +73,15 @@ export default function EvidenceDrawer({
     [chunk?.text, activeContext],
   );
   const markRef = useRef(null);
+  // #22 — when no source chunk pointer exists, or the quote span cannot be
+  // located, say so explicitly instead of leaving the user to wonder why no
+  // highlight appeared.
+  const missingChunkRef = !activeContext?.chunkId && !activeContext?.sourceChunkId;
+  const spanStatusText = !range
+    ? (missingChunkRef
+      ? 'Izvorni isječak nije povezan s ovom tvrdnjom (nedostaje chunkId) — prikazan je cijeli isječak.'
+      : 'Navod nije pronađen u tekstu isječka — prikazan je cijeli isječak bez isticanja.')
+    : null;
 
   useEffect(() => {
     if (!isOpen || !range || !markRef.current) return;
@@ -123,6 +132,11 @@ export default function EvidenceDrawer({
                 </blockquote>
               </div>
             ) : null}
+            {spanStatusText ? (
+              <p className="text-xs text-ink-muted" role="note" data-testid="evidence-span-status">
+                {spanStatusText}
+              </p>
+            ) : null}
             <div className="rounded-lg border border-line bg-surface-muted/45 p-4">
               <p className="eyebrow mb-2">Izvorni tekst isječka</p>
               <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-ink">
@@ -144,7 +158,14 @@ export default function EvidenceDrawer({
             </div>
           </div>
         ) : (
-          <p className="text-sm text-ink-muted">Tekst isječka nije dostupan.</p>
+          <div className="space-y-2">
+            <p className="text-sm text-ink-muted">Tekst isječka nije dostupan.</p>
+            {missingChunkRef ? (
+              <p className="text-xs text-ink-muted" role="note" data-testid="evidence-span-status">
+                Isječak nije povezan s ovom tvrdnjom (nedostaje chunkId).
+              </p>
+            ) : null}
+          </div>
         )}
 
         {externalUrl ? (

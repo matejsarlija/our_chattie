@@ -105,4 +105,53 @@ describe('AnalysisRiskList', () => {
       expect.stringMatching(/1\.205\.850,44/),
     ]));
   });
+
+  // #20 — clickable provenance when a real chunk pointer exists.
+  test('renders "Prikaži u kontekstu" and passes chunkId/docId/pages when chunkId exists', () => {
+    const onOpenEvidence = vi.fn();
+    render(<AnalysisRiskList
+      conflicts={[conflict({ finding: 'Sukob s pokazivačem.', chunkId: 'chunk-9', docId: 'doc-9', sourcePages: [4, 5] })]}
+      openQuestions={[]}
+      onOpenEvidence={onOpenEvidence}
+    />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prikaži u kontekstu' }));
+    expect(onOpenEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      chunkId: 'chunk-9',
+      docId: 'doc-9',
+      pageNumbers: [4, 5],
+    }));
+  });
+
+  test('falls back to citations[] for the provenance link and ignores placeholder ids', () => {
+    const onOpenEvidence = vi.fn();
+    render(<AnalysisRiskList
+      conflicts={[
+        conflict({
+          finding: 'Sukob putem citata.',
+          citations: [{ chunkId: 'none' }, { chunkId: 'chunk-cit-1', docId: 'doc-cit', sourcePages: [2] }],
+        }),
+      ]}
+      openQuestions={[]}
+      onOpenEvidence={onOpenEvidence}
+    />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prikaži u kontekstu' }));
+    expect(onOpenEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      chunkId: 'chunk-cit-1',
+      docId: 'doc-cit',
+      pageNumbers: [2],
+    }));
+  });
+
+  test('shows a calm accessible missing-source note when no provenance exists', () => {
+    render(<AnalysisRiskList
+      conflicts={[conflict({ finding: 'Stavka bez izvora.' })]}
+      openQuestions={[question({ text: 'Pitanje bez izvora.' })]}
+      onOpenEvidence={vi.fn()}
+    />);
+    const notes = screen.getAllByTestId('risk-missing-source');
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toHaveAttribute('role', 'note');
+    expect(notes[0]).toHaveTextContent('Isječak izvora nije dostupan za ovu stavku.');
+    expect(screen.queryByRole('button', { name: 'Prikaži u kontekstu' })).not.toBeInTheDocument();
+  });
 });

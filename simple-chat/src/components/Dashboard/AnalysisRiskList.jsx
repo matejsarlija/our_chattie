@@ -39,6 +39,39 @@ function sourceIds(item) {
     : [];
 }
 
+// #20 — a risk item is clickable when it carries a real chunk pointer either
+// directly (chunkId/sourceChunkId) or via a hydrated citations[] entry.
+// Placeholder ids ("none") never count as provenance.
+function provenancePointer(item) {
+  const direct = [item?.chunkId, item?.sourceChunkId]
+    .find((value) => typeof value === 'string' && value.trim() && !/^(?:none|null|n\/a|unknown|-|undefined)$/i.test(value.trim()));
+  if (direct) {
+    return {
+      chunkId: direct.trim(),
+      docId: item?.docId || null,
+      fileName: item?.fileName || null,
+      pageNumbers: Array.isArray(item?.sourcePages) && item.sourcePages.length > 0 ? item.sourcePages : null,
+    };
+  }
+  if (Array.isArray(item?.citations)) {
+    const citation = item.citations.find((c) => c && typeof c === 'object' && (
+      (typeof c.chunkId === 'string' && c.chunkId.trim() && !/^(?:none|null|n\/a|unknown|-|undefined)$/i.test(c.chunkId.trim()))
+      || (typeof c.sourceChunkId === 'string' && c.sourceChunkId.trim() && !/^(?:none|null|n\/a|unknown|-|undefined)$/i.test(c.sourceChunkId.trim()))
+    ));
+    if (citation) {
+      return {
+        chunkId: (citation.chunkId || citation.sourceChunkId).trim(),
+        docId: citation.docId || item?.docId || null,
+        fileName: citation.fileName || item?.fileName || null,
+        pageNumbers: Array.isArray(citation.sourcePages) && citation.sourcePages.length > 0
+          ? citation.sourcePages
+          : (Array.isArray(citation.pageNumbers) && citation.pageNumbers.length > 0 ? citation.pageNumbers : null),
+      };
+    }
+  }
+  return null;
+}
+
 
 function kindLabel(item) {
   if (item && typeof item === 'object' && typeof item.kind === 'string' && KIND_LABELS[item.kind]) {
@@ -124,6 +157,7 @@ export default function AnalysisRiskList({
         {visible.map((wrapped) => {
           const ids = sourceIds(wrapped.item);
           const documents = ids.map((id) => sourceDocumentsById.get(id)).filter(Boolean);
+          const pointer = provenancePointer(wrapped.item);
           return (
             <li
               key={`risk-${wrapped.list}-${wrapped.index}`}
@@ -137,15 +171,15 @@ export default function AnalysisRiskList({
               <AmountChips item={wrapped.item} />
               <div className="mt-2 text-xs text-ink-muted">
                 <p><span className="font-medium text-ink">Porijeklo u izvještaju:</span> {sourceLabel(wrapped.item)}</p>
-                {onOpenEvidence && (wrapped.item?.chunkId || wrapped.item?.sourceChunkId) ? (
+                {onOpenEvidence && pointer ? (
                   <button
                     type="button"
                     onClick={() => onOpenEvidence({
-                      chunkId: wrapped.item.chunkId || wrapped.item.sourceChunkId,
-                      docId: wrapped.item.docId,
+                      chunkId: pointer.chunkId,
+                      docId: pointer.docId,
                       quote: wrapped.item.quote || wrapped.text,
-                      fileName: documents[0]?.fileName || wrapped.item.fileName,
-                      pageNumbers: wrapped.item.sourcePages,
+                      fileName: documents[0]?.fileName || pointer.fileName || wrapped.item.fileName,
+                      pageNumbers: pointer.pageNumbers || wrapped.item.sourcePages,
                       url: documents[0]?.url,
                     })}
                     className="mt-1 text-xs font-medium text-accent hover:underline"
@@ -154,7 +188,11 @@ export default function AnalysisRiskList({
                   </button>
                 ) : null}
                 {ids.length === 0 ? (
-                  <p className="mt-1">Poveznica na izvorni dokument nije spremljena uz ovu stavku.</p>
+                  <p className="mt-1" role="note" data-testid="risk-missing-source">
+                    {pointer
+                      ? 'Poveznica na izvorni dokument nije spremljena uz ovu stavku.'
+                      : 'Isječak izvora nije dostupan za ovu stavku.'}
+                  </p>
                 ) : documents.length > 0 ? (
                   <div className="mt-1">
                     <span className="font-medium text-ink">Izvorni dokumenti:</span>

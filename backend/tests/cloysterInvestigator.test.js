@@ -519,4 +519,104 @@ describe('Cloyster Investigator [R382-017]', () => {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    // #20 — conflicts[] and openQuestions[] gain chunkId/docId provenance via
+    // FTS5 searchRunChunks; placeholder "none" ids are stripped, not trusted.
+    test('hydrates chunkId/docId onto report.conflicts[] and openQuestions[] via FTS5, rejecting placeholders', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloyster-risk-prov-'));
+        const sqliteStore = createSqliteStore({ dbPath: path.join(tmpDir, 'risk.db') });
+        try {
+            const run = await sqliteStore.createAnalysisRun({ queryType: 'oib', queryValue: '66124057408' });
+            sqliteStore.insertRunChunks({
+                runId: run.id,
+                chunks: [{
+                    chunkId: 'chunk-borik-sale',
+                    docId: 'doc-borik-1',
+                    fileName: 'Izvješće o unovčenju Borik.pdf',
+                    caseNumber: 'St-2/2013',
+                    pageNumbers: [4],
+                    startIndex: 0,
+                    endIndex: 110,
+                    text: 'Unovčenje nekretnine Robna kuća Borik u Zadru ostvarilo je 7.650.840,77 EUR uz založno pravo B2 Kapitala.',
+                }],
+            });
+            const mockRouter = {
+                invokeTask: jest.fn(async () => ({
+                    content: JSON.stringify({
+                        narrative: '### 1. Status i tijek stečajnog postupka\nSažetak.',
+                        findings: [],
+                        openQuestions: ['Koliko je ostvareno unovčenjem nekretnine Borik u Zadru?'],
+                        nextSteps: [],
+                    }),
+                    usage_metadata: { input_tokens: 400, output_tokens: 80, total_tokens: 480 },
+                })),
+            };
+
+            const report = await investigateCaseWithCloyster(
+                {
+                    clusterId: 'St-2/2013',
+                    primaryCaseNumber: 'St-2/2013',
+                    coverage: { analyzed: 1, total: 1 },
+                    reconciliation: {
+                        conflicts: [
+                            {
+                                finding: 'Unovčenje nekretnine Borik: 7.650.840,77 EUR vs 6.100.000,00 EUR.',
+                                reason: 'Različiti iznosi u dva dokumenta.',
+                                sources: ['link-1'],
+                                source: 'reconciliation',
+                                kind: 'arithmetic',
+                            },
+                            {
+                                finding: 'Potpuno nepoznat tekst bez ijednog ključa.',
+                                sources: [],
+                                source: 'reconciliation',
+                                kind: 'verification',
+                                chunkId: 'none',
+                            },
+                        ],
+                        openQuestions: [],
+                    },
+                },
+                { sqliteStore, runId: run.id, taskRouter: mockRouter, maxTurns: 1 },
+            );
+
+            expect(report.conflicts).toHaveLength(2);
+            expect(report.conflicts[0]).toMatchObject({
+                chunkId: 'chunk-borik-sale',
+                docId: 'doc-borik-1',
+                fileName: 'Izvješće o unovčenju Borik.pdf',
+                sourcePages: [4],
+            });
+            // placeholder "none" is stripped; no FTS hit for the unrelated text
+            expect(report.conflicts[1].chunkId).toBeUndefined();
+            expect(report.conflicts[1].docId).toBeUndefined();
+            // LLM open-question string hydrated into a provenance-carrying object
+            expect(report.openQuestions[0]).toMatchObject({
+                text: 'Koliko je ostvareno unovčenjem nekretnine Borik u Zadru?',
+                chunkId: 'chunk-borik-sale',
+                docId: 'doc-borik-1',
+            });
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    // #20 — hydrateRiskProvenance is idempotent and a no-op without a store/runId.
+    test('hydrateRiskProvenance keeps existing pointers and degrades safely without sqliteStore', () => {
+        const { hydrateRiskProvenance } = require('../court-analysis/reasoning/synthesis/cloysterInvestigator');
+        const report = {
+            conflicts: [{ finding: 'f', chunkId: 'chunk-x', docId: 'doc-x' }],
+            openQuestions: ['Pitanje bez spremljenog pokazivača.'],
+        };
+        const out = hydrateRiskProvenance(report, { sqliteStore: null, runId: null });
+        expect(out).toBe(report);
+        const withStore = hydrateRiskProvenance(report, {
+            sqliteStore: { searchRunChunks: () => ({ chunks: [] }) },
+            runId: 'run-1',
+        });
+        expect(withStore.conflicts[0]).toMatchObject({ chunkId: 'chunk-x', docId: 'doc-x' });
+        // no FTS hit -> string question stays a string (calm absent state)
+        expect(withStore.openQuestions[0]).toBe('Pitanje bez spremljenog pokazivača.');
+    });
 });

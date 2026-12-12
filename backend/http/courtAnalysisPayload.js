@@ -148,6 +148,27 @@ function slimConflictForArtifact(c) {
             : [],
         source: c.source ?? 'reconciliation',
         kind: c.kind ?? 'arithmetic',
+        // #20 — hydrated provenance pointers must survive the artifact slim.
+        ...(c.chunkId ? { chunkId: c.chunkId } : {}),
+        ...(c.sourceChunkId && c.sourceChunkId !== c.chunkId ? { sourceChunkId: c.sourceChunkId } : {}),
+        ...(c.docId ? { docId: c.docId } : {}),
+        ...(c.fileName ? { fileName: boundStr(c.fileName, 140) } : {}),
+        ...(Array.isArray(c.sourcePages) && c.sourcePages.length > 0 ? { sourcePages: c.sourcePages.slice(0, 8) } : {}),
+        ...(Array.isArray(c.citations) && c.citations.length > 0
+            ? {
+                citations: c.citations.slice(0, 4).map((cit) => (
+                    cit && typeof cit === 'object'
+                        ? {
+                            ...(cit.chunkId ? { chunkId: cit.chunkId } : {}),
+                            ...(cit.docId ? { docId: cit.docId } : {}),
+                            ...(cit.fileName ? { fileName: boundStr(cit.fileName, 140) } : {}),
+                            ...(Array.isArray(cit.sourcePages) && cit.sourcePages.length > 0 ? { sourcePages: cit.sourcePages.slice(0, 8) } : {}),
+                            ...(cit.text ? { text: boundStr(cit.text, 120) } : {}),
+                        }
+                        : cit
+                )),
+            }
+            : {}),
     };
 }
 
@@ -269,30 +290,93 @@ function slimRetrievalForArtifact(retrieval) {
     };
 }
 
+// #19 — truncated/degraded/failed filings must survive the coverage and
+// catalog slices: they are exactly the documents whose missing pages would
+// otherwise be invisible in the slim artifact (e.g. 115p kerum.pdf).
+function coverageFileRank(file) {
+    if (file?.truncated === true) return 2;
+    if (file?.degraded === true) return 1;
+    return 0;
+}
+
+function prioritizeCoverageFiles(files) {
+    return files
+        .map((file, index) => ({ file, index }))
+        .sort((a, b) => (coverageFileRank(b.file) - coverageFileRank(a.file)) || (a.index - b.index))
+        .map((entry) => entry.file);
+}
+
+function slimCoverageFile(file) {
+    return {
+        fileName: boundStr(file?.fileName, 160),
+        docId: file?.docId ?? null,
+        reasonCode: file?.reasonCode ?? file?.code ?? null,
+        truncated: file?.truncated === true,
+        degraded: file?.degraded === true,
+        ...(Number.isFinite(file?.pageCount) ? { pageCount: file.pageCount } : {}),
+        ...(file?.docLane ? { docLane: file.docLane } : {}),
+        ...(file?.entryTitle ? { entryTitle: boundStr(file.entryTitle, 140) } : {}),
+        ...(file?.entryDate ? { entryDate: file.entryDate } : {}),
+        ...(file?.entryDisplayId ? { entryDisplayId: file.entryDisplayId } : {}),
+    };
+}
+
+function slimFailedFile(file) {
+    return {
+        fileName: boundStr(file?.fileName, 160),
+        docId: file?.docId ?? null,
+        code: file?.code ?? file?.reasonCode ?? null,
+        ...(file?.reason ? { reason: boundStr(file.reason, 200) } : {}),
+        ...(file?.docLane ? { docLane: file.docLane } : {}),
+        ...(file?.entryTitle ? { entryTitle: boundStr(file.entryTitle, 140) } : {}),
+        ...(file?.entryDate ? { entryDate: file.entryDate } : {}),
+        ...(file?.entryDisplayId ? { entryDisplayId: file.entryDisplayId } : {}),
+    };
+}
+
 function mapCoverageForArtifact(coverage) {
     if (!coverage || typeof coverage !== 'object') return coverage ?? null;
-    const partialFiles = Array.isArray(coverage.partialFiles) ? coverage.partialFiles : [];
+    const partialFiles = prioritizeCoverageFiles(Array.isArray(coverage.partialFiles) ? coverage.partialFiles : []);
     const failedFiles = Array.isArray(coverage.failedFiles) ? coverage.failedFiles : [];
     const gaps = Array.isArray(coverage.gaps) ? coverage.gaps : [];
+    const truncatedFiles = partialFiles.filter((file) => file?.truncated === true);
     return {
         ...coverage,
         partialFilesTotal: partialFiles.length,
         failedFilesTotal: failedFiles.length,
         gapsTotal: gaps.length,
-        partialFiles: partialFiles.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map((file) => ({
-            fileName: boundStr(file?.fileName, 160),
-            docId: file?.docId ?? null,
-            reasonCode: file?.reasonCode ?? null,
-            truncated: file?.truncated === true,
-            degraded: file?.degraded === true,
-        })),
-        failedFiles: failedFiles.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map((file) => ({
-            fileName: boundStr(file?.fileName, 160),
-            docId: file?.docId ?? null,
-            code: file?.code ?? file?.reasonCode ?? null,
-        })),
+        truncatedCount: truncatedFiles.length,
+        partialFiles: partialFiles.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map(slimCoverageFile),
+        truncatedFiles: truncatedFiles.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map(slimCoverageFile),
+        failedFiles: failedFiles.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map(slimFailedFile),
         gaps: gaps.slice(0, MAX_ARTIFACT_COVERAGE_FILES).map((gap) => boundStr(gap, 200)),
     };
+}
+
+// #19 — when sourceDocuments exceed the cap, keep truncated/partial/failed
+// documents ahead of routine entries so the catalog never silently drops them.
+function prioritizeSourceDocuments(sourceDocuments, coverage) {
+    const partialByDocId = new Map();
+    for (const file of Array.isArray(coverage?.partialFiles) ? coverage.partialFiles : []) {
+        if (file?.docId) partialByDocId.set(file.docId, file);
+    }
+    const failedDocIds = new Set(
+        (Array.isArray(coverage?.failedFiles) ? coverage.failedFiles : [])
+            .map((file) => file?.docId)
+            .filter(Boolean),
+    );
+    const rankOf = (doc) => {
+        const partial = doc?.docId ? partialByDocId.get(doc.docId) : null;
+        if (partial?.truncated === true) return 3;
+        if (partial) return 2;
+        if (doc?.docId && failedDocIds.has(doc.docId)) return 2;
+        if (doc?.reasonCode) return 1;
+        return 0;
+    };
+    return sourceDocuments
+        .map((doc, index) => ({ doc, index }))
+        .sort((a, b) => (rankOf(b.doc) - rankOf(a.doc)) || (a.index - b.index))
+        .map((entry) => entry.doc);
 }
 
 function mapCreditorDigest(digest) {
@@ -380,16 +464,24 @@ function mapClusterEvidencePackage(pkg) {
     }
     if (Array.isArray(sourceDocuments)) {
         if (sourceDocuments.length > MAX_ARTIFACT_SOURCE_DOCUMENTS) mapped.sourceDocumentsCount = sourceDocuments.length;
-        mapped.sourceDocuments = sourceDocuments.slice(0, MAX_ARTIFACT_SOURCE_DOCUMENTS)
+        const partialByDocId = new Map();
+        for (const file of Array.isArray(coverage?.partialFiles) ? coverage.partialFiles : []) {
+            if (file?.docId) partialByDocId.set(file.docId, file);
+        }
+        mapped.sourceDocuments = prioritizeSourceDocuments(sourceDocuments, coverage)
+            .slice(0, MAX_ARTIFACT_SOURCE_DOCUMENTS)
             .map((doc) => ({
                 docId: doc.docId ?? null,
                 fileName: boundStr(doc.fileName, 180),
                 sourceEntryIndex: doc.sourceEntryIndex ?? null,
                 entryDisplayId: doc.entryDisplayId ?? null,
                 entryDate: doc.entryDate ?? null,
+                ...(doc.entryTitle ? { entryTitle: boundStr(doc.entryTitle, 140) } : {}),
                 pageCount: doc.pageCount ?? null,
                 docClass: doc.docClass ?? null,
                 docLane: doc.docLane ?? null,
+                ...(partialByDocId.get(doc.docId)?.truncated === true ? { truncated: true } : {}),
+                ...(partialByDocId.has(doc.docId) ? { degraded: true } : {}),
                 reasonCode: doc.reasonCode ?? null,
             }));
     }

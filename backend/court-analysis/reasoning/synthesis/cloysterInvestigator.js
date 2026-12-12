@@ -302,6 +302,112 @@ function resolveCloysterCitations(rawCitations, { sqliteStore, runId, findingTex
     return resolved;
 }
 
+function validChunkId(value) {
+    return typeof value === 'string' && value.trim() && !PLACEHOLDER_CHUNK_RE.test(value.trim())
+        ? value.trim()
+        : null;
+}
+
+// #20 — FTS5 provenance pointer for a free-text risk item (conflict finding /
+// open question). Returns null when nothing grounds the text; placeholder
+// chunk ids ("none") are never accepted.
+function findChunkPointerByText(text, { sqliteStore, runId }) {
+    if (!sqliteStore?.searchRunChunks || !runId) return null;
+    const query = extractCitationSearchQuery(text || '', '');
+    if (!query) return null;
+    try {
+        const hit = sqliteStore.searchRunChunks({ runId, query, operator: 'OR', limit: 1 })?.chunks?.[0];
+        const chunkId = validChunkId(hit?.chunkId);
+        if (chunkId) {
+            return {
+                chunkId,
+                ...(hit.docId ? { docId: hit.docId } : {}),
+                ...(hit.fileName ? { fileName: hit.fileName } : {}),
+                ...(Array.isArray(hit.pageNumbers) && hit.pageNumbers.length > 0
+                    ? { sourcePages: hit.pageNumbers.slice(0, 8) }
+                    : {}),
+            };
+        }
+    } catch {
+        // Non-fatal FTS5 lookup
+    }
+    return null;
+}
+
+function stripPlaceholderChunkIds(item) {
+    const cleaned = { ...item };
+    for (const key of ['chunkId', 'sourceChunkId']) {
+        if (typeof cleaned[key] === 'string' && PLACEHOLDER_CHUNK_RE.test(cleaned[key].trim())) {
+            delete cleaned[key];
+        }
+    }
+    return cleaned;
+}
+
+function hydrateConflictProvenance(conflict, ctx) {
+    if (!conflict || typeof conflict !== 'object') return conflict;
+    const cleaned = stripPlaceholderChunkIds(conflict);
+    const existing = validChunkId(cleaned.chunkId) || validChunkId(cleaned.sourceChunkId);
+    if (existing) {
+        if (!cleaned.docId) {
+            const fromSources = (Array.isArray(cleaned.sources) ? cleaned.sources : [])
+                .find((s) => s && typeof s === 'object' && s.docId);
+            if (fromSources?.docId) return { ...cleaned, chunkId: existing, docId: fromSources.docId };
+        }
+        return { ...cleaned, chunkId: existing };
+    }
+    for (const source of Array.isArray(cleaned.sources) ? cleaned.sources : []) {
+        if (!source || typeof source !== 'object') continue;
+        const chunkId = validChunkId(source.sourceChunkId) || validChunkId(source.chunkId);
+        if (chunkId) {
+            return {
+                ...cleaned,
+                chunkId,
+                ...(!cleaned.docId && source.docId ? { docId: source.docId } : {}),
+                ...(!cleaned.fileName && source.fileName ? { fileName: boundedText(source.fileName, 140) } : {}),
+            };
+        }
+    }
+    const pointer = findChunkPointerByText(
+        `${cleaned.finding || ''} ${cleaned.reason || ''} ${cleaned.description || ''}`,
+        ctx,
+    );
+    return pointer ? { ...cleaned, ...pointer } : cleaned;
+}
+
+function hydrateOpenQuestionProvenance(question, ctx) {
+    const text = typeof question === 'string'
+        ? question
+        : (question && typeof question === 'object' && typeof question.text === 'string' ? question.text : '');
+    if (!text) return question;
+    if (question && typeof question === 'object') {
+        const cleaned = stripPlaceholderChunkIds(question);
+        const existing = validChunkId(cleaned.chunkId) || validChunkId(cleaned.sourceChunkId);
+        if (existing) return { ...cleaned, chunkId: existing };
+        const pointer = findChunkPointerByText(text, ctx);
+        return pointer ? { ...cleaned, ...pointer } : cleaned;
+    }
+    const pointer = findChunkPointerByText(text, ctx);
+    if (!pointer) return question;
+    return { text: question, ...pointer };
+}
+
+// #20 — attach chunkId/docId provenance to report.conflicts[] and
+// report.openQuestions[] (reconciliation entries carry no chunk pointers, and
+// LLM open questions are bare strings). Idempotent: existing pointers win.
+function hydrateRiskProvenance(report, { sqliteStore = null, runId = null } = {}) {
+    if (!report || typeof report !== 'object') return report;
+    if (!sqliteStore?.searchRunChunks || !runId) return report;
+    const ctx = { sqliteStore, runId };
+    const conflicts = Array.isArray(report.conflicts)
+        ? report.conflicts.map((c) => hydrateConflictProvenance(c, ctx))
+        : report.conflicts;
+    const openQuestions = Array.isArray(report.openQuestions)
+        ? report.openQuestions.map((q) => hydrateOpenQuestionProvenance(q, ctx))
+        : report.openQuestions;
+    return { ...report, conflicts, openQuestions };
+}
+
 function buildDegradedCreditReport(evidencePackage, { reasonDetail, turnsCompleted, sqliteStore, runId }) {
     const sup = loadSupersessionContext(evidencePackage, { sqliteStore, runId });
     const fallback = buildFallbackReport(evidencePackage, {
@@ -582,12 +688,16 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
         },
     };
 
-    const validation = validateReport(finalReport);
+    // #20 — hydrate chunkId/docId onto conflicts[] and openQuestions[] so the
+    // risk list can render clickable provenance instead of "source unavailable".
+    const hydratedReport = hydrateRiskProvenance(finalReport, { sqliteStore, runId });
+
+    const validation = validateReport(hydratedReport);
     if (!validation.valid) {
         throw new Error(validation.error);
     }
 
-    return finalReport;
+    return hydratedReport;
 }
 
 module.exports = {
@@ -598,4 +708,5 @@ module.exports = {
     CASE_BRIEF_MAX_CHARS,
     buildCompactCaseBrief,
     investigateCaseWithCloyster,
+    hydrateRiskProvenance,
 };
