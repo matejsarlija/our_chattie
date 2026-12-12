@@ -83,9 +83,9 @@ function pageRangesFromMarkedText(text) {
 }
 
 function pageNumbersForRange(pageRanges, startIndex, endIndex) {
-    return (pageRanges || [])
+    return [...new Set((pageRanges || [])
         .filter((page) => page.endIndex > startIndex && page.startIndex < endIndex)
-        .map((page) => page.pageNumber);
+        .map((page) => page.pageNumber))];
 }
 
 function buildExtractionResult(overrides = {}) {

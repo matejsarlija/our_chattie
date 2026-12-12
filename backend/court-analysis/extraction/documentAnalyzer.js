@@ -180,15 +180,117 @@ function summarizeExtractionMetadata(extraction, text) {
     };
 }
 
-function summarizeExtraction(extraction) {
-    return [
+function countSkippedPages(skippedPageRanges = []) {
+    if (!Array.isArray(skippedPageRanges)) return 0;
+    return skippedPageRanges.reduce((sum, r) => {
+        const from = Number(r?.from);
+        const to = Number(r?.to);
+        return Number.isFinite(from) && Number.isFinite(to) && to >= from ? sum + (to - from + 1) : sum;
+    }, 0);
+}
+
+function summarizeExtraction(extraction, meta = {}) {
+    const parts = [
         `method=${extraction?.method || 'none'}`,
         `pages=${extraction?.pages ?? 0}`,
         `chars=${(extraction?.text || '').length}`,
         `truncated=${Boolean(extraction?.truncated)}`,
         `error=${extraction?.error || 'null'}`,
         `fallbackError=${extraction?.fallbackError || 'null'}`,
-    ].join(' ');
+    ];
+    if (meta.docId) parts.push(`docId=${String(meta.docId).slice(0, 12)}`);
+    if (meta.docLane) parts.push(`lane=${meta.docLane}`);
+    if (meta.docClass) parts.push(`class=${meta.docClass}`);
+    if (meta.ocrEngine) parts.push(`ocrEngine=${meta.ocrEngine}`);
+    const skippedCount = countSkippedPages(meta.skippedPageRanges || extraction?.skippedPageRanges);
+    if (skippedCount > 0) parts.push(`skippedPages=${skippedCount}`);
+    if (Number.isFinite(meta.tableRows) && meta.tableRows > 0) parts.push(`tableRows=${meta.tableRows}`);
+    if (Number.isFinite(meta.simHashOverlaps) && meta.simHashOverlaps > 0) parts.push(`simHashOverlaps=${meta.simHashOverlaps}`);
+    return parts.join(' ');
+}
+
+function buildBatchDiagnostics(analyses = []) {
+    const items = Array.isArray(analyses) ? analyses.filter(Boolean) : [];
+    const laneCounts = {};
+    const classCounts = {};
+    let adminFastPathDocs = 0;
+    let intraRunDuplicates = 0;
+    let totalSkippedPages = 0;
+
+    const groups = {
+        ocr_truncated: [],
+        empty_page_numbers: [],
+        zero_chunks: [],
+        low_grounding: [],
+        simhash_overlaps: [],
+        chunk_failures: [],
+        closure_mismatch: [],
+    };
+    const pushSample = (key, docId) => {
+        if (!groups[key]) return;
+        groups[key].push(docId || 'unknown');
+    };
+
+    for (const item of items) {
+        const lane = item.docLane || 'unknown';
+        const docClass = item.docClass || 'unknown';
+        laneCounts[lane] = (laneCounts[lane] || 0) + 1;
+        classCounts[docClass] = (classCounts[docClass] || 0) + 1;
+        if (item.adminFastPath) adminFastPathDocs += 1;
+        if (item.fromCache) intraRunDuplicates += 1;
+
+        const docId = item.docId || null;
+        if (item.truncated === true || item.extraction?.truncated === true) {
+            pushSample('ocr_truncated', docId);
+            totalSkippedPages += countSkippedPages(item.skippedPageRanges || item.extraction?.skippedPageRanges);
+        }
+        const chunks = Array.isArray(item.retrievalChunks) ? item.retrievalChunks : [];
+        if (!item.skippedNoise && !item.error) {
+            if (chunks.length === 0) {
+                pushSample('zero_chunks', docId);
+            } else if (chunks.some((c) => !Array.isArray(c?.metadata?.pageNumbers) || c.metadata.pageNumbers.length === 0)) {
+                pushSample('empty_page_numbers', docId);
+            }
+        }
+        if (Array.isArray(item.pageOverlaps) && item.pageOverlaps.length > 0) {
+            pushSample('simhash_overlaps', docId);
+        }
+        if ((item.analysisChunks?.failed || 0) > 0) {
+            pushSample('chunk_failures', docId);
+        }
+        const ai = item.aiResult;
+        if (ai && typeof ai === 'object') {
+            if (Array.isArray(ai._extractionGaps) && ai._extractionGaps.some((g) => g?.code === 'total-parts-mismatch')) {
+                pushSample('closure_mismatch', docId);
+            }
+            const claims = ['documentParties', 'amounts', 'propertyFlow', 'proceduralEvents']
+                .flatMap((field) => (Array.isArray(ai[field]) ? ai[field] : []));
+            if (claims.length >= 3) {
+                const groundedCount = claims.filter((c) => c?.grounded === true).length;
+                if (groundedCount / claims.length < 0.7) {
+                    pushSample('low_grounding', docId);
+                }
+            }
+        }
+    }
+
+    const anomalyGroups = {};
+    for (const [key, docIds] of Object.entries(groups)) {
+        anomalyGroups[key] = {
+            count: docIds.length,
+            sampleDocIds: docIds.slice(0, 5),
+            ...(key === 'ocr_truncated' ? { totalSkippedPages } : {}),
+        };
+    }
+
+    return {
+        totalDocs: items.length,
+        adminFastPathDocs,
+        intraRunDuplicates,
+        laneCounts,
+        classCounts,
+        anomalyGroups,
+    };
 }
 
 function describeExtractionFailure(extraction) {
@@ -1272,7 +1374,15 @@ async function analyzeClusterDocuments(input = {}) {
                 extraction = { ...extraction, text, pageRanges: tableParse.pageRanges };
             }
             }
-            logger.agent.log(`[Extractor] ${path.basename(file.filePath)}: ${summarizeExtraction(extraction)}`);
+            logger.agent.log(`[Extractor] ${path.basename(file.filePath)}: ${summarizeExtraction(extraction, {
+                docId,
+                docLane,
+                docClass,
+                ocrEngine,
+                skippedPageRanges,
+                tableRows: tableParse?.tableRows?.length || 0,
+                simHashOverlaps: pageOverlaps.length,
+            })}`);
 
             if (!contentHash) {
                 try {
@@ -1708,6 +1818,8 @@ async function analyzeClusterDocuments(input = {}) {
         }
 
         const sanitizedAnalyses = individualAnalyses.map(({ errorObj, _pageHashes, ...rest }) => rest);
+        const diagnostics = buildBatchDiagnostics(sanitizedAnalyses);
+        logger.info('analyzer.diagnostics', 'Batch extraction diagnostics summary', diagnostics);
         return {
             individualAnalyses: sanitizedAnalyses,
             sourceDocuments: sanitizedAnalyses.map((item) => buildSourceDocumentRecord(item)),
@@ -1715,6 +1827,7 @@ async function analyzeClusterDocuments(input = {}) {
             partialReason: creditLatch.isTripped() ? 'provider-credits-exhausted' : null,
             preflightManifest,
             stageTimings: { ...timingCounters },
+            diagnostics,
         };
     } finally {
         if (heartbeatTimer) clearInterval(heartbeatTimer);
@@ -1732,4 +1845,6 @@ module.exports = {
     isTransientAnalysisFailure,
     getExtractionTaskType,
     cloneCanonicalForDuplicateDoc,
+    summarizeExtraction,
+    buildBatchDiagnostics,
 };

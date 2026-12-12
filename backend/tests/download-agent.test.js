@@ -85,7 +85,7 @@ describe('downloadDocuments', () => {
         expect(files).toHaveLength(12);
         expect(maximumActive).toBe(5);
         for (const file of files) {
-            fs.unlinkSync(file.filePath);
+            fs.rmSync(file.filePath, { force: true });
         }
     });
 

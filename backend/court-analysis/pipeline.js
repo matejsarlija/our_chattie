@@ -641,4 +641,5 @@ module.exports = {
     PartialAnalysisError,
     buildEmptyPartialResult,
     evaluateDiscoveryHeuristics,
+    persistReasoningArtifacts,
 };

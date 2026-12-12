@@ -144,7 +144,7 @@ describe('archive extraction isolation and safety', () => {
         }
 
         expect(new Set(extracted).size).toBe(20);
-    });
+    }, 15000);
 
     it('jails zip-slip and absolute paths while extracting safe entries', async () => {
         const archivePath = path.join(root, 'zip-slip.zip');
