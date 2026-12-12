@@ -126,6 +126,28 @@ function splitTableDenseOnNewlines(sourceText, {
     return chunks;
 }
 
+function inferSectionHint(sourceText, segmentText, startIndex = 0, metadata = null) {
+    if (metadata?.sectionHint) return String(metadata.sectionHint);
+    const tags = [];
+    for (const tag of ['ZAGLAVLJE', 'IZREKA', 'OBRAZLOŽENJE']) {
+        if (segmentText.includes(`[${tag}]`)) tags.push(tag);
+    }
+    if (tags.length > 0) return tags.join(' + ');
+    const prefix = sourceText.slice(0, Math.max(0, startIndex));
+    const matches = [...prefix.matchAll(/\[(ZAGLAVLJE|IZREKA|OBRAZLOŽENJE)\]/g)];
+    return matches.length > 0 ? matches[matches.length - 1][1] : '';
+}
+
+function inferTableBlockType(segmentText, profile = null, metadata = null) {
+    if (metadata?.tableBlockType) return String(metadata.tableBlockType);
+    const tableMatch = segmentText.match(/\[\[TABLE\s+([IVXLCDM\d]+)\]\]|\bTABEL[AE]\s+([IVXLCDM\d]+)\b/i);
+    if (tableMatch) {
+        const num = (tableMatch[1] || tableMatch[2] || '').toUpperCase();
+        return num ? `TABELA ${num}` : 'table';
+    }
+    return profile?.isTableDense ? 'table_dense' : '';
+}
+
 function buildAdaptiveSegments(text, {
     docId = 'doc',
     pageRanges = [],
@@ -152,6 +174,8 @@ function buildAdaptiveSegments(text, {
                 pageNumbers: pageNumbersForRange(resolvedPageRanges, 0, sourceText.length),
                 densityClass: profile.densityClass,
                 bisectDepth: 0,
+                sectionHint: inferSectionHint(sourceText, sourceText, 0),
+                tableBlockType: inferTableBlockType(sourceText, profile),
             }],
         };
     }
@@ -170,6 +194,7 @@ function buildAdaptiveSegments(text, {
     const segments = rawChunks.map((chunk, index) => {
         const startIndex = chunk.metadata?.startIndex ?? chunk.startIndex ?? 0;
         const endIndex = chunk.metadata?.endIndex ?? chunk.endIndex ?? (startIndex + chunk.text.length);
+        const meta = chunk.metadata || chunk;
         return {
             id: chunk.id || `${docId}:chunk-${index + 1}`,
             text: chunk.text,
@@ -178,6 +203,8 @@ function buildAdaptiveSegments(text, {
             pageNumbers: pageNumbersForRange(resolvedPageRanges, startIndex, endIndex),
             densityClass: profile.densityClass,
             bisectDepth: 0,
+            sectionHint: inferSectionHint(sourceText, chunk.text, startIndex, meta),
+            tableBlockType: inferTableBlockType(chunk.text, profile, meta),
         };
     });
 

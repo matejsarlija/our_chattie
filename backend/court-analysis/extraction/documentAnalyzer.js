@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { computeDocId } = require('../utils/docId');
 const { classifyDocLane, DOC_LANES, ROUTER_VERSION } = require('./docRouter');
 const logger = require('../../services/logger');
-const { buildRetrievalChunks } = require('../reasoning/retrieval/chunker');
+const { buildRetrievalChunks, computeChunkId } = require('../reasoning/retrieval/chunker');
 const { resolveFactRetrievalChunkIds } = require('../reasoning/retrieval/factChunkResolver');
 const { applyGroundingToAnalysis } = require('../reasoning/ledger/grounding');
 const {
@@ -34,8 +34,8 @@ const {
 } = require('./pdfText');
 const { preflightClusterDocuments } = require('./pdfPreflight');
 const { parsePdfTableBlocks } = require('./pdfTableParser');
-const { splitCroatianRuling } = require('./rulingSplitter');
-const { computePageSimHash, findPageOverlap } = require('./pageSimHash');
+const { splitCroatianRuling, remapPageRangesForSplit } = require('./rulingSplitter');
+const { computePageSimHash, compareSimHashOrder, findPageOverlap } = require('./pageSimHash');
 const { canUseAdminFastPath, extractAdminNoticeFastPath } = require('./adminFastPath');
 const { transcribeDocumentViaStageT, transcribeImageViaStageT, extractTextViaOCR } = require('./ocrRouter');
 const { mergeAnalysisChunkResults } = require('./chunkMerge');
@@ -53,6 +53,73 @@ const {
 } = require('../../llm/tokenBudgetPolicy');
 const usageModule = require('../../llm/usage');
 const { trackUsageInvoke } = usageModule;
+
+function cloneCanonicalForDuplicateDoc(canonical, targetDocId) {
+    if (!canonical || !targetDocId || canonical.docId === targetDocId) {
+        return {
+            aiResult: canonical?.aiResult,
+            retrievalChunks: canonical?.retrievalChunks,
+        };
+    }
+    const chunkIdMap = new Map();
+    const retrievalChunks = Array.isArray(canonical.retrievalChunks)
+        ? canonical.retrievalChunks.map((chunk, index) => {
+            const nextId = computeChunkId(targetDocId, index);
+            if (chunk?.id) chunkIdMap.set(chunk.id, nextId);
+            return {
+                ...chunk,
+                id: nextId,
+                metadata: {
+                    ...(chunk.metadata || {}),
+                    docId: targetDocId,
+                },
+            };
+        })
+        : canonical.retrievalChunks;
+
+    let aiResult = canonical.aiResult;
+    if (aiResult && typeof aiResult === 'object' && chunkIdMap.size > 0) {
+        const cloned = { ...aiResult };
+        for (const [key, value] of Object.entries(aiResult)) {
+            if (!Array.isArray(value)) continue;
+            cloned[key] = value.map((item) => {
+                if (!item || typeof item !== 'object') return item;
+                const mappedSourceChunkId = item.sourceChunkId && chunkIdMap.has(item.sourceChunkId)
+                    ? chunkIdMap.get(item.sourceChunkId)
+                    : item.sourceChunkId;
+                const mappedChunkId = item.chunkId && chunkIdMap.has(item.chunkId)
+                    ? chunkIdMap.get(item.chunkId)
+                    : item.chunkId;
+                if (mappedSourceChunkId === item.sourceChunkId && mappedChunkId === item.chunkId) return item;
+                return {
+                    ...item,
+                    ...(item.sourceChunkId !== undefined ? { sourceChunkId: mappedSourceChunkId } : {}),
+                    ...(item.chunkId !== undefined ? { chunkId: mappedChunkId } : {}),
+                };
+            });
+        }
+        aiResult = cloned;
+    }
+    return { aiResult, retrievalChunks };
+}
+
+function buildSimHashOrderMeta(file, docId, pageNumber = 0) {
+    return {
+        entryDate: file?.entryDate || file?.date || null,
+        sourceEntryIndex: Number.isFinite(file?.sourceEntryIndex) ? file.sourceEntryIndex : Number.MAX_SAFE_INTEGER,
+        docId,
+        pageNumber,
+    };
+}
+
+function registerPageSimHashEntry(index, entry) {
+    if (!Array.isArray(index) || !entry) return;
+    if (index.some((existing) => existing.docId === entry.docId && existing.pageNumber === entry.pageNumber)) {
+        return;
+    }
+    index.push(entry);
+    index.sort(compareSimHashOrder);
+}
 const { withGeminiRetry, withGeminiTimeout } = require('../../llm/retry');
 const { extractJsonBlock, modelContentToText } = require('../../llm/jsonExtract');
 const { classifyFileFailure, classifyFileFailureDetailed } = require('../../http/friendlyAnalysisError');
@@ -352,6 +419,20 @@ async function mapWithConcurrency(items, concurrency, worker, options = {}) {
     const poolSize = Math.max(1, Math.min(concurrency || 1, items.length));
     await Promise.all(Array.from({ length: poolSize }, () => boundedLoop()));
     return results;
+}
+
+// Page-1-bounded text used for lane classification so T0 preflight and the
+// post-OCR analyzer pass identical inputs (never let text beyond page 1 flip
+// a lane that T0 already decided).
+function pageOneTextOf(text, pageRanges) {
+    const source = String(text || '');
+    if (Array.isArray(pageRanges) && pageRanges.length > 0) {
+        const range = pageRanges.find((item) => item?.pageNumber === 1) || pageRanges[0];
+        if (range && Number.isFinite(range.startIndex) && Number.isFinite(range.endIndex) && range.endIndex > range.startIndex) {
+            return source.slice(range.startIndex, range.endIndex);
+        }
+    }
+    return source.slice(0, 4000);
 }
 
 function maskTextRangesPreservingOffsets(text, ranges = []) {
@@ -721,6 +802,55 @@ async function analyzeClusterDocuments(input = {}) {
         }
     }
 
+    // Deterministically pre-seed pageSimHashIndex with digital_text pages in canonical filing order
+    // before concurrent workers start, so earlier filings never depend on worker completion races.
+    const preseedQueue = files
+        .map((file) => {
+            const preflightDoc = preflightByFile.get(file.filePath);
+            if (!preflightDoc || preflightDoc.isDuplicate || preflightDoc.docClass !== 'digital_text') return null;
+            const docId = computeStableDocId(file, preflightDoc.contentHash || null);
+            const docLane = preflightDoc.docLane || classifyDocLane({
+                entryTitle: file?.entryTitle || '',
+                fileName: file?.text || file?.fileName || path.basename(file?.filePath || ''),
+                page1Text: pageOneTextOf(preflightDoc?.text || '', preflightDoc?.pageRanges),
+                pageCount: preflightDoc?.pageCount ?? file?.pageCount ?? null,
+            });
+            if (docLane === DOC_LANES.NOISE_ATTACHMENT) return null;
+            return {
+                file,
+                preflightDoc,
+                docId,
+                docLane,
+                meta: buildSimHashOrderMeta(file, docId, 0),
+            };
+        })
+        .filter(Boolean)
+        .sort((a, b) => compareSimHashOrder(a.meta, b.meta));
+    for (const item of preseedQueue) {
+        const preText = item.preflightDoc.text || '';
+        const preRanges = Array.isArray(item.preflightDoc.pageRanges) && item.preflightDoc.pageRanges.length > 0
+            ? item.preflightDoc.pageRanges
+            : pageRangesFromMarkedText(preText);
+        for (const range of preRanges) {
+            const pageText = preText.slice(range.startIndex, range.endIndex);
+            const hash = computePageSimHash(pageText);
+            if (!hash) continue;
+            const current = buildSimHashOrderMeta(item.file, item.docId, range.pageNumber);
+            const overlap = findPageOverlap(hash, pageSimHashIndex, undefined, { current });
+            if (!overlap) {
+                registerPageSimHashEntry(pageSimHashIndex, {
+                    hash,
+                    docId: item.docId,
+                    docLane: item.docLane,
+                    entryDate: current.entryDate,
+                    sourceEntryIndex: current.sourceEntryIndex,
+                    pageNumber: range.pageNumber,
+                    text: pageText,
+                });
+            }
+        }
+    }
+
     const emitFileEvent = (file, status, extra = {}) => {
         const classified = status === 'failed'
             ? classifyFileFailure(extra.errorObj || extra.error)
@@ -822,7 +952,7 @@ async function analyzeClusterDocuments(input = {}) {
         let docLane = preflightDoc?.docLane || classifyDocLane({
             entryTitle: file?.entryTitle || '',
             fileName: file?.text || file?.fileName || path.basename(file?.filePath || ''),
-            page1Text: preflightDoc?.text || '',
+            page1Text: pageOneTextOf(preflightDoc?.text || '', preflightDoc?.pageRanges),
             pageCount: preflightDoc?.pageCount ?? file?.pageCount ?? null,
         });
         let ocrEngine = null;
@@ -883,6 +1013,7 @@ async function analyzeClusterDocuments(input = {}) {
                     }
                 }
                 if (canonical) {
+                    const cloned = cloneCanonicalForDuplicateDoc(canonical, docId);
                     batchCounters.done += 1;
                     fromCache = true;
                     emitFileEvent(file, 'ok', { docId, durationMs: Date.now() - startedAt, retried, fromCache: true });
@@ -897,12 +1028,12 @@ async function analyzeClusterDocuments(input = {}) {
                         fromCache: true,
                         adminFastPath: canonical.adminFastPath,
                         skippedPageRanges: canonical.skippedPageRanges || [],
-                        aiResult: canonical.aiResult,
+                        aiResult: cloned.aiResult,
                         extraction: canonical.extraction,
                         truncated: canonical.truncated,
                         degraded: canonical.degraded,
                         analysisChunks: canonical.analysisChunks,
-                        ...(canonical.retrievalChunks ? { retrievalChunks: canonical.retrievalChunks } : {}),
+                        ...(cloned.retrievalChunks ? { retrievalChunks: cloned.retrievalChunks } : {}),
                     };
                 }
             }
@@ -1080,34 +1211,53 @@ async function analyzeClusterDocuments(input = {}) {
             }
 
             sourceText = text;
-            sourcePageRanges = Array.isArray(extraction?.pageRanges)
+            sourcePageRanges = Array.isArray(extraction?.pageRanges) && extraction.pageRanges.length > 0
                 ? extraction.pageRanges
                 : pageRangesFromMarkedText(sourceText);
             pageCount = pageCount || extraction?.pages || null;
+            // Post-extraction lane re-check uses the same page-1-bounded text + pageCount
+            // as Stage T0 preflight, so a document's lane never flips just because
+            // text.slice(0, 4000) spilled onto page 2+.
             docLane = preflightDoc?.docLane || classifyDocLane({
                 entryTitle: file?.entryTitle || '',
                 fileName: file?.text || file?.fileName || path.basename(file?.filePath || ''),
-                page1Text: text.slice(0, 4000),
+                page1Text: pageOneTextOf(sourceText, sourcePageRanges),
+                pageCount: pageCount ?? null,
             });
             const pageOverlaps = [];
             const duplicatePageRanges = [];
+            const pageHashes = [];
             for (const range of sourcePageRanges) {
                 const pageText = sourceText.slice(range.startIndex, range.endIndex);
                 const hash = computePageSimHash(pageText);
                 if (!hash) continue;
-                const overlap = findPageOverlap(hash, pageSimHashIndex);
+                pageHashes.push({ pageNumber: range.pageNumber, hash });
+                const current = buildSimHashOrderMeta(file, docId, range.pageNumber);
+                const overlap = findPageOverlap(hash, pageSimHashIndex, undefined, { current });
                 if (overlap) {
                     pageOverlaps.push({ ...overlap, pageNumber: range.pageNumber, matchedPageNumber: overlap.pageNumber });
-                    if (docLane === DOC_LANES.CREDITOR_SCHEDULE) duplicatePageRanges.push(range);
+                    if (docLane === DOC_LANES.CREDITOR_SCHEDULE && overlap.docLane === DOC_LANES.CREDITOR_SCHEDULE) {
+                        duplicatePageRanges.push(range);
+                    }
                 } else {
-                    pageSimHashIndex.push({ hash, docId, pageNumber: range.pageNumber, text: pageText });
+                    registerPageSimHashEntry(pageSimHashIndex, {
+                        hash,
+                        docId,
+                        docLane,
+                        entryDate: current.entryDate,
+                        sourceEntryIndex: current.sourceEntryIndex,
+                        pageNumber: range.pageNumber,
+                        text: pageText,
+                    });
                 }
             }
             if (docLane === DOC_LANES.COURT_RULING) {
-                text = splitCroatianRuling(text).text;
-                sourceText = text;
-                sourcePageRanges = [];
-                extraction = { ...extraction, text, pageRanges: [] };
+                const splitText = splitCroatianRuling(text).text;
+                const remappedPageRanges = remapPageRangesForSplit(sourceText, sourcePageRanges, splitText);
+                text = splitText;
+                sourceText = splitText;
+                sourcePageRanges = remappedPageRanges;
+                extraction = { ...extraction, text, pageRanges: remappedPageRanges };
             }
             if (docLane === DOC_LANES.CREDITOR_SCHEDULE
                 && Array.isArray(extraction?.pageSpans)
@@ -1144,6 +1294,7 @@ async function analyzeClusterDocuments(input = {}) {
                     }
                 }
                 if (canonical) {
+                    const cloned = cloneCanonicalForDuplicateDoc(canonical, docId);
                     batchCounters.done += 1;
                     emitFileEvent(file, 'ok', { docId, durationMs: Date.now() - startedAt, retried, fromCache: true });
                     return {
@@ -1157,12 +1308,12 @@ async function analyzeClusterDocuments(input = {}) {
                         fromCache: true,
                         adminFastPath: canonical.adminFastPath,
                         skippedPageRanges: canonical.skippedPageRanges || [],
-                        aiResult: canonical.aiResult,
+                        aiResult: cloned.aiResult,
                         extraction: summarizeExtractionMetadata(extraction, text),
                         truncated: canonical.truncated,
                         degraded: canonical.degraded,
                         analysisChunks: canonical.analysisChunks,
-                        ...(canonical.retrievalChunks ? { retrievalChunks: canonical.retrievalChunks } : {}),
+                        ...(cloned.retrievalChunks ? { retrievalChunks: cloned.retrievalChunks } : {}),
                     };
                 }
                 registerInFlightHash(contentHash);
@@ -1211,7 +1362,7 @@ async function analyzeClusterDocuments(input = {}) {
                     aiResult: fastAiResult,
                     extraction: summarizeExtractionMetadata(extraction, text),
                     truncated: extraction?.truncated === true,
-                    degraded: false,
+                    degraded: extraction?.truncated === true,
                     analysisChunks,
                     ...(retrievalChunks ? { retrievalChunks } : {}),
                 };
@@ -1222,7 +1373,16 @@ async function analyzeClusterDocuments(input = {}) {
             }
 
             const baseKnownParties = buildKnownPartiesText(caseInfo);
-            const analysisRanges = [...(tableParse?.structuredRanges || []), ...duplicatePageRanges];
+            const effectiveDuplicatePageRanges = (
+                docLane === DOC_LANES.CREDITOR_SCHEDULE
+                && sourcePageRanges.length > 1
+                && duplicatePageRanges.length < sourcePageRanges.length
+            ) ? duplicatePageRanges : [];
+            // analysisRanges (tableParse.structuredRanges + duplicate page ranges) are offsets
+            // into sourceText — the exact text parsePdfTableBlocks received. Mask that
+            // coordinate space (not the rewritten tableParse.normalizedText) so parsed table
+            // blocks are neither re-sent to the Stage A LLM nor offset-corrupted.
+            const analysisRanges = [...(tableParse?.structuredRanges || []), ...effectiveDuplicatePageRanges];
             const analysisText = analysisRanges.length > 0
                 ? maskTextRangesPreservingOffsets(sourceText, analysisRanges)
                 : text;
@@ -1303,7 +1463,7 @@ async function analyzeClusterDocuments(input = {}) {
                 && chunkFailures.length === 0
                 && !tableParse?.tableRows?.length;
             if (isEmptyNoChunks) {
-                fromCache = duplicatePageRanges.length > 0;
+                fromCache = effectiveDuplicatePageRanges.length > 0;
             } else if (chunkResults.length === 0 && !tableParse?.tableRows?.length) {
                 const failureDetails = chunkFailures
                     .map(({ segment, error }) => `Chunk ${segment.id}: ${error?.message || String(error)}`)
@@ -1408,7 +1568,9 @@ async function analyzeClusterDocuments(input = {}) {
             batchCounters.done += 1;
             emitFileEvent(file, 'ok', { docId, durationMs: Date.now() - startedAt, retried, fromCache });
 
-            const degraded = chunkFailures.length > 0 || closureGaps.length > 0;
+            // OCR page-cap truncation is a degraded (partial) result even when every
+            // analysis chunk succeeded: middle pages were never read.
+            const degraded = chunkFailures.length > 0 || closureGaps.length > 0 || extraction?.truncated === true;
             const baseReasonCode = extraction?.truncated
                 ? (extraction.reasonCode || EXTRACTION_ERROR_CODES.OCR_PAGE_CAP)
                 : null;
@@ -1427,6 +1589,7 @@ async function analyzeClusterDocuments(input = {}) {
                 adminFastPath,
                 skippedPageRanges,
                 pageOverlaps,
+                _pageHashes: pageHashes,
                 reasonCode: finalReasonCode,
                 aiResult,
                 extraction: summarizeExtractionMetadata(extraction, text),
@@ -1514,7 +1677,37 @@ async function analyzeClusterDocuments(input = {}) {
             });
         }
 
-        const sanitizedAnalyses = individualAnalyses.map(({ errorObj, ...rest }) => rest);
+        // Reconcile final pageOverlaps in canonical filing order so even concurrent scanned/non-PDF
+        // files produce 100% deterministic SimHash overlap attribution regardless of worker finish order.
+        const finalSimHashIndex = [];
+        const sortedForSimHash = [...individualAnalyses]
+            .filter((item) => item && !item.skippedNoise && Array.isArray(item._pageHashes) && item._pageHashes.length > 0)
+            .sort((a, b) => compareSimHashOrder(
+                buildSimHashOrderMeta(a, a.docId, 0),
+                buildSimHashOrderMeta(b, b.docId, 0),
+            ));
+        for (const item of sortedForSimHash) {
+            const deterministicOverlaps = [];
+            for (const { pageNumber, hash } of item._pageHashes) {
+                const current = buildSimHashOrderMeta(item, item.docId, pageNumber);
+                const overlap = findPageOverlap(hash, finalSimHashIndex, undefined, { current });
+                if (overlap) {
+                    deterministicOverlaps.push({ ...overlap, pageNumber, matchedPageNumber: overlap.pageNumber });
+                } else {
+                    finalSimHashIndex.push({
+                        hash,
+                        docId: item.docId,
+                        docLane: item.docLane,
+                        entryDate: current.entryDate,
+                        sourceEntryIndex: current.sourceEntryIndex,
+                        pageNumber,
+                    });
+                }
+            }
+            item.pageOverlaps = deterministicOverlaps;
+        }
+
+        const sanitizedAnalyses = individualAnalyses.map(({ errorObj, _pageHashes, ...rest }) => rest);
         return {
             individualAnalyses: sanitizedAnalyses,
             sourceDocuments: sanitizedAnalyses.map((item) => buildSourceDocumentRecord(item)),
@@ -1538,4 +1731,5 @@ module.exports = {
     buildAnalysisCoverage,
     isTransientAnalysisFailure,
     getExtractionTaskType,
+    cloneCanonicalForDuplicateDoc,
 };

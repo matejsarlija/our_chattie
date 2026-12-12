@@ -223,6 +223,87 @@ function groupIntoPageWindows(pageNumbers, windowSize = resolveBatchWindowPages(
     return windows;
 }
 
+function buildOcrTruncationMarker(from, to) {
+    return `[OCR TRUNCATED: omitted pages ${from}–${to}]`;
+}
+
+// Joins per-page texts in page order and inserts an explicit boundary marker at
+// every non-contiguous gap covered by skippedPageRanges, so Stage A and Cloyster
+// never read head+tail OCR concatenation as continuous prose. pageRanges keep
+// real offsets into the returned text (markers occupy the gap, not a page).
+function assembleOcrTranscript(orderedTexts, skippedPageRanges = []) {
+    const parts = [];
+    const pageRanges = [];
+    let cursor = 0;
+    let previousPageNumber = null;
+    const append = (value) => {
+        if (parts.length > 0) {
+            parts.push('\n\n');
+            cursor += 2;
+        }
+        const startIndex = cursor;
+        parts.push(value);
+        cursor += value.length;
+        return { startIndex, endIndex: cursor };
+    };
+    for (const entry of orderedTexts) {
+        if (
+            previousPageNumber !== null
+            && entry.pageNumber > previousPageNumber + 1
+            && Array.isArray(skippedPageRanges)
+            && skippedPageRanges.length > 0
+        ) {
+            const gapRanges = skippedPageRanges
+                .map((range) => ({
+                    from: Math.max(Number(range.from) || 0, previousPageNumber + 1),
+                    to: Math.min(Number(range.to) || 0, entry.pageNumber - 1),
+                }))
+                .filter((range) => range.to >= range.from);
+            for (const range of gapRanges) append(buildOcrTruncationMarker(range.from, range.to));
+        }
+        const range = append(entry.text);
+        pageRanges.push({ pageNumber: entry.pageNumber, startIndex: range.startIndex, endIndex: range.endIndex });
+        previousPageNumber = entry.pageNumber;
+    }
+    return { text: parts.join(''), pageRanges };
+}
+
+// Recomputes pageRanges against a stored transcript text (which may contain
+// truncation markers between pages) by locating each page's text in order.
+function pageRangesFromStoredTranscript(text, pageMap) {
+    const source = String(text || '');
+    const pageNums = Object.keys(pageMap || {})
+        .map(Number)
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
+    const ranges = [];
+    let cursor = 0;
+    for (const pageNumber of pageNums) {
+        const pageText = String(pageMap[pageNumber] || '');
+        if (!pageText) continue;
+        const found = source.indexOf(pageText, cursor);
+        if (found < 0) continue;
+        ranges.push({ pageNumber, startIndex: found, endIndex: found + pageText.length });
+        cursor = found + pageText.length;
+    }
+    return ranges;
+}
+
+// Lightweight quality gate for embedded (legacy) text layers on hybrid_mixed
+// pages: garbled OCR such as "OlB : IO()()3543913" has a very low alphanumeric
+// ratio or OCR symbol-confusion runs and must be re-read via Stage T instead.
+// Pages containing an 11-digit OIB or clean numeric tables are exempt.
+function isGarbledEmbeddedText(text) {
+    const raw = String(text || '');
+    const compact = raw.replace(/\s+/g, '');
+    if (compact.length < 16) return false;
+    if (/\d{11}/.test(compact)) return false;
+    const alnum = (compact.match(/[A-Za-zÀ-ž0-9]/g) || []).length;
+    if (alnum / compact.length < 0.55) return true;
+    if (/\b(?:OlB|01B|0IB)\s*:\s*[A-Za-z0-9()[\]{}]+|\(\)\(|\)\(\)|[()[\]{}|<>]{3,}/i.test(raw)) return true;
+    return false;
+}
+
 async function slicePdfWindowBytes(srcDoc, pageNumbers, maxWindowBytes = resolveMaxOcrWindowBytes()) {
     const subDoc = await PDFDocument.create();
     const indices = pageNumbers.map((pageNo) => pageNo - 1);
@@ -274,11 +355,23 @@ function readCachedPage(contentHash, pageNumber, sqliteStore, engine = 'stage-t'
         return cached;
     }
     try {
-        const fromSql = sqliteStore?.getOcrPage?.(contentHash, pageNumber, {
-            engine: 'page-cache',
-            promptVersion: OCR_PROMPT_VERSION,
-            modelId: engine,
-        }) ?? sqliteStore?.getOcrPage?.(contentHash, pageNumber);
+        // writeCachedPage persists modelId 'mistral-ocr' | GEMMA_RASTER_MODEL | GEMINI_RASTER_MODEL,
+        // so an exact-hint lookup only helps when the hint is a real model id; otherwise use the
+        // deterministic engine-preference lookup (no modelId constraint, promptVersion 2).
+        let fromSql = null;
+        if (sqliteStore?.getOcrPage) {
+            if (engine && engine !== 'stage-t' && engine !== 'page-cache') {
+                fromSql = sqliteStore.getOcrPage(contentHash, pageNumber, {
+                    engine: 'page-cache',
+                    promptVersion: OCR_PROMPT_VERSION,
+                    modelId: engine,
+                });
+            }
+            fromSql = fromSql ?? sqliteStore.getOcrPage(contentHash, pageNumber, {
+                engine: 'page-cache',
+                promptVersion: OCR_PROMPT_VERSION,
+            });
+        }
         if (typeof fromSql === 'string' && fromSql.length > 0) {
             ocrPageCache.set(key, fromSql);
             return fromSql;
@@ -632,9 +725,20 @@ async function transcribeDocumentViaStageT({
         });
     }
 
-    const targetOcrPages = Array.isArray(preflightDoc?.ocrPages) && preflightDoc.ocrPages.length > 0
+    const baseOcrPages = Array.isArray(preflightDoc?.ocrPages) && preflightDoc.ocrPages.length > 0
         ? preflightDoc.ocrPages
         : Array.from({ length: totalDocPages }, (_, idx) => idx + 1);
+    // hybrid_mixed pages whose embedded text layer is garbled legacy OCR must be
+    // re-read through Stage T instead of keeping corrupted text.
+    const garbledDigitalPages = (Array.isArray(preflightDoc?.pageAnalyses) ? preflightDoc.pageAnalyses : [])
+        .filter((page) => page?.hasUsableText
+            && typeof page.text === 'string'
+            && isGarbledEmbeddedText(page.text)
+            && Number.isInteger(page?.pageNumber)
+            && page.pageNumber >= 1
+            && page.pageNumber <= totalDocPages)
+        .map((page) => page.pageNumber);
+    const targetOcrPages = [...new Set([...baseOcrPages, ...garbledDigitalPages])];
     const { selectedPages, skippedPageRanges, truncated } = selectOcrPages(targetOcrPages);
 
     // Whole-document SQLite transcript cache hit check (covers scanned_full and hybrid_mixed)
@@ -649,7 +753,7 @@ async function transcribeDocumentViaStageT({
             || selectedPages.every((p) => Object.hasOwn(pageMap, p) || Object.hasOwn(pageMap, String(p)));
         if (coversSelected) {
             const pageRanges = pageNums.length > 0
-                ? buildPageRanges(pageNums.map((p) => String(pageMap[p] || '')), pageNums)
+                ? pageRangesFromStoredTranscript(cachedTranscript.text, pageMap)
                 : [];
             return buildExtractionResult({
                 text: cachedTranscript.text,
@@ -665,11 +769,12 @@ async function transcribeDocumentViaStageT({
         }
     }
 
-    // Build initial digital page map for hybrid_mixed documents
+    // Build initial digital page map for hybrid_mixed documents (garbled embedded
+    // text is excluded here and re-OCR'd below via garbledDigitalPages)
     const mergedPages = new Map();
     if (Array.isArray(preflightDoc?.pageAnalyses)) {
         for (const page of preflightDoc.pageAnalyses) {
-            if (page.hasUsableText && page.text) {
+            if (page.hasUsableText && page.text && !isGarbledEmbeddedText(page.text)) {
                 mergedPages.set(page.pageNumber, page.text);
             }
         }
@@ -867,22 +972,25 @@ async function transcribeDocumentViaStageT({
     const orderedTexts = orderedPageNums
         .map((p) => ({ pageNumber: p, text: String(mergedPages.get(p) || '') }))
         .filter((entry) => entry.text.length > 0);
-    const combinedText = orderedTexts.map((e) => e.text).join('\n\n');
-    const pageRanges = buildPageRanges(orderedTexts.map((e) => e.text), orderedTexts.map((e) => e.pageNumber));
+    const { text: combinedText, pageRanges } = assembleOcrTranscript(orderedTexts, skippedPageRanges);
     const ocrEngine = enginesUsed.size > 0 ? [...enginesUsed].join('+') : 'cache';
 
     const ocrObtainedCount = selectedPages.filter((p) => mergedPages.has(p)).length;
     const isPartialOcr = ocrObtainedCount < selectedPages.length;
     const pageMapObj = Object.fromEntries(orderedTexts.map((e) => [e.pageNumber, e.text]));
 
-    if (sqliteStore?.putOcrTranscript && enginesUsed.size > 0) {
+    // Persist even when every page came from the per-page cache / knownPageTexts
+    // (enginesUsed.size === 0), so hybrid docs never skip whole-document caching.
+    if (sqliteStore?.putOcrTranscript) {
         try {
             sqliteStore.putOcrTranscript({
                 contentHash,
                 engine: ocrEngine,
                 taskType: 'TranscribePage',
                 promptVersion: OCR_PROMPT_VERSION,
-                modelId: enginesUsed.has('mistral-ocr') ? 'or-mistral-ocr' : GEMMA_RASTER_MODEL,
+                modelId: enginesUsed.size === 0
+                    ? 'page-cache'
+                    : (enginesUsed.has('mistral-ocr') ? 'or-mistral-ocr' : GEMMA_RASTER_MODEL),
                 pageCount: orderedTexts.length,
                 text: combinedText,
                 pageMap: pageMapObj,
@@ -1082,14 +1190,16 @@ async function extractTextViaOCR(filePath, progressCallback, options = {}) {
         }
 
         const isPartialOcr = selectedPages.some((p) => !mergedPages.has(p));
+        const { text: combinedText, pageRanges } = assembleOcrTranscript(orderedTexts, skippedPageRanges);
         return buildExtractionResult({
-            text: orderedTexts.map((e) => e.text).join('\n\n'),
+            text: combinedText,
             method: 'ocr',
             ocrEngine: modelId,
             pages: orderedTexts.length,
-            pageRanges: buildPageRanges(orderedTexts.map((e) => e.text), orderedTexts.map((e) => e.pageNumber)),
+            pageRanges,
             truncated: truncated || isPartialOcr,
             skippedPageRanges,
+            reasonCode: truncated ? EXTRACTION_ERROR_CODES.OCR_PAGE_CAP : (isPartialOcr ? EXTRACTION_ERROR_CODES.OCR_PARTIAL : null),
             error: isPartialOcr ? EXTRACTION_ERROR_CODES.OCR_PARTIAL : null,
         });
     } catch (err) {
@@ -1345,6 +1455,10 @@ module.exports = {
     groupIntoPageWindows,
     buildSlicedWindows,
     buildOcrBatchInstruction,
+    buildOcrTruncationMarker,
+    assembleOcrTranscript,
+    pageRangesFromStoredTranscript,
+    isGarbledEmbeddedText,
     splitBatchedOcrPages,
     transcribeDocumentViaStageT,
     transcribeImageViaStageT,

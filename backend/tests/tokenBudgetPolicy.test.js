@@ -118,4 +118,33 @@ describe('TokenBudgetPolicy', () => {
         // Depth > 2 refuses to split even if huge
         expect(bisectSegmentOnNewline({ ...rootSeg, bisectDepth: 2 })).toBeNull();
     });
+
+    test('preserves sectionHint and tableBlockType on both unchunked and chunked segments (#8)', () => {
+        const shortRuling = '[ZAGLAVLJE]\nTrgovački sud u Splitu\n\n[IZREKA]\nI. Utvrđuje se tražbina.';
+        const unchunked = buildAdaptiveSegments(shortRuling, { docId: 'ruling-short', pageCount: 1 });
+        expect(unchunked.usedChunking).toBe(false);
+        expect(unchunked.segments[0].sectionHint).toBe('ZAGLAVLJE + IZREKA');
+
+        const longTable = Array.from({ length: 120 }, (_, idx) => `${idx + 1}. Vjerovnik ${idx + 1} | 1.000,00 EUR`).join('\n');
+        const chunked = buildAdaptiveSegments(`[[TABLE II]]\n${longTable}`, {
+            docId: 'table-long',
+            isTableDense: true,
+        });
+        expect(chunked.usedChunking).toBe(true);
+        expect(chunked.segments[0].tableBlockType).toBe('TABELA II');
+        expect(chunked.segments[1].tableBlockType).toBe('table_dense');
+
+        const customChunked = buildAdaptiveSegments('A'.repeat(4500), {
+            docId: 'custom-hints',
+            splitFn: () => [{
+                id: 'custom-1',
+                text: 'Sadržaj',
+                metadata: { startIndex: 0, endIndex: 7, sectionHint: 'OBRAZLOŽENJE', tableBlockType: 'TABELA I' },
+            }],
+        });
+        expect(customChunked.segments[0]).toMatchObject({
+            sectionHint: 'OBRAZLOŽENJE',
+            tableBlockType: 'TABELA I',
+        });
+    });
 });

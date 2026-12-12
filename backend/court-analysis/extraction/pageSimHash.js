@@ -36,15 +36,52 @@ function simHashSimilarity(left, right) {
     return 1 - hammingDistance(left, right) / SIMHASH_BITS;
 }
 
-function findPageOverlap(hash, candidates = [], threshold = PAGE_SIMILARITY_THRESHOLD) {
+function compareSimHashOrder(a = {}, b = {}) {
+    const dateA = a?.entryDate || '9999-99-99';
+    const dateB = b?.entryDate || '9999-99-99';
+    if (dateA !== dateB) return dateA.localeCompare(dateB);
+
+    const idxA = Number.isFinite(a?.sourceEntryIndex) ? a.sourceEntryIndex : Number.MAX_SAFE_INTEGER;
+    const idxB = Number.isFinite(b?.sourceEntryIndex) ? b.sourceEntryIndex : Number.MAX_SAFE_INTEGER;
+    if (idxA !== idxB) return idxA - idxB;
+
+    const docCmp = String(a?.docId || '').localeCompare(String(b?.docId || ''));
+    if (docCmp !== 0) return docCmp;
+
+    return (a?.pageNumber || 0) - (b?.pageNumber || 0);
+}
+
+function findPageOverlap(hash, candidates = [], threshold = PAGE_SIMILARITY_THRESHOLD, options = {}) {
+    const current = options?.current || null;
     let best = null;
     for (const candidate of candidates) {
+        if (current) {
+            if (current.docId && candidate.docId === current.docId) continue;
+            if (compareSimHashOrder(candidate, current) >= 0) continue;
+        }
         const similarity = simHashSimilarity(hash, candidate.hash);
-        if (similarity > threshold && (!best || similarity > best.similarity)) {
-            best = { docId: candidate.docId, pageNumber: candidate.pageNumber, similarity };
+        if (similarity <= threshold) continue;
+        const isBetter = !best
+            || similarity > best.similarity
+            || (similarity === best.similarity && compareSimHashOrder(candidate, best) < 0);
+        if (isBetter) {
+            best = {
+                docId: candidate.docId,
+                pageNumber: candidate.pageNumber,
+                similarity,
+                ...(candidate.docLane ? { docLane: candidate.docLane } : {}),
+                ...(candidate.entryDate ? { entryDate: candidate.entryDate } : {}),
+                ...(Number.isFinite(candidate.sourceEntryIndex) ? { sourceEntryIndex: candidate.sourceEntryIndex } : {}),
+            };
         }
     }
-    return best;
+    if (!best) return null;
+    return {
+        docId: best.docId,
+        pageNumber: best.pageNumber,
+        similarity: best.similarity,
+        ...(best.docLane ? { docLane: best.docLane } : {}),
+    };
 }
 
 module.exports = {
@@ -53,5 +90,6 @@ module.exports = {
     computePageSimHash,
     hammingDistance,
     simHashSimilarity,
+    compareSimHashOrder,
     findPageOverlap,
 };

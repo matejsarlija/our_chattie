@@ -8,19 +8,33 @@ const ADMIN_FAST_PATH_MAX_CHARS = 1000;
 const CURRENCY_FIGURE_RE = /\d+[.,]\d{2}/;
 const CURRENCY_UNIT_RE = /\b(?:EUR|HRK|kn|kuna|eura)\b/i;
 const CESSION_CUE_RE = /\b(?:ustup\w*|cesij\w*|ugovor\w*)\b/i;
+// Asset/auction cues keep a notice out of the $0 fast path (e.g. a substantive
+// FINA "Poziv na elektroničku javnu dražbu" even before its amounts are seen).
+const ASSET_CUE_RE = /\b(?:nekretnin\w*|drazb\w*|imovin\w*|prodaj\w*|hipotek\w*|zalog\w*)\b/i;
 
 const FILING_REF_RE = /\b(?:\d+\s+)?(?:Povrv|Povpr|Pžm|Pž|Pp|Pr|Ps|Pz|P|Stpn|Sts|Stv|St|Gžm|Gž|Revr|Rev|Ovrv|Ovr|Kir|Kžm|Kž|K|Sp|Su|Tt|Isp|Ik|Im|In|Ip|Is|Us|U|Žs|Ž|R1|R)[-\s]\d+\/\d{4}(?:-\d+)?\b/giu;
 const NUMERIC_DATE_RE = /\b(\d{1,2})\.(\d{1,2})\.(\d{4})\.?\b/;
 const ISO_DATE_RE = /\b(\d{4})-(\d{2})-(\d{2})\b/;
 const OIB_RE = /\b(\d{11})\b/g;
 
+// Routine transmittal titles ("Dopis ... na znanje") classify as admin for the
+// fast path without touching discovery-side docRoles stratification. Specific
+// phrases only — a substantive notice ("Poziv na elektroničku javnu dražbu")
+// must not become admin here.
+const TRANSMITTAL_TITLE_RE = /\b(?:dopis|obavijest|dostava|na znanje|urucenje)\b/;
+
 function resolveDocRole(file, explicitRole = null) {
     if (explicitRole) return explicitRole;
     const fileName = file?.text || file?.fileName || path.basename(file?.filePath || '');
-    return classifyDocRole({
+    const role = classifyDocRole({
         caseInfo: { title: file?.entryTitle || fileName },
         documentLinks: [{ text: fileName }],
     });
+    if (role === 'other') {
+        const title = normalizeText(file?.entryTitle || fileName);
+        if (TRANSMITTAL_TITLE_RE.test(title)) return 'admin';
+    }
+    return role;
 }
 
 function canUseAdminFastPath({ text, docRole = null, docClass = 'digital_text', file = null } = {}) {
@@ -37,6 +51,7 @@ function canUseAdminFastPath({ text, docRole = null, docClass = 'digital_text', 
 
     const folded = normalizeText(raw);
     if (CESSION_CUE_RE.test(folded)) return false;
+    if (ASSET_CUE_RE.test(folded)) return false;
     return true;
 }
 

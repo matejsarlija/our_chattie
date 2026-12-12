@@ -30,12 +30,20 @@ function clusterLines(spans) {
 }
 function isTotalLine(line) {
     const first = line.spans[0]?.text.trim() || '';
-    return /^(?:ukupno|sveukupno)\b/i.test(first)
+    return /^(?:ukupno|sveukupno|ukupan|ukupni)\b/i.test(first)
+        || /^ukup(?:an|ni)\s+tro[sš](?:ak|kov\w*)/i.test(line.text)
         || (/^(?:i{1,3}\.?\s*)?(?:viši|niži)\s+isplatni\s+red\b/i.test(line.text) && TOTAL_WORDS.test(line.text));
 }
 
+// Body-prose markers (case numbers like 599/2023, currency figures): such lines
+// are never table header bands even when a single span matches a header word.
+const PROSE_LINE_RE = /\d+\s*\/\s*\d{4}\b|\d+[.,]\d{2}\b/;
+
 function detectHeaderBands(lines, firstRowY) {
-    const headerLines = lines.filter((line) => line.y < firstRowY && line.spans.some((span) => HEADER_WORDS.test(span.text)))
+    const headerLines = lines.filter((line) => line.y < firstRowY
+        && line.text.length <= 200
+        && !PROSE_LINE_RE.test(line.text)
+        && line.spans.some((span) => HEADER_WORDS.test(span.text)))
         .slice(-7);
     const headerSpans = headerLines.flatMap((line) => line.spans)
         .filter((span) => HEADER_WORDS.test(span.text));
@@ -137,6 +145,27 @@ function bandsForPage(lines, rowStarts, priorBands = []) {
     return { ...detected, bands: priorBands, context: detected.context || '' };
 }
 
+// Extracts a payment-rank label ("ii visi isplatni red", "ii nizi isplatni red")
+// from block/table header context while preserving viši vs. niži tier.
+function isplatniRedFromContext(headerContext) {
+    if (!headerContext) return null;
+    const folded = normalizeText(headerContext);
+    const term = /isplatn\w*\s+red\w*/i.exec(folded);
+    if (!term) return null;
+    const rawBefore = folded.slice(Math.max(0, term.index - 40), term.index).trim();
+    const tierMatch = /(visi|nizi)\w*\s*$/i.exec(rawBefore);
+    const tier = tierMatch ? tierMatch[1].toLowerCase() : null;
+    const before = rawBefore
+        .replace(/(visi\w*|nizi\w*)\s*$/i, '')
+        .trim()
+        .replace(/[^a-z0-9.]+$/, '')
+        .trim();
+    const ordinal = /([ivx]{1,4})\.?\s*$/.exec(before) || /(prvi|drugi|treci|cetvrti|peti)\w*$/.exec(before);
+    if (!ordinal) return null;
+    const ord = (ordinal[1] || ordinal[2]).trim();
+    return [ord, tier, term[0]].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+}
+
 function rowFromSpans({ spans, bands, headerContext, tableNumber, pageRange, pageNumber, rowKind = 'line_item' }) {
     const numberBand = bands.find((band) => /r\.?\s*br|redni|broj/i.test(normalizeText(band.label)))
         || bands.find((band) => band.x < 100) || null;
@@ -169,6 +198,18 @@ function rowFromSpans({ spans, bands, headerContext, tableNumber, pageRange, pag
     const amountHrk = numericCellValue(/\bkn\b|hrk/);
     const amountEur = numericCellValue(/\beur\b/, /namiren/);
     const paidEur = numericCellValue(/namiren/);
+    // Payment rank: dedicated "Isplatni red" column when present, else the
+    // TABELA heading in the block header context (e.g. "II. viši isplatni red").
+    const isplatniBand = bandFor(/isplatn\w*\s*red|red\w*\s*isplatn|isplatnog\s*reda/);
+    const isplatniCell = isplatniBand ? joinedCell(cells, isplatniBand).trim() : '';
+    let isplatniRed = null;
+    if (isplatniCell && /(?:\d|[ivx]{1,4}\.?$|prvi|drugi|treci|cetvrti|peti)/i.test(isplatniCell)) {
+        isplatniRed = isplatniCell;
+    }
+    if (!isplatniRed) isplatniRed = isplatniRedFromContext(headerContext);
+    // Contested amount from the "osporeno" column, when the table has one.
+    const contestedBand = bandFor(/osporen/);
+    const contestedEur = contestedBand ? numberValue(joinedNumericCell(cells, contestedBand)) : null;
     const rowText = spans.slice().sort((a, b) => a.y - b.y || a.x - b.x)
         .map((span) => span.text.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ');
     const source = textOffsetRange(spans, pageRange);
@@ -187,6 +228,8 @@ function rowFromSpans({ spans, bands, headerContext, tableNumber, pageRange, pag
         establishedHrk: amountHrk,
         establishedEur: amountEur,
         paidEur,
+        isplatniRed,
+        contestedEur,
         cells: orderedBands.map((band) => ({ header: band.label, value: joinedNumericCell(cells, band) })).filter((cell) => cell.value),
         headerContext,
         quote: source ? null : rowText,
@@ -321,9 +364,18 @@ function buildLlmText(text, pageRanges, removedRanges) {
     return { text: parts.join('\n\n'), pageRanges: llmPageRanges };
 }
 
+function isOrdinalCell(cell, rbr) {
+    const header = normalizeText(cell?.header || '');
+    if (/^(?:r\.?\s*br\.?|redni\s+broj|rb\.?)$/.test(header)) return true;
+    const raw = String(cell?.value || '').replace(/\s+/g, ' ').trim();
+    if (!raw || !rbr) return false;
+    return raw === String(rbr) || raw === `${rbr}.` || raw === `${rbr})`;
+}
+
 function formatTableRow(row) {
     const values = (Array.isArray(row.cells) ? row.cells : [])
-        .map((cell) => String(cell?.value || '').replace(/\s+/g, ' ').trim().replace(/^\d{1,3}[.)]\s*/, ''))
+        .filter((cell) => !isOrdinalCell(cell, row.rbr))
+        .map((cell) => String(cell?.value || '').replace(/\s+/g, ' ').trim())
         .filter(Boolean);
     const hasValue = (value) => value && values.some((candidate) => normalizeText(candidate).includes(normalizeText(value)));
     if (row.creditor && row.creditor.length <= 120 && !hasValue(row.creditor)) values.unshift(row.creditor);
@@ -582,4 +634,4 @@ function parsePdfTableBlocks({ text = '', pageRanges = [], pageSpans = [] } = {}
     };
 }
 
-module.exports = { parsePdfTableBlocks };
+module.exports = { parsePdfTableBlocks, formatTableRow };

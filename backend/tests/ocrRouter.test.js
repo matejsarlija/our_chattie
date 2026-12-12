@@ -10,6 +10,8 @@ const {
     transcribeDocumentViaStageT,
     resetOcrPageCacheForTests,
     isMistralFilesBalanceExhausted,
+    isGarbledEmbeddedText,
+    assembleOcrTranscript,
     GEMMA_RASTER_MODEL,
 } = require('../court-analysis/extraction/ocrRouter');
 
@@ -326,6 +328,152 @@ describe('Stage T ocrRouter', () => {
         expect(creditLatch.isTripped()).toBe(true);
         expect(gemmaRaster).not.toHaveBeenCalled();
         expect(geminiRaster).not.toHaveBeenCalled();
+    });
+
+    test('injects an [OCR TRUNCATED] boundary marker at the head/tail gap of a >60p scan (#4)', async () => {
+        const all80 = Array.from({ length: 80 }, (_, idx) => idx + 1);
+        const pdfPath = path.join(tmpDir, 'scan80-marker.pdf');
+        fs.writeFileSync(pdfPath, await createBlankPdfBuffer(80));
+        const mistralOcr = jest.fn(async (messages) => {
+            const dataUrl = messages[0].content.find((p) => p.type === 'file').file.file_data;
+            const subPdf = await PDFDocument.load(Buffer.from(dataUrl.replace(/^data:application\/pdf;base64,/, ''), 'base64'));
+            const count = subPdf.getPageCount();
+            return {
+                content: Array.from({ length: count }, (_, idx) => `=== STRANICA ${idx + 1} ===\nTekst stranice`).join('\n'),
+            };
+        });
+
+        const result = await transcribeDocumentViaStageT({
+            preflightDoc: {
+                filePath: pdfPath,
+                fileName: 'scan80-marker.pdf',
+                docClass: 'scanned_full',
+                pageCount: 80,
+                ocrPages: all80,
+                pageAnalyses: [],
+            },
+            sqliteStore,
+            clients: { mistralOcr },
+        });
+
+        expect(result.truncated).toBe(true);
+        expect(result.skippedPageRanges).toEqual([{ from: 41, to: 60 }]);
+        expect(result.reasonCode).toBe('ocr-page-cap');
+        const marker = '[OCR TRUNCATED: omitted pages 41–60]';
+        expect(result.text).toContain(marker);
+        // Marker sits exactly at the head/tail gap: after page 40's range, before page 61's
+        const posMarker = result.text.indexOf(marker);
+        const range40 = result.pageRanges.find((r) => r.pageNumber === 40);
+        const range61 = result.pageRanges.find((r) => r.pageNumber === 61);
+        expect(range40).toBeDefined();
+        expect(range61).toBeDefined();
+        expect(range40.endIndex).toBeLessThan(posMarker);
+        expect(range61.startIndex).toBeGreaterThan(posMarker + marker.length);
+        expect(result.text.slice(range40.startIndex, range40.endIndex)).toBe('Tekst stranice');
+        expect(result.text.slice(range61.startIndex, range61.endIndex)).toBe('Tekst stranice');
+        // Persisted transcript keeps the marker too
+        const crypto = require('node:crypto');
+        const contentHash = crypto.createHash('sha256').update(fs.readFileSync(pdfPath)).digest('hex');
+        const stored = sqliteStore.getOcrTranscript({ contentHash });
+        expect(stored.text).toContain(marker);
+        expect(stored.truncated).toBe(true);
+    });
+
+    test('warm per-page OCR cache hits after writeCachedPage regardless of engine/modelId (#11)', async () => {
+        const pdfPath = path.join(tmpDir, 'cache2.pdf');
+        fs.writeFileSync(pdfPath, await createBlankPdfBuffer(2));
+        const mistralOcr = jest.fn(async () => ({
+            content: '=== STRANICA 1 ===\nPrva stranica teksta\n=== STRANICA 2 ===\nDruga stranica teksta',
+        }));
+        const preflightDoc = {
+            filePath: pdfPath,
+            fileName: 'cache2.pdf',
+            docClass: 'scanned_full',
+            pageCount: 2,
+            ocrPages: [1, 2],
+            pageAnalyses: [],
+        };
+        const first = await transcribeDocumentViaStageT({ preflightDoc, sqliteStore, clients: { mistralOcr } });
+        expect(first.error).toBeNull();
+        expect(mistralOcr).toHaveBeenCalledTimes(1);
+
+        // Drop the whole-document transcript row + in-memory page cache so only the
+        // per-page rows (modelId 'mistral-ocr', promptVersion 2) remain.
+        const crypto = require('node:crypto');
+        const contentHash = crypto.createHash('sha256').update(fs.readFileSync(pdfPath)).digest('hex');
+        sqliteStore.db.prepare("DELETE FROM ocr_transcripts WHERE instr(content_hash, ':p') = 0").run();
+        resetOcrPageCacheForTests();
+        const prevProvider = process.env.OCR_PROVIDER;
+        process.env.OCR_PROVIDER = 'raster'; // never construct a live client
+        try {
+            const second = await transcribeDocumentViaStageT({ preflightDoc, sqliteStore, clients: {} });
+            expect(second.fromCache).toBe(true);
+            expect(second.text).toBe(first.text);
+            expect(second.pages).toBe(2);
+            // enginesUsed.size === 0 → transcript still persisted (engine 'cache')
+            const stored = sqliteStore.getOcrTranscript({ contentHash });
+            expect(stored).not.toBeNull();
+            expect(stored.engine).toBe('cache');
+            expect(stored.text).toBe(first.text);
+        } finally {
+            if (prevProvider === undefined) delete process.env.OCR_PROVIDER;
+            else process.env.OCR_PROVIDER = prevProvider;
+        }
+    });
+
+    test('garbled embedded text on hybrid_mixed pages is re-OCR\'d via Stage T (#11)', async () => {
+        expect(isGarbledEmbeddedText('OlB : IO()()3543913')).toBe(true);
+        expect(isGarbledEmbeddedText('PROKURATOR d.o.o., OlB : IO()()3543913')).toBe(true);
+        expect(isGarbledEmbeddedText('OIB: 66124057408')).toBe(false);
+        expect(isGarbledEmbeddedText('Redoviti tekst stranice sa smislenim hrvatskim riječima i sadržajem.')).toBe(false);
+        expect(isGarbledEmbeddedText('1. 12.345,67 EUR 2. 8.910,00 EUR 3. 45.678,90 EUR')).toBe(false);
+        expect(isGarbledEmbeddedText('Ugovor o ustupu tražbina (dalje u tekstu: Cedent (C)) sklopljen dana 12.05.2024.')).toBe(false);
+
+        const pdfPath = path.join(tmpDir, 'hybrid-garbled.pdf');
+        fs.writeFileSync(pdfPath, await createBlankPdfBuffer(2));
+        const mistralOcr = jest.fn(async () => ({
+            content: '=== STRANICA 1 ===\nOčitan tekst prve stranice\n=== STRANICA 2 ===\nOčitan tekst druge stranice',
+        }));
+        const result = await transcribeDocumentViaStageT({
+            preflightDoc: {
+                filePath: pdfPath,
+                fileName: 'hybrid-garbled.pdf',
+                docClass: 'hybrid_mixed',
+                pageCount: 2,
+                digitalPages: [1],
+                ocrPages: [2],
+                pageAnalyses: [
+                    { pageNumber: 1, hasUsableText: true, text: 'OlB : IO()()3543913' },
+                    { pageNumber: 2, hasUsableText: false, text: '' },
+                ],
+            },
+            sqliteStore,
+            clients: { mistralOcr },
+        });
+        expect(mistralOcr).toHaveBeenCalledTimes(1);
+        expect(result.method).toBe('hybrid');
+        expect(result.text).toContain('Očitan tekst prve stranice');
+        expect(result.text).not.toContain('IO()()');
+        expect(result.pages).toBe(2);
+    });
+
+    test('assembleOcrTranscript inserts markers only at covered gaps and keeps page offsets', () => {
+        const entries = [
+            { pageNumber: 1, text: 'aaa' },
+            { pageNumber: 2, text: 'bbb' },
+            { pageNumber: 61, text: 'ccc' },
+        ];
+        const { text, pageRanges } = assembleOcrTranscript(entries, [{ from: 41, to: 60 }]);
+        const marker = '[OCR TRUNCATED: omitted pages 41–60]';
+        expect(text).toBe(`aaa\n\nbbb\n\n${marker}\n\nccc`);
+        expect(pageRanges).toEqual([
+            { pageNumber: 1, startIndex: 0, endIndex: 3 },
+            { pageNumber: 2, startIndex: 5, endIndex: 8 },
+            { pageNumber: 61, startIndex: 8 + 2 + marker.length + 2, endIndex: 8 + 2 + marker.length + 2 + 3 },
+        ]);
+        // No skipped ranges → plain join, no markers
+        const plain = assembleOcrTranscript(entries, []);
+        expect(plain.text).toBe('aaa\n\nbbb\n\nccc');
     });
 
     test('latches mistralFilesBalanceExhausted across subsequent docs without tripping creditLatch', async () => {

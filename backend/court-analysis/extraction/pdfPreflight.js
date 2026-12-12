@@ -225,10 +225,17 @@ async function inspectSingleDocument({ file, index, sqliteStore, workerPool, sig
             caseInfo: { title: file?.entryTitle || file?.text || path.basename(filePath) },
             documentLinks: [{ text: file?.text || file?.fileName || path.basename(filePath) }],
         });
+        const pageOneRange = Array.isArray(extracted.pageRanges) && extracted.pageRanges.length > 0
+            ? (extracted.pageRanges.find((range) => range.pageNumber === 1) || extracted.pageRanges[0])
+            : null;
+        const page1Text = pageOneRange
+            ? extracted.text.slice(pageOneRange.startIndex, pageOneRange.endIndex)
+            : extracted.text.slice(0, 4000);
         const docLane = classifyDocLane({
             entryTitle: file?.entryTitle || '',
             fileName: file?.text || file?.fileName || path.basename(filePath),
-            page1Text: extracted.text,
+            page1Text,
+            pageCount: extracted.pages || 1,
         });
         const hasCheckpointCache = Boolean(sqliteStore?.hasSegmentCheckpointForContentHash?.(contentHash, {
             promptHash: require('./prompts').PROMPT_HASH_V5,

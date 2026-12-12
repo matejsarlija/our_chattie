@@ -571,4 +571,229 @@ describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_c
         expect(second.individualAnalyses[0].fromCache).toBe(true);
         expect(second.individualAnalyses[0].docClass).toBe('scanned_image');
     });
+
+    test('never blanks single-page creditor_schedule docs on pageSimHash overlap (#2)', async () => {
+        const priorPath = path.join(tmpDir, 'racun-prior.txt');
+        const singlePagePath = path.join(tmpDir, 'racun-adria.txt');
+        const invoiceBody = 'Račun br. 2-2025\nAdria Rijeka d.o.o.\nIznos za naplatu: 84.150,00 EUR\nUsluge prijevoza i skladištenja robe u stečajnom postupku.';
+        fs.writeFileSync(priorPath, `=== STRANICA 1 ===\n${invoiceBody}`, 'utf8');
+        fs.writeFileSync(singlePagePath, `=== STRANICA 1 ===\n${invoiceBody}\nNapomena: kopija`, 'utf8');
+
+        const invokeTask = jest.fn(async () => ({
+            content: JSON.stringify({
+                summary: 'Račun Adria Rijeka 84.150,00 EUR.',
+                amounts: [{ description: 'Račun 2-2025', amount: 84150, currency: 'EUR', amountRole: 'line_item', quote: 'Iznos za naplatu: 84.150,00 EUR' }],
+            }),
+            usage_metadata: { input_tokens: 40, output_tokens: 20, total_tokens: 60 },
+            response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.001 } },
+        }));
+
+        const result = await analyzeClusterDocuments({
+            files: [
+                { filePath: priorPath, text: 'Prilog-1.txt', entryTitle: 'Diobni popis', sourceEntryIndex: 0 },
+                { filePath: singlePagePath, text: 'Račun-Adria.txt', entryTitle: 'Diobni popis', sourceEntryIndex: 1 },
+            ],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+
+        expect(result.individualAnalyses).toHaveLength(2);
+        expect(result.individualAnalyses[1].aiResult?.summary).toBe('Račun Adria Rijeka 84.150,00 EUR.');
+        expect(result.individualAnalyses[1].aiResult?.amounts).toHaveLength(1);
+    });
+
+    test('clones and re-keys retrievalChunks and fact sourceChunkIds on intra-run duplicates (#3)', async () => {
+        const docA = path.join(tmpDir, 'dup-owner-a.txt');
+        const docB = path.join(tmpDir, 'dup-owner-b.txt');
+        const body = Array.from({ length: 12 }, (_, i) => `Vjerovnik Mikulić d.o.o. OIB 12345678901 potražuje ${100 + i},00 EUR po računu.`).join('\n');
+        fs.writeFileSync(docA, body, 'utf8');
+        fs.writeFileSync(docB, body, 'utf8');
+
+        const invokeTask = jest.fn(async () => ({
+            content: JSON.stringify({
+                summary: 'Prijava tražbine Mikulić d.o.o.',
+                documentParties: [{ name: 'Mikulić d.o.o.', oib: '12345678901', role: 'vjerovnik', quote: 'Vjerovnik Mikulić d.o.o. OIB 12345678901' }],
+                amounts: [{ description: 'Tražbina', amount: 100, currency: 'EUR', amountRole: 'line_item', quote: 'potražuje 100,00 EUR po računu.' }],
+            }),
+            usage_metadata: { input_tokens: 50, output_tokens: 30, total_tokens: 80 },
+            response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.001 } },
+        }));
+
+        const result = await analyzeClusterDocuments({
+            files: [
+                { filePath: docA, text: 'Podnesak-A.txt', entryTitle: 'Podnesak', sourceEntryIndex: 0 },
+                { filePath: docB, text: 'Podnesak-B.txt', entryTitle: 'Podnesak', sourceEntryIndex: 1 },
+            ],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+
+        const [firstDoc, secondDoc] = result.individualAnalyses;
+        expect(firstDoc.docId).not.toBe(secondDoc.docId);
+        expect(secondDoc.fromCache).toBe(true);
+        expect(secondDoc.retrievalChunks.length).toBeGreaterThan(0);
+        expect(secondDoc.retrievalChunks.every((c) => c.metadata.docId === secondDoc.docId)).toBe(true);
+        expect(secondDoc.retrievalChunks[0].id).not.toBe(firstDoc.retrievalChunks[0].id);
+        const dupChunkIds = new Set(secondDoc.retrievalChunks.map((c) => c.id));
+        expect(dupChunkIds.has(secondDoc.aiResult.amounts[0].sourceChunkId)).toBe(true);
+        expect(dupChunkIds.has(secondDoc.aiResult.documentParties[0].sourceChunkId)).toBe(true);
+    });
+
+    test('preserves non-empty pageNumbers on court_ruling retrievalChunks after splitCroatianRuling (#5)', async () => {
+        const rulingPath = path.join(tmpDir, 'rjesenje-pages.txt');
+        const p1 = `=== STRANICA 1 ===\nTrgovački sud u Splitu\nPoslovni broj: St-2/2013-999\nRJEŠENJE\nI. Utvrđuje se tražbina vjerovnika u iznosu od 5.000,00 EUR po prijavi od 10.01.2024.`;
+        const p2 = `=== STRANICA 2 ===\nOBRAZLOŽENJE\nStečajni upravitelj je ispitao prijavljenu tražbinu i utvrdio njezinu osnovanost temeljem dostavljene dokumentacije.`;
+        fs.writeFileSync(rulingPath, `${p1}\n${p2}`, 'utf8');
+
+        const invokeTask = jest.fn(async () => ({
+            content: JSON.stringify({
+                caseNumber: 'St-2/2013-999',
+                summary: 'Rješenje o utvrđenju tražbine.',
+                amounts: [{ description: 'Tražbina', amount: 5000, currency: 'EUR', amountRole: 'line_item', quote: 'iznosu od 5.000,00 EUR' }],
+            }),
+            usage_metadata: { input_tokens: 40, output_tokens: 20, total_tokens: 60 },
+            response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.001 } },
+        }));
+
+        const result = await analyzeClusterDocuments({
+            files: [{ filePath: rulingPath, text: 'Rješenje.txt', entryTitle: 'Rješenje', sourceEntryIndex: 0 }],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+
+        const rulingDoc = result.individualAnalyses[0];
+        expect(rulingDoc.docLane).toBe(DOC_LANES.COURT_RULING);
+        expect(rulingDoc.retrievalChunks.length).toBeGreaterThan(0);
+        expect(rulingDoc.retrievalChunks.every((c) => Array.isArray(c.metadata.pageNumbers) && c.metadata.pageNumbers.length > 0)).toBe(true);
+    });
+
+    test('keeps earlier-dated creditor_schedule canonical even when later filing finishes first (#2 determinism)', async () => {
+        const laterPath = path.join(tmpDir, 'later-schedule.txt');
+        const earlierPath = path.join(tmpDir, 'earlier-schedule.txt');
+        const sharedPage1 = 'Diobeni popis vjerovnika II. višeg isplatnog reda: Vodovod d.o.o. OIB 89406825003, iznos 75,58 EUR.';
+        const uniquePage2Later = 'Zaključna rekapitulacija kasnijeg popisa za 2025. godinu i podaci o troškovima.';
+        const uniquePage2Earlier = 'Zaključna rekapitulacija ranijeg popisa za 2020. godinu i napomena suca.';
+        fs.writeFileSync(laterPath, `=== STRANICA 1 ===\n${sharedPage1}\n=== STRANICA 2 ===\n${uniquePage2Later}`, 'utf8');
+        fs.writeFileSync(earlierPath, `=== STRANICA 1 ===\n${sharedPage1}\n=== STRANICA 2 ===\n${uniquePage2Earlier}`, 'utf8');
+
+        const invokeTask = jest.fn(async (_taskType, messages) => {
+            const promptText = messages.map((m) => m.content).join('\n');
+            if (promptText.includes('2020. godinu') && promptText.includes('Vodovod d.o.o.')) {
+                return {
+                    content: JSON.stringify({
+                        summary: 'Raniji diobeni popis sadrži obje stranice.',
+                        amounts: [{ description: 'Vodovod', amount: 75.58, currency: 'EUR', amountRole: 'line_item', quote: 'iznos 75,58 EUR' }],
+                    }),
+                    usage_metadata: { input_tokens: 40, output_tokens: 20, total_tokens: 60 },
+                    response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.001 } },
+                };
+            }
+            return {
+                content: JSON.stringify({ summary: 'Kasniji popis s maskiranom prvom stranicom.', amounts: [] }),
+                usage_metadata: { input_tokens: 40, output_tokens: 20, total_tokens: 60 },
+                response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.001 } },
+            };
+        });
+
+        const result = await analyzeClusterDocuments({
+            files: [
+                { filePath: laterPath, text: 'Kasniji-diobeni.txt', entryTitle: 'Diobeni popis', entryDate: '2025-10-14', sourceEntryIndex: 0 },
+                { filePath: earlierPath, text: 'Raniji-diobeni.txt', entryTitle: 'Diobeni popis', entryDate: '2020-01-10', sourceEntryIndex: 1 },
+            ],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+        });
+
+        const earlierDoc = result.individualAnalyses.find((d) => d.text === 'Raniji-diobeni.txt');
+        const laterDoc = result.individualAnalyses.find((d) => d.text === 'Kasniji-diobeni.txt');
+        expect(earlierDoc.pageOverlaps).toEqual([]);
+        expect(earlierDoc.aiResult.amounts).toHaveLength(1);
+        expect(laterDoc.pageOverlaps).toHaveLength(1);
+        expect(laterDoc.pageOverlaps[0]).toMatchObject({ docId: earlierDoc.docId, pageNumber: 1, matchedPageNumber: 1 });
+    });
+
+    test('propagates OCR page-cap truncation into degraded:true + ocr-page-cap reasonCode (#4)', async () => {
+        const { PDFDocument } = require('pdf-lib');
+        const crypto = require('node:crypto');
+        const pdfPath = path.join(tmpDir, 'kerum115.pdf');
+        const pdfDoc = await PDFDocument.create();
+        for (let i = 0; i < 115; i += 1) pdfDoc.addPage([200, 300]);
+        const pdfBytes = Buffer.from(await pdfDoc.save());
+        fs.writeFileSync(pdfPath, pdfBytes);
+        const contentHash = crypto.createHash('sha256').update(pdfBytes).digest('hex');
+
+        // Seed the whole-document OCR transcript cache as a truncated 60-page capture
+        // (40p head + 20p tail) exactly as transcribeDocumentViaStageT would persist it.
+        const head = Array.from({ length: 40 }, (_, i) => `Stranica ${i + 1} sadržaj`);
+        const tail = Array.from({ length: 20 }, (_, i) => `Stranica ${96 + i} sadržaj`);
+        const marker = '[OCR TRUNCATED: omitted pages 41–95]';
+        const pageTexts = [...head, ...tail];
+        const text = [...head, marker, ...tail].join('\n\n');
+        const pageMap = Object.fromEntries(pageTexts.map((t, i) => [i < 40 ? i + 1 : 96 + (i - 40), t]));
+        sqliteStore.putOcrTranscript({
+            contentHash,
+            engine: 'mistral-ocr',
+            promptVersion: 2,
+            modelId: 'or-mistral-ocr',
+            pageCount: 60,
+            text,
+            pageMap,
+            truncated: true,
+        });
+
+        const invokeTask = jest.fn(async () => ({
+            content: JSON.stringify({ summary: 'Skraćeni OCR dokument.' }),
+            usage_metadata: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+            response_metadata: { finish_reason: 'stop', usageDetails: { cost_usd: 0.0001 } },
+        }));
+
+        // Mock worker pool: Stage T0 inspects the blank 115p PDF as scanned_full
+        // (no embedded text), so analysis goes through the Stage T OCR path that
+        // hits the seeded whole-document transcript cache — fully offline.
+        const mockWorkerPool = {
+            size: 2,
+            run: jest.fn(async (type) => {
+                expect(type).toBe('inspectPdf');
+                return {
+                    docClass: 'scanned_full',
+                    pageCount: 115,
+                    digitalPages: [],
+                    ocrPages: Array.from({ length: 115 }, (_, i) => i + 1),
+                    blankPages: Array.from({ length: 115 }, (_, i) => i + 1),
+                    pageAnalyses: [],
+                    pageRanges: [],
+                    text: '',
+                    method: null,
+                    tableDense: false,
+                    pageSpans: [],
+                    reasonCode: null,
+                    error: null,
+                };
+            }),
+        };
+
+        const result = await analyzeClusterDocuments({
+            files: [{ filePath: pdfPath, text: 'kerum.pdf', sourceEntryIndex: 0 }],
+            caseInfo: { participants: [] },
+            sqliteStore,
+            taskRouter: { invokeTask },
+            workerPool: mockWorkerPool,
+        });
+
+        const item = result.individualAnalyses[0];
+        expect(item.error).toBeUndefined();
+        expect(item.truncated).toBe(true);
+        expect(item.degraded).toBe(true);
+        expect(item.reasonCode).toBe('ocr-page-cap');
+        expect(item.skippedPageRanges).toEqual([{ from: 41, to: 95 }]);
+        expect(item.extraction.truncated).toBe(true);
+        expect(item.extraction.skippedPageRanges).toEqual([{ from: 41, to: 95 }]);
+        // Coverage surfaces it as partial, not complete
+        expect(result.coverage.partial).toBe(1);
+        expect(result.coverage.complete).toBe(false);
+    }, 30000);
 });

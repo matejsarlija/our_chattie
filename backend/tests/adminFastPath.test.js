@@ -83,4 +83,33 @@ describe('Stage T0.5 adminFastPath', () => {
             docClass: 'scanned_full',
         })).toBe(false);
     });
+
+    test('Wave B: routine "Dopis ... na znanje" transmittals qualify; FINA auction notices never do (#6)', () => {
+        const dopis = [
+            'Dopis - obavijest na znanje',
+            'Poslovni broj: St-2/2013-901',
+            'Dostava na znanje svim strankama u postupku.',
+        ].join('\n');
+        expect(canUseAdminFastPath({
+            text: dopis,
+            docClass: 'digital_text',
+            file: { text: 'Dopis - na znanje.pdf', entryTitle: 'Dopis - obavijest na znanje' },
+        })).toBe(true);
+
+        // FINA-style substantive auction notice: has currency figures → declined
+        const fina = 'Poziv na elektroničku javnu dražbu nekretnine, početna cijena 250.000,00 EUR. Rok: 30 dana.';
+        expect(canUseAdminFastPath({
+            text: fina,
+            docClass: 'digital_text',
+            file: { text: 'Poziv na elektroničku javnu dražbu.pdf', entryTitle: 'Poziv na elektroničku javnu dražbu' },
+        })).toBe(false);
+
+        // Even without amounts, the dražba/nekretnina asset cue keeps it out of the $0 path
+        const finaNoAmount = 'Poziv na elektroničku javnu dražbu nekretnine. Rok za prijavu je 30 dana od objave.';
+        expect(canUseAdminFastPath({
+            text: finaNoAmount,
+            docClass: 'digital_text',
+            file: { text: 'Poziv na elektroničku javnu dražbu.pdf', entryTitle: 'Poziv na elektroničku javnu dražbu' },
+        })).toBe(false);
+    });
 });

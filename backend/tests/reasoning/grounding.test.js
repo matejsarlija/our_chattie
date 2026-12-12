@@ -124,6 +124,19 @@ describe('reasoning grounding containment check', () => {
         expect(countGroundedClaims([{ amounts: aiResult.amounts, propertyFlow: [] }])).toEqual({ groundedClaims: 0, totalClaims: 1 });
     });
 
+    test.each([
+        ['newline inside OIB label', 'KERUM d.o.o., OIB:\n66124057408', 'KERUM d.o.o., OIB: 66124057408. Tražbina...'],
+        ['punctuation spacing', 'Užarska 28 , OIB: 66124057408', 'KERUM d.o.o., Užarska 28, OIB: 66124057408, sjedište...'],
+        ['spaced dots in d.o.o .', 'KERUM d.o.o ., OIB: 66124057408', 'KERUM d.o.o., OIB: 66124057408.'],
+        ['OCR OIB label 01B:', '01B: 66124057408', 'KERUM d.o.o. 01B: 66124057408.'],
+        ['markdown pipe separators', 'Kerum d.o.o. | OIB: 66124057408', 'Kerum d.o.o. | OIB: 66124057408 | 10.000,00 EUR'],
+    ])('grounding tolerates %s', (_desc, quote, source) => {
+        expect(isQuoteGrounded(quote, source)).toBe(true);
+        const aiResult = { documentParties: [{ name: 'KERUM', oib: '66124057408', quote }] };
+        applyGroundingToAnalysis(aiResult, source);
+        expect(aiResult.documentParties[0].grounded).toBe(true);
+    });
+
     test('single paraphrased/OCR-mangled token still grounds, invented quotes do not', () => {
         // One word swapped out of six → 5/6 token overlap → grounded.
         expect(isQuoteGrounded(

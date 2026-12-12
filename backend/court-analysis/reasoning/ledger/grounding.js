@@ -14,8 +14,25 @@ function collapseWhitespace(value) {
     return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
+// Normalization shared by quote containment and party-quote matching. Beyond
+// diacritic folding + whitespace collapsing it repairs formatting noise that
+// otherwise breaks verbatim containment: Markdown table pipes, spaces before
+// punctuation ("Užarska 28 , OIB:"), and OCR letter substitutions in the word
+// "OIB" itself ("01B:", "OlB:", "0IB:").
+function normalizeForGroundingRaw(value) {
+    return collapseWhitespace(
+        normalizeText(value)
+            .replace(/\s+([,.;:!?)\]])/g, '$1')
+            .replace(/([(\[])\s+/g, '$1')
+            .replace(/\b01b\b/g, 'oib')
+            .replace(/\bolb\b/g, 'oib')
+            .replace(/\b0ib\b/g, 'oib'),
+    );
+}
+
 function normalizeForGrounding(value) {
-    return collapseWhitespace(normalizeText(value));
+    // Markdown pipes become spaces for quote containment.
+    return collapseWhitespace(normalizeForGroundingRaw(value).replace(/\|/g, ' '));
 }
 
 // Token-overlap fallback threshold. Exact containment above stays the fast
@@ -66,8 +83,13 @@ function isDocumentPartyGrounded(entry, sourceText) {
     const oib = entry.oib.replace(/[\s-]/g, '');
     if (!/^\d{11}$/.test(oib)) return false;
     if (typeof entry.quote !== 'string' || typeof sourceText !== 'string') return false;
-    const normalizeEvidence = (text) => normalizeForGrounding(text)
-        .replace(/(\d)[\s-]+(?=\d)/g, '$1');
+    // Join digit groups across spaces/hyphens BEFORE folding pipes to spaces, so
+    // "OIB: 66124057408 | 10.000,00" never merges the OIB with the next figure.
+    const normalizeEvidence = (text) => collapseWhitespace(
+        normalizeForGroundingRaw(text)
+            .replace(/(\d)[\s-]+(?=\d)/g, '$1')
+            .replace(/\|/g, ' '),
+    );
     const quote = normalizeEvidence(entry.quote);
     const source = normalizeEvidence(sourceText);
     const identifier = new RegExp(`(^|[^a-z0-9])${oib}(?![a-z0-9])`);

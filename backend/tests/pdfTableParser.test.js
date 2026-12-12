@@ -6,7 +6,7 @@ const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.js');
 const { buildAnalysisMessages } = require('../court-analysis/extraction/prompts');
 const { getExtractionTaskType } = require('../court-analysis/extraction/documentAnalyzer');
 const { inspectPdfBuffer } = require('../court-analysis/extraction/pdfText');
-const { parsePdfTableBlocks } = require('../court-analysis/extraction/pdfTableParser');
+const { parsePdfTableBlocks, formatTableRow } = require('../court-analysis/extraction/pdfTableParser');
 const { buildRetrievalChunks } = require('../court-analysis/reasoning/retrieval/chunker');
 const { resolveFactRetrievalChunkIds } = require('../court-analysis/reasoning/retrieval/factChunkResolver');
 const { validateExtraction } = require('../court-analysis/reasoning/schema/extractionSchema');
@@ -138,5 +138,129 @@ describe('pdfTableParser with unmocked pdf.js', () => {
         expect(messages[1].content).toContain(fallback.headerContext);
         expect(parsed.tableRows).toHaveLength(0);
         for (const ordinal of ['1.', '2.', '3.']) expect(parsed.llmText).toContain(ordinal);
+    });
+
+    test('extracts isplatniRed + contestedEur deterministically, excludes prose from headerContext, recognizes "Ukupan trošak" (#7)', () => {
+        const headerWords = ['R.br.', 'Naziv vjerovnika', 'OIB', 'Isplatni red', 'Utvrđeno (EUR)', 'Osporen (EUR)'];
+        const headerX = [10, 120, 240, 300, 380, 460];
+        const rowWords = ['1.', 'Kerum d.o.o.', '66124057408', 'II', '10.000,00', '2.500,00'];
+        const lines = [
+            { y: 1, words: ['TABELA II — Viši isplatni red'], xs: [600] },
+            { y: 6, words: ['ELEKTRA u stečaju 599/2023, vjerovnik u postupku'], xs: [50] },
+            { y: 10, words: headerWords, xs: headerX },
+            { y: 30, words: rowWords, xs: headerX },
+            { y: 50, words: ['Ukupan trošak', '12.500,00'], xs: [120, 380] },
+        ];
+        const text = lines.map((line) => line.words.join(' ')).join('\n');
+        // compute span offsets
+        let cursor = 0;
+        const spans = [];
+        for (const line of lines) {
+            let lineStart = cursor;
+            for (let i = 0; i < line.words.length; i += 1) {
+                const word = line.words[i];
+                const startIndex = text.indexOf(word, lineStart);
+                spans.push({
+                    text: word,
+                    x: line.xs[i],
+                    y: line.y,
+                    width: word.length * 5,
+                    startIndex,
+                    endIndex: startIndex + word.length,
+                });
+                lineStart = startIndex + word.length;
+            }
+            cursor = text.indexOf('\n', lineStart) + 1;
+        }
+        const parsed = parsePdfTableBlocks({
+            text,
+            pageRanges: [{ pageNumber: 1, startIndex: 0, endIndex: text.length }],
+            pageSpans: [{ pageNumber: 1, spans }],
+        });
+
+        expect(parsed.tableBlocks).toHaveLength(1);
+        const block = parsed.tableBlocks[0];
+        expect(block.tableNumber).toBe('II');
+        expect(block.fallback).toBe(false);
+        // Body prose with a case number is not pulled into headerContext...
+        expect(block.headerContext).not.toContain('ELEKTRA');
+        // ...while the TABELA heading (with the rank phrase) is.
+        expect(block.headerContext).toContain('Viši isplatni red');
+
+        const row = parsed.tableRows.find((r) => r.rowKind === 'line_item');
+        expect(row).toBeDefined();
+        expect(row.creditor).toBe('Kerum d.o.o.');
+        expect(row.oib).toBe('66124057408');
+        expect(row.isplatniRed).toBe('II');
+        expect(row.contestedEur).toBe(2500);
+        expect(row.establishedEur).toBe(10000);
+
+        // "Ukupan trošak ..." is recognized as a total line
+        const totals = parsed.tableRows.filter((r) => r.rowKind !== 'line_item');
+        expect(totals).toHaveLength(1);
+        expect(totals[0].rowKind).toBe('total');
+        expect(totals[0].establishedEur).toBe(12500);
+
+        // Deterministic rows flow into the schema fields (expandTableRows via validateExtraction)
+        const facts = validateExtraction({ tableRows: parsed.tableRows }).value;
+        const lineItem = facts.amounts.find((a) => a.amountRole === 'line_item' && !a.description.includes('osporeno'));
+        expect(lineItem.isplatniRed).toBe('II');
+        const contested = facts.amounts.find((a) => a.description.includes('osporeno'));
+        expect(contested.amountEur).toBe(2500);
+    });
+
+    test('falls back to header-context isplatniRed when the table has no rank column (#7)', () => {
+        const headerWords = ['R.br.', 'Naziv vjerovnika', 'OIB', 'Utvrđeno (EUR)'];
+        const headerX = [10, 120, 240, 380];
+        const rowWords = ['1.', 'Kerum d.o.o.', '66124057408', '10.000,00'];
+        const lines = [
+            { y: 1, words: ['TABELA III — Niži isplatni red'], xs: [600] },
+            { y: 10, words: headerWords, xs: headerX },
+            { y: 30, words: rowWords, xs: headerX },
+        ];
+        const text = lines.map((line) => line.words.join(' ')).join('\n');
+        let cursor = 0;
+        const spans = [];
+        for (const line of lines) {
+            let lineStart = cursor;
+            for (let i = 0; i < line.words.length; i += 1) {
+                const word = line.words[i];
+                const startIndex = text.indexOf(word, lineStart);
+                spans.push({ text: word, x: line.xs[i], y: line.y, width: word.length * 5, startIndex, endIndex: startIndex + word.length });
+                lineStart = startIndex + word.length;
+            }
+            cursor = text.indexOf('\n', lineStart) + 1;
+        }
+        const parsed = parsePdfTableBlocks({
+            text,
+            pageRanges: [{ pageNumber: 1, startIndex: 0, endIndex: text.length }],
+            pageSpans: [{ pageNumber: 1, spans }],
+        });
+        const row = parsed.tableRows.find((r) => r.rowKind === 'line_item');
+        expect(row).toBeDefined();
+        expect(row.isplatniRed).toBe('iii nizi isplatni red');
+        expect(row.contestedEur).toBeNull();
+    });
+
+    test('preserves Croatian thousands-separated numbers in formatTableRow without amputating leading digits (#1)', () => {
+        const formatted = formatTableRow({
+            rbr: '2',
+            rowKind: 'line_item',
+            creditor: 'Lager Bašić doo',
+            oib: '49617677906',
+            address: 'Trgovačka ul.3, Donji Stupnik',
+            cells: [
+                { header: 'R.br.', value: '2.' },
+                { header: 'Vjerovnik', value: 'Lager Bašić doo' },
+                { header: 'Prijavljeno', value: '11.979,36' },
+                { header: 'Utvrđeno', value: '1.589,93' },
+                { header: 'Namireno', value: '122.879,24' },
+            ],
+        });
+        expect(formatted).toContain('R.br.: 2');
+        expect(formatted).not.toContain('R.br.: 2 | 2.');
+        expect(formatted).toContain('11.979,36');
+        expect(formatted).toContain('1.589,93');
+        expect(formatted).toContain('122.879,24');
     });
 });
