@@ -152,6 +152,7 @@ CREATE TABLE IF NOT EXISTS run_facts (
   grounded INTEGER NOT NULL DEFAULT 0,
   doc_hash TEXT,
   doc_id TEXT,
+  doc_lane TEXT,
   source_entry_index INTEGER,
   source_chunk_id TEXT,
   source_start_index INTEGER,
@@ -348,6 +349,7 @@ const FACT_RELATIONAL_COLUMN_KEYS = new Set([
   'claimRegistryNumber', 'claim_registry_number', 'filingReference', 'filing_reference',
   'canonicalPartyId', 'canonical_party_id', 'payerOib', 'payer_oib',
   'recipientOib', 'recipient_oib', 'grounded', 'docHash', 'doc_hash', 'docId', 'doc_id',
+  'docLane', 'doc_lane',
   'sourceEntryIndex', 'source_entry_index', 'sourceChunkId', 'source_chunk_id',
   'sourceStartIndex', 'source_start_index', 'sourceEndIndex', 'source_end_index',
   'sourcePages', 'source_pages', 'rawJson', 'raw_json',
@@ -393,6 +395,16 @@ function extractFactDocId(fact) {
     ?? null;
 }
 
+function extractFactDocLane(fact) {
+  if (!fact || typeof fact !== 'object') return null;
+  return fact.doc_lane
+    ?? fact.docLane
+    ?? fact.doc?.docLane
+    ?? fact.rawJson?.docLane
+    ?? fact.rawJson?.doc?.docLane
+    ?? null;
+}
+
 function extractFactPartyLinks(fact) {
   if (!fact || typeof fact !== 'object') return [];
   const parties = fact.parties || fact.rawJson?.parties || {};
@@ -407,6 +419,18 @@ function extractFactPartyLinks(fact) {
   const seen = new Set();
   for (const [role, partyId] of candidates) {
     if (!partyId || typeof partyId !== 'string') continue;
+    const key = `${role}:${partyId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    links.push({ partyId, role });
+  }
+  // #16 — procedural_outcome (and other) facts may carry an explicit
+  // affectedParties array; each entry links with its own role.
+  const affected = Array.isArray(parties.affectedParties) ? parties.affectedParties : [];
+  for (const entry of affected) {
+    const partyId = entry?.canonicalPartyId;
+    if (!partyId || typeof partyId !== 'string') continue;
+    const role = typeof entry?.role === 'string' && entry.role.trim() ? entry.role.trim() : 'affected_party';
     const key = `${role}:${partyId}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -807,19 +831,54 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       db.pragma('user_version = 7');
     })();
   }
+  if (db.pragma('user_version', { simple: true }) < 8) {
+    db.transaction(() => {
+      // #16 — doc_lane on run_facts so consumers can filter by document lane
+      // without joining run_documents; backfilled from raw_json first, then from
+      // the supersession catalog (run_documents.snapshot_json) by doc_id.
+      const factCols = new Set(db.pragma('table_info(run_facts)').map((c) => c.name));
+      if (!factCols.has('doc_lane')) {
+        db.exec('ALTER TABLE run_facts ADD COLUMN doc_lane TEXT');
+      }
+      db.exec(`
+        UPDATE run_facts
+        SET doc_lane = COALESCE(
+          json_extract(raw_json, '$.docLane'),
+          json_extract(raw_json, '$.doc.docLane'),
+          (SELECT json_extract(rd.snapshot_json, '$.docLane')
+           FROM run_documents rd
+           WHERE rd.run_id = run_facts.run_id AND rd.doc_id = run_facts.doc_id
+           LIMIT 1)
+        )
+        WHERE doc_lane IS NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_run_facts_doc_lane ON run_facts(run_id, doc_lane);
+
+        INSERT OR IGNORE INTO run_fact_parties (run_id, fact_id, party_id, role)
+        SELECT run_facts.run_id,
+               run_facts.id,
+               json_extract(a.value, '$.canonicalPartyId'),
+               COALESCE(NULLIF(json_extract(a.value, '$.role'), ''), 'affected_party')
+        FROM run_facts, json_each(run_facts.raw_json, '$.parties.affectedParties') a
+        WHERE json_extract(a.value, '$.canonicalPartyId') IS NOT NULL
+          AND json_extract(a.value, '$.canonicalPartyId') != '';
+      `);
+      db.pragma('user_version = 8');
+    })();
+  }
 
   const insertFact = db.prepare(`
     INSERT OR REPLACE INTO run_facts (
       id, run_id, kind, description, value, value_eur, value_hrk, currency, date, direction,
       amount_role, event_type, value_role, legal_effect, isplatni_red, supersedes,
       claim_registry_number, filing_reference, canonical_party_id, payer_oib, recipient_oib,
-      grounded, doc_hash, doc_id, source_entry_index, source_chunk_id, source_start_index,
+      grounded, doc_hash, doc_id, doc_lane, source_entry_index, source_chunk_id, source_start_index,
       source_end_index, source_pages_json, raw_json
     ) VALUES (
       @id, @run_id, @kind, @description, @value, @value_eur, @value_hrk, @currency, @date, @direction,
       @amount_role, @event_type, @value_role, @legal_effect, @isplatni_red, @supersedes,
       @claim_registry_number, @filing_reference, @canonical_party_id, @payer_oib, @recipient_oib,
-      @grounded, @doc_hash, @doc_id, @source_entry_index, @source_chunk_id, @source_start_index,
+      @grounded, @doc_hash, @doc_id, @doc_lane, @source_entry_index, @source_chunk_id, @source_start_index,
       @source_end_index, @source_pages_json, @raw_json
     )
   `);
@@ -847,6 +906,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         payer_oib: fact.payer_oib ?? fact.payerOib ?? null, recipient_oib: fact.recipient_oib ?? fact.recipientOib ?? null,
         grounded: fact.grounded ? 1 : 0, doc_hash: fact.doc_hash ?? fact.docHash ?? null,
         doc_id: extractFactDocId(fact),
+        doc_lane: extractFactDocLane(fact),
         source_entry_index: fact.source_entry_index ?? fact.sourceEntryIndex ?? null,
         source_chunk_id: fact.source_chunk_id ?? fact.sourceChunkId ?? null,
         source_start_index: fact.source_start_index ?? fact.sourceStartIndex ?? null,
@@ -1511,10 +1571,22 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       }));
       return { parties: slice, total: legacy.length, roleCounts: [] };
     },
-    listRunFacts({ runId, kind, partyId, grounded, activeOnly, q, limit = 20, offset = 0 }) {
+    listRunFacts({ runId, kind, partyId, grounded, activeOnly, q, docLane, limit = 20, offset = 0 }) {
       assertRunExists(runId);
       const baseClauses = ['run_id = ?'];
       const baseParams = [runId];
+      const docLanes = Array.isArray(docLane)
+        ? docLane.map((l) => String(l).trim()).filter(Boolean)
+        : (typeof docLane === 'string' && docLane.trim()
+            ? docLane.split(',').map((l) => l.trim()).filter(Boolean)
+            : []);
+      if (docLanes.length === 1) {
+        baseClauses.push('doc_lane = ?');
+        baseParams.push(docLanes[0]);
+      } else if (docLanes.length > 1) {
+        baseClauses.push(`doc_lane IN (${docLanes.map(() => '?').join(', ')})`);
+        baseParams.push(...docLanes);
+      }
       if (partyId) {
         baseClauses.push(`(
           EXISTS (
@@ -1634,6 +1706,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
             grounded: Boolean(row.grounded),
             docId: row.doc_id || raw?.docId || raw?.doc?.docId || raw?.doc?.analysisId || row.doc_hash || null,
             docHash: row.doc_hash,
+            docLane: row.doc_lane || raw?.docLane || raw?.doc?.docLane || null,
             sourceEntryIndex: row.source_entry_index,
             sourceChunkId: row.source_chunk_id,
             sourceStartIndex: row.source_start_index,
@@ -1771,10 +1844,21 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       const key = `${contentHash}:p${pageNumber}`;
       const engine = options.engine || 'page-cache';
       const promptVersion = options.promptVersion || 1;
+      // Without an exact modelId, pick deterministically by engine preference
+      // (mistral-ocr > gemma raster > gemini raster > anything else) instead of
+      // created_at order, so warm per-page cache hits match what writeCachedPage
+      // persisted ('mistral-ocr' | GEMMA_RASTER_MODEL | GEMINI_RASTER_MODEL).
       const row = options.modelId
         ? db.prepare(`SELECT text FROM ocr_transcripts WHERE content_hash = ? AND engine = ? AND task_type = ? AND prompt_version = ? AND model_id = ?`)
             .get(key, engine, 'TranscribePage', promptVersion, options.modelId)
-        : db.prepare(`SELECT text FROM ocr_transcripts WHERE content_hash = ? AND engine = ? AND task_type = ? AND prompt_version = ? ORDER BY created_at DESC LIMIT 1`)
+        : db.prepare(`SELECT text FROM ocr_transcripts WHERE content_hash = ? AND engine = ? AND task_type = ? AND prompt_version = ?
+            ORDER BY CASE model_id
+              WHEN 'mistral-ocr' THEN 0
+              WHEN 'or-mistral-ocr' THEN 0
+              WHEN 'google/gemma-4-31b-it' THEN 1
+              WHEN 'google/gemini-3.1-flash-lite' THEN 2
+              ELSE 3
+            END, created_at DESC LIMIT 1`)
             .get(key, engine, 'TranscribePage', promptVersion);
       return row ? row.text : null;
     },
@@ -1790,7 +1874,15 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       const row = engine && modelId
         ? db.prepare(`SELECT * FROM ocr_transcripts WHERE content_hash = ? AND engine = ? AND prompt_version = ? AND model_id = ?`)
             .get(contentHash, engine, promptVersion, modelId)
-        : db.prepare(`SELECT * FROM ocr_transcripts WHERE content_hash = ? AND instr(content_hash, ':p') = 0 ORDER BY created_at DESC LIMIT 1`)
+        // No specific engine requested: deterministic engine preference
+        // (mistral-ocr > gemma-raster > gemini-raster > cache/other), then newest.
+        : db.prepare(`SELECT * FROM ocr_transcripts WHERE content_hash = ? AND instr(content_hash, ':p') = 0
+            ORDER BY CASE
+              WHEN engine LIKE 'mistral-ocr%' THEN 0
+              WHEN engine LIKE 'gemma-raster%' THEN 1
+              WHEN engine LIKE 'gemini-raster%' THEN 2
+              ELSE 3
+            END, created_at DESC LIMIT 1`)
             .get(contentHash);
       if (!row) return null;
       return {

@@ -130,7 +130,7 @@ describe('Wave 1 (Phase 3): SQLite Schema v7, Atomic Persistence & Cloyster Tool
 
     const store = createSqliteStore({ dbPath });
     try {
-      expect(store.db.pragma('user_version', { simple: true })).toBe(7);
+      expect(store.db.pragma('user_version', { simple: true })).toBe(8);
 
       const factRow = store.db.prepare("SELECT doc_id FROM run_facts WHERE id = 'f1'").get();
       expect(factRow.doc_id).toBe('doc-legacy-1');
@@ -156,7 +156,7 @@ describe('Wave 1 (Phase 3): SQLite Schema v7, Atomic Persistence & Cloyster Tool
     // Re-opening is idempotent
     const reopened = createSqliteStore({ dbPath });
     try {
-      expect(reopened.db.pragma('user_version', { simple: true })).toBe(7);
+      expect(reopened.db.pragma('user_version', { simple: true })).toBe(8);
     } finally {
       reopened.close();
     }

@@ -101,7 +101,10 @@ describe('sqliteStore', () => {
         expect(() => store.db.prepare("INSERT INTO run_chunks_fts(run_chunks_fts) VALUES('integrity-check')").run()).not.toThrow();
     });
 
-    test('commits 1,000 events and 500 facts in one transaction under 100 ms', async () => {
+    // #23 — CI-safe upper bound: under full parallel Jest load the wall clock
+    // flakes (observed 113 ms), so assert a generous < 1000 ms bound while the
+    // deterministic row-count/atomicity assertions below stay exact.
+    test('commits 1,000 events and 500 facts in one transaction under 1000 ms', async () => {
         const run = await store.createAnalysisRun({ queryType: 'case_number', queryValue: 'ST-2/2013' });
         const events = Array.from({ length: 1000 }, (_, index) => ({
             id: `event-${index}`, eventType: 'progress', message: `event-${index}`, metadata: { progress: index % 100 }
@@ -118,13 +121,50 @@ describe('sqliteStore', () => {
         expect(result.events).toHaveLength(1000);
         expect(await store.getAnalysisEvents({ analysisId: run.id })).toHaveLength(1000);
         expect(store.db.prepare('SELECT COUNT(*) AS count FROM run_facts WHERE run_id = ?').get(run.id).count).toBe(500);
-        expect(elapsedMs).toBeLessThan(100);
+        expect(elapsedMs).toBeLessThan(1000);
     });
 
     test('persists and retrieves page OCR cache entries in SQLite', () => {
         store.putOcrPage('document-hash', 3, 'cached page text');
         expect(store.getOcrPage('document-hash', 3)).toBe('cached page text');
         expect(store.getOcrPage('document-hash', 4)).toBeNull();
+    });
+
+    test('getOcrPage without modelId prefers mistral-ocr over raster models regardless of write order (#11)', () => {
+        // Written in this order: gemma first (older), mistral last (newer) would win
+        // under created_at DESC; engine preference must pick mistral-ocr anyway.
+        store.putOcrPage('hash-pref', 7, 'gemma page text', { engine: 'page-cache', promptVersion: 2, modelId: 'google/gemma-4-31b-it' });
+        store.putOcrPage('hash-pref', 7, 'mistral page text', { engine: 'page-cache', promptVersion: 2, modelId: 'mistral-ocr' });
+        expect(store.getOcrPage('hash-pref', 7, { engine: 'page-cache', promptVersion: 2 })).toBe('mistral page text');
+        // Exact-hint lookup still works
+        expect(store.getOcrPage('hash-pref', 7, { engine: 'page-cache', promptVersion: 2, modelId: 'google/gemma-4-31b-it' })).toBe('gemma page text');
+    });
+
+    test('getOcrTranscript without engine picks deterministic engine preference over created_at (#11)', () => {
+        // Insert oldest-first: mistral first, then gemma, then gemini (newest).
+        // Old ORDER BY created_at DESC returned gemini; preference must return mistral-ocr.
+        store.putOcrTranscript({ contentHash: 'hash-t1', engine: 'mistral-ocr', promptVersion: 2, modelId: 'or-mistral-ocr', pageCount: 3, text: 'mistral transcript', pageMap: { 1: 'm' }, truncated: false });
+        store.putOcrTranscript({ contentHash: 'hash-t1', engine: 'gemma-raster', promptVersion: 2, modelId: 'google/gemma-4-31b-it', pageCount: 3, text: 'gemma transcript', pageMap: { 1: 'g' }, truncated: false });
+        store.putOcrTranscript({ contentHash: 'hash-t1', engine: 'gemini-raster', promptVersion: 2, modelId: 'google/gemini-3.1-flash-lite', pageCount: 3, text: 'gemini transcript', pageMap: { 1: 'x' }, truncated: false });
+        const picked = store.getOcrTranscript({ contentHash: 'hash-t1' });
+        expect(picked.engine).toBe('mistral-ocr');
+        expect(picked.text).toBe('mistral transcript');
+
+        // Composite engine labels rank by their leading engine
+        store.putOcrTranscript({ contentHash: 'hash-t2', engine: 'gemma-raster+gemini-raster', promptVersion: 2, modelId: 'google/gemma-4-31b-it', pageCount: 2, text: 'composite', pageMap: null, truncated: false });
+        store.putOcrTranscript({ contentHash: 'hash-t2', engine: 'cache', promptVersion: 2, modelId: 'page-cache', pageCount: 2, text: 'cache-only', pageMap: null, truncated: false });
+        expect(store.getOcrTranscript({ contentHash: 'hash-t2' }).engine).toBe('gemma-raster+gemini-raster');
+
+        // 'cache'-engine rows never shadow a real engine
+        store.putOcrTranscript({ contentHash: 'hash-t3', engine: 'cache', promptVersion: 2, modelId: 'page-cache', pageCount: 1, text: 'cache-only', pageMap: null, truncated: false });
+        store.putOcrTranscript({ contentHash: 'hash-t3', engine: 'gemini-raster', promptVersion: 2, modelId: 'google/gemini-3.1-flash-lite', pageCount: 1, text: 'real gemini', pageMap: null, truncated: false });
+        expect(store.getOcrTranscript({ contentHash: 'hash-t3' }).engine).toBe('gemini-raster');
+
+        // Exact engine+model lookup still wins when requested
+        expect(store.getOcrTranscript({ contentHash: 'hash-t1', engine: 'gemma-raster', modelId: 'google/gemma-4-31b-it' }).text).toBe('gemma transcript');
+        // Per-page rows are never returned as whole-document transcripts
+        store.putOcrPage('hash-t4', 1, 'page only', { engine: 'page-cache', promptVersion: 2, modelId: 'mistral-ocr' });
+        expect(store.getOcrTranscript({ contentHash: 'hash-t4' })).toBeNull();
     });
     test('marks stale runs and active shutdown runs interrupted', async () => {
         const running = await store.createAnalysisRun({ queryValue: 'running-case', status: 'running' });
