@@ -328,4 +328,75 @@ describe('partyRegistry', () => {
         expect(registry.parties.find((p) => p.canonicalPartyId === 'name:rovinjska mocvara').name).toBe('Rovinjska močvara j.d.o.o');
         expect(registry.parties.find((p) => p.canonicalPartyId === 'name:hypo group kao osporavatelj za kerum').name).toBe('Hypo Group');
     });
+
+    test('filters post-382 accounting/asset labels from canonical_parties and creditorDigest while keeping OIB creditors (#14)', () => {
+        const { buildCreditorDigest } = require('../../court-analysis/reasoning/ledger/creditorDigest');
+        const leakedLabels = [
+            'HETA / 30.11.2017.',
+            'Zemljište Jelsa-Malenica',
+            'Dugor.kr.HPB 9920112975',
+            'REZERVIRANJA',
+            'OBVEZA ZA PDV PO KONAČNOM OBRAČUNU',
+            '2. Materijalni troškovi',
+            'Potraživanja po kupaca za prodanu robu (konto 1200)',
+            'Završna dioba',
+            'Unovčenje imovine',
+        ];
+        const registry = buildCanonicalParties([{
+            id: 'd-leak',
+            docId: 'd-leak',
+            documentParties: [
+                ...leakedLabels.map((name) => ({ name, oib: null, role: 'vjerovnik' })),
+                { name: 'PBZ d.d.', oib: '02535697732', role: 'vjerovnik' },
+            ],
+        }]);
+
+        expect(registry.parties.map((p) => p.name)).toEqual(['PBZ d.d.']);
+        for (const label of leakedLabels) {
+            expect(registry.resolve(label)).toBeNull();
+        }
+
+        const digest = buildCreditorDigest({
+            flows: {
+                entries: [
+                    ...leakedLabels.map((label, idx) => ({
+                        docId: 'd-leak',
+                        sourceId: `s-${idx}`,
+                        recipientCanonicalPartyId: `name:${label.toLowerCase()}`,
+                        recipientName: label,
+                        assetType: 'novac',
+                        direction: 'dug',
+                        amountRole: 'line_item',
+                        valueEur: 1000000,
+                    })),
+                    {
+                        docId: 'd-leak',
+                        sourceId: 's-real',
+                        recipientCanonicalPartyId: 'oib:02535697732',
+                        recipientName: 'PBZ d.d.',
+                        recipientOib: '02535697732',
+                        assetType: 'novac',
+                        direction: 'dug',
+                        amountRole: 'line_item',
+                        valueEur: 500000,
+                    },
+                ],
+            },
+            canonicalParties: [
+                ...leakedLabels.map((label) => ({
+                    canonicalPartyId: `name:${label.toLowerCase()}`,
+                    canonicalName: label,
+                    oib: null,
+                })),
+                {
+                    canonicalPartyId: 'oib:02535697732',
+                    canonicalName: 'PBZ d.d.',
+                    oib: '02535697732',
+                },
+            ],
+        });
+
+        expect(digest.topCreditors).toHaveLength(1);
+        expect(digest.topCreditors[0].creditor).toBe('PBZ d.d.');
+    });
 });

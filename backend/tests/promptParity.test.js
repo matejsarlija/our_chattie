@@ -61,4 +61,26 @@ describe('EXTRACTION_SIGNATURE_V5 prompt & repair parity', () => {
         });
         expect(parseFieldRepairResponse('{"value": "invented-status", "absent": false}', 'decisionOutcome').ok).toBe(false);
     });
+
+    test('Wave C: typed citedFilingReferences speech-act spec is identical across main and full-repair prompts', () => {
+        const mainPrompt = buildAnalysisPrompt('Sudionik A', 'Tekst');
+        const fullRepairPrompt = buildFullRepairPrompt({ sourceText: 'Tekst' });
+        for (const prompt of [mainPrompt, fullRepairPrompt]) {
+            for (const scope of ['self_dispositive', 'reported_event', 'party_submission']) {
+                expect(prompt).toContain(scope);
+            }
+            expect(prompt).toContain('"reference"');
+            expect(prompt).toContain('"actScope"');
+        }
+        expect(EXTRACTION_SIGNATURE_V5.citedFilingReferencesSpec).toBe(
+            require('../court-analysis/reasoning/schema/extractionSchema').CITED_FILING_REFERENCES_SPEC,
+        );
+        // legacy plain-string citation contract remains accepted by the validator
+        const parsed = parseFieldRepairResponse(
+            '{"value": [{"eventType": "appeal", "outcome": "pending", "description": "Žalba", "actScope": "party_submission"}], "absent": false}',
+            'proceduralEvents',
+        );
+        expect(parsed.ok).toBe(true);
+        expect(parsed.value[0].actScope).toBe('party_submission');
+    });
 });

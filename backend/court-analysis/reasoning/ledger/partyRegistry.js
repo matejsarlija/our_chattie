@@ -19,8 +19,9 @@ const LEADING_ALLCAPS_WORD_RE = /^[A-ZČĆĐŠŽ]{4,}\b/;
 const TRAILING_CITY_COMMA_RE = /,\s*(?:Split|Zagreb|Rijeka|Osijek|Zadar|Šibenik|Sibenik|Dubrovnik|Pula|Varaždin|Varazdin|Karlovac)\s*$/i;
 const LEADING_NUMBERING_RE = /^\d+\.?\s+/;
 
-const ACCOUNTING_TOTAL_LABEL_RE = /(?:^|\b)(?:ukupno|sveukupno|rekapitulacija|grupa\s+\d+|prihodi\s+od|rashodi|gubici|odgo[dđ]eni\s+prihodi|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|kratkoro[cčć]n\w*\s+(?:obveze|rezerv(?:ranj|acij)\w*)|dugoro[cčć]n\w*\s+(?:obveze|rezerv(?:ranj|acij)\w*)|(?:amum|akum)\.?\s*amort\w*)\b|^(?:svega|zbroj|sintetika\b|analitika\b|tabela\s+[ivxlcdm\d]+|tablica\s+[ivxlcdm\d]+|ukupn[aoe]\s+(?:aktiva|pasiva|imovina|obveze|prihodi|rashodi|vrijednost|tra[zž]bina)|preneseni\s+gubitak|gubitak\s+teku[cć]e\s+godine|dobit\s+teku[cć]e\s+godine|klasa\s+\d+|kapital\s+i\s+rezerve|izvanbilan[cč]ni\s+zapisi|aktiva|pasiva|(?:zatezne\s+)?kamat[ae]|glavnica|tro[sš]kovi\s+ste[cč]ajnog\s+postupka|(?:prvi|drugi|tre[cć]i|i+\.?)\s+vi[sš]i\s+isplatni\s+red|ostali\s+vjerovnici|radnici|dobavlja[cč]i|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?)\s*$/iu;
-const NON_PARTY_ACCOUNT_LABEL_RE = /^(?:potra[zž]ivanj[ae]\s+(?:od|za|prema)\b|obveze\s+(?:prema|za|po)\b|dani\s+zajmovi\b|primljeni\s+zajmovi\b|dug\.?\s*kredit|kratk\.?\s*kredit|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugoro[cčć]n|kratkoro[cčć]n|grad\.?\s*obj|gra[dđ]\.?\s*obj|(?:amum|akum)\.?\s*amort\w*|poslovn[ia]\s+(?:prostor|zgrada)\b|zemlji[sš]t[ea]\s+u\b|zalihe\b|blagajna\b|konto\s*\d+|tro[sš]kovi\s+(?:postupka|ukupno|ste[cč]ajnog\s+postupka)\b|nerealno\s+procijenjena|rezerv(?:ranj|acij)|grupa\s+\d+|prihodi\s+od\b|rashodi\b|gubici\b|odgo[dđ]eni\s+prihodi\b)|^(?:kupac|cesionar(?:\s*\([^)]*\))?|cesionari\b.*|vjerovnik|du[zž]nik|ste[cč]ajni\s+(?:du[zž]nik|upravitelj|vjerovnik)(?:\s*\([^)]*\))?|razlu[cč]ni\s+vjerovnik|ovrhovoditelj|ovr[sš]enik|predlagatelj|protustranka|tu[zž]itelj|tu[zž]enik|sud|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|(?:zatezne\s+)?kamat[ae]|glavnica|ostali\s+vjerovnici|radnici|dobavlja[cč]i|(?:primatelj|ustupitelj|prenositelj|stjecatelj)(?:\s+tra[zž]bin[ae])?|novi\s+vjerovnik|raniji\s+vjerovnik)\s*$/iu;
+const ACCOUNTING_TOTAL_LABEL_RE = /(?:^|\b)(?:ukupno|sveukupno|rekapitulacija|grupa\s+\d+|prihodi\s+od|rashodi|gubici|odgo[dđ]eni\s+prihodi|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|kratkoro[cčć]n\w*\s+(?:obvez[ae]|rezerv(?:iranj|ranj|acij)\w*)|dugoro[cčć]n\w*\s+(?:obvez[ae]|rezerv(?:iranj|ranj|acij)\w*)|(?:amum|akum)\.?\s*amort\w*|materijaln\w*\s+tro[sš]kov\w*)\b|^(?:svega|zbroj|sintetika\b|analitika\b|tabela\s+[ivxlcdm\d]+|tablica\s+[ivxlcdm\d]+|ukupn[aoe]\s+(?:aktiva|pasiva|imovina|obveze|prihodi|rashodi|vrijednost|tra[zž]bina)|preneseni\s+gubitak|gubitak\s+teku[cć]e\s+godine|dobit\s+teku[cć]e\s+godine|klasa\s+\d+|kapital\s+i\s+rezerve|izvanbilan[cč]ni\s+zapisi|aktiva|pasiva|(?:zatezne\s+)?kamat[ae]|glavnica|tro[sš]kovi\s+ste[cč]ajnog\s+postupka|(?:prvi|drugi|tre[cć]i|i+\.?)\s+vi[sš]i\s+isplatni\s+red|ostali\s+vjerovnici|radnici|dobavlja[cč]i|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
+const NON_PARTY_ACCOUNT_LABEL_RE = /^(?:potra[zž]ivanj[ae]\s+(?:od|za|prema|po)\b|obvez[ae]\s+(?:prema|za|po)\b|dani\s+zajmovi\b|primljeni\s+zajmovi\b|dug\.?\s*kredit|kratk\.?\s*kredit|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|dugoro[cčć]n|kratkoro[cčć]n|grad\.?\s*obj|gra[dđ]\.?\s*obj|(?:amum|akum)\.?\s*amort\w*|poslovn[ia]\s+(?:prostor|zgrada)\b|zemlji[sš]t[ea]\b|zalihe\b|blagajna\b|konto\s*\d+|tro[sš]kovi\s+(?:postupka|ukupno|ste[cč]ajnog\s+postupka)\b|materijaln\w*\s+tro[sš]kov\w*|nerealno\s+procijenjena|rezerv(?:iranj|ranj|acij)|grupa\s+\d+|prihodi\s+od\b|rashodi\b|gubici\b|odgo[dđ]eni\s+prihodi\b)|^(?:kupac|cesionar(?:\s*\([^)]*\))?|cesionari\b.*|vjerovnik|du[zž]nik|ste[cč]ajni\s+(?:du[zž]nik|upravitelj|vjerovnik)(?:\s*\([^)]*\))?|razlu[cč]ni\s+vjerovnik|ovrhovoditelj|ovr[sš]enik|predlagatelj|protustranka|tu[zž]itelj|tu[zž]enik|sud|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|(?:zatezne\s+)?kamat[ae]|glavnica|ostali\s+vjerovnici|radnici|dobavlja[cč]i|(?:primatelj|ustupitelj|prenositelj|stjecatelj)(?:\s+tra[zž]bin[ae])?|novi\s+vjerovnik|raniji\s+vjerovnik|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
+const SLASH_DATE_TAG_RE = /^[^/]{1,30}\s*\/\s*\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*$/;
 const DISPLAY_CAPTION_TAIL_RE = /\s+(?:protiv\s+.*|vs\.?\s+.*|kao\s+\w+\s+za\s+.*)$/i;
 
 const GENERIC_SINGLE_TOKEN_STOPWORDS = new Set([
@@ -471,7 +472,7 @@ function buildCanonicalParties(analyses = [], entries = []) {
         const cleanName = cleanString(name);
         if (cleanName && isAccountingTotalLabel(cleanName)) return null;
         const validOib = extractValidOib(oib);
-        if (!validOib && cleanName && isNonPartyAccountLabel(cleanName)) return null;
+        if (!validOib && cleanName && (isNonPartyAccountLabel(cleanName) || (SLASH_DATE_TAG_RE.test(cleanName) && !resolveNameOib(normalizePartyName(cleanName))))) return null;
         const normName = normalizePartyName(cleanName || '');
         if (!validOib && !normName) return null;
 
@@ -653,6 +654,7 @@ function buildCanonicalParties(analyses = [], entries = []) {
         if (!normName) return null;
         const mappedOib = resolveNameOib(normName);
         if (mappedOib) return `oib:${mappedOib}`;
+        if (cleanName && SLASH_DATE_TAG_RE.test(cleanName)) return null;
         const rawId = `name:${normName}`;
         return mergedIdMap.get(rawId) || rawId;
     };
@@ -675,6 +677,7 @@ function buildCanonicalParties(analyses = [], entries = []) {
 module.exports = {
     ACCOUNTING_TOTAL_LABEL_RE,
     NON_PARTY_ACCOUNT_LABEL_RE,
+    SLASH_DATE_TAG_RE,
     GENERIC_SINGLE_TOKEN_STOPWORDS,
     isAccountingTotalLabel,
     isRoleOnlyLabel,

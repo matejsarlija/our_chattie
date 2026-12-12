@@ -582,4 +582,68 @@ describe('reconcileFlows (unified engine)', () => {
         }, {});
         expect(result.conflicts).toHaveLength(0);
     });
+
+    test('suppresses corroborated HRK/EUR triad across filings (INA Industrija nafte dd) while keeping genuine divergences (#15)', () => {
+        const triadResult = reconcileFlows({
+            entries: [
+                entry({
+                    canonicalPartyId: 'oib:27759560625',
+                    description: 'Prijavljena tražbina INA',
+                    amount: 7121.93,
+                    currency: 'EUR',
+                    amountEur: 7121.93,
+                    sourceId: 'doc-1',
+                    sourceDocumentLinkId: 'link-1',
+                    fileName: 'podnesak-1.pdf',
+                }),
+                entry({
+                    canonicalPartyId: 'oib:27759560625',
+                    description: 'Prijavljena tražbina INA',
+                    amount: 7121.93,
+                    currency: 'HRK',
+                    amountEur: 945.24,
+                    sourceId: 'doc-2',
+                    sourceDocumentLinkId: 'link-2',
+                    fileName: 'podnesak-2.pdf',
+                }),
+                entry({
+                    canonicalPartyId: 'oib:27759560625',
+                    description: 'Prijavljena tražbina INA',
+                    amount: 53660.16,
+                    currency: 'HRK',
+                    amountEur: 7121.93,
+                    sourceId: 'doc-3',
+                    sourceDocumentLinkId: 'link-3',
+                    fileName: 'podnesak-3.pdf',
+                }),
+            ],
+        }, {});
+        expect(triadResult.conflicts).toHaveLength(0);
+
+        const genuineDivergence = reconcileFlows({
+            entries: [
+                entry({
+                    canonicalPartyId: 'oib:27759560625',
+                    description: 'Prijavljena tražbina INA',
+                    amount: 7121.93,
+                    currency: 'EUR',
+                    amountEur: 7121.93,
+                    sourceId: 'doc-1',
+                    sourceDocumentLinkId: 'link-1',
+                    fileName: 'podnesak-1.pdf',
+                }),
+                entry({
+                    canonicalPartyId: 'oib:27759560625',
+                    description: 'Prijavljena tražbina INA',
+                    amount: 12500.00,
+                    currency: 'EUR',
+                    amountEur: 12500.00,
+                    sourceId: 'doc-2',
+                    sourceDocumentLinkId: 'link-2',
+                    fileName: 'podnesak-2.pdf',
+                }),
+            ],
+        }, {});
+        expect(genuineDivergence.conflicts).toHaveLength(1);
+    });
 });

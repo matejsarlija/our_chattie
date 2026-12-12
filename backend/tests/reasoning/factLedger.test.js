@@ -337,3 +337,44 @@ describe('dedupeLedgerRows (TL-1)', () => {
         expect(rows[3].amountRole).toBe('line_item');
     });
 });
+
+describe('Wave C: doc_lane propagation and procedural_outcome party linkage (#16)', () => {
+    const { buildFactLedger } = require('../../court-analysis/reasoning/ledger/factLedger');
+
+    test('procedural_outcome facts link document parties as affected_party', () => {
+        const rows = buildFactLedger([{
+            id: 'ruling-1', docId: 'ruling-1', fileName: 'Rješenje.pdf', docLane: 'court_ruling',
+            documentParties: [{ name: 'KERUM d.o.o. u stečaju', oib: '66124057408', role: 'dužnik', quote: 'KERUM d.o.o. u stečaju, OIB 66124057408' }],
+            proceduralEvents: [{ eventType: 'decision', outcome: 'granted', description: 'Usvaja se prigovor.', filingReference: 'St-2/2013-1214' }],
+        }]);
+        const proc = rows.find((r) => r.kind === 'procedural_outcome');
+        expect(proc.docLane).toBe('court_ruling');
+        expect(proc.canonicalPartyId).toBe('oib:66124057408');
+        expect(proc.parties.affectedParties).toEqual([
+            expect.objectContaining({ canonicalPartyId: 'oib:66124057408', role: 'affected_party' }),
+        ]);
+    });
+
+    test('explicit affectedParties roles (appellant/objector) are preserved', () => {
+        const rows = buildFactLedger([{
+            id: 'ruling-2', docId: 'ruling-2', docLane: 'court_ruling',
+            proceduralEvents: [{
+                eventType: 'appeal', outcome: 'pending', description: 'Žalba.',
+                affectedParties: [{ name: 'ADRIS GRUPA d.d.', oib: '82023167977', role: 'appellant' }],
+            }],
+        }]);
+        const proc = rows.find((r) => r.kind === 'procedural_outcome');
+        expect(proc.canonicalPartyId).toBe('oib:82023167977');
+        expect(proc.parties.affectedParties[0].role).toBe('appellant');
+    });
+
+    test('amount/property/party rows all carry docLane', () => {
+        const rows = buildFactLedger([{
+            id: 'doc-9', docId: 'doc-9', docLane: 'creditor_schedule',
+            amounts: [{ description: 'Tražbina', amount: 5, currency: 'EUR' }],
+            propertyFlow: [{ description: 'Ustup', transferor: 'A', transferee: 'B', value: 5, currency: 'EUR', quote: 'ustup' }],
+            documentParties: [{ name: 'X d.o.o.', oib: '66124057408', quote: 'X d.o.o., OIB 66124057408' }],
+        }]);
+        expect(rows.map((r) => r.docLane)).toEqual(['creditor_schedule', 'creditor_schedule', 'creditor_schedule']);
+    });
+});

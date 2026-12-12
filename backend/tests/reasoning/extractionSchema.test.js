@@ -454,3 +454,70 @@ describe('parseFieldRepairResponse', () => {
         expect(JSON.stringify(dense).length).toBeLessThan(estimatedCapacity * 0.75);
     });
 });
+
+describe('Wave C: speech-act citations, affected parties, transfer OIBs', () => {
+    test('typed citedFilingReferences objects normalize to details while strings stay backward compatible', () => {
+        const result = validateExtraction({
+            citedFilingReferences: [
+                'St-2/2013-1196-1',
+                { reference: 'St-2/2013-1214', actScope: 'reported_event', relation: 'reports' },
+            ],
+        });
+        expect(result.valid).toBe(true);
+        expect(result.value.citedFilingReferences).toEqual(['St-2/2013-1196-1', 'St-2/2013-1214']);
+        expect(result.value.citedFilingReferenceDetails).toEqual([
+            { reference: 'St-2/2013-1214', actScope: 'reported_event', relation: 'reports' },
+        ]);
+    });
+
+    test('proceduralEvents accept actScope and affectedParties with role validation', () => {
+        const result = validateExtraction({
+            proceduralEvents: [{
+                eventType: 'appeal',
+                outcome: 'pending',
+                actScope: 'party_submission',
+                affectedParties: [
+                    { name: 'ADRIS GRUPA d.d.', oib: '82023167977', role: 'appellant' },
+                    { name: 'Bez OIB-a', role: 'not-a-role' },
+                ],
+                description: 'Žalba izjavljena.',
+                quote: 'Žalba.',
+            }],
+        });
+        expect(result.valid).toBe(true);
+        const event = result.value.proceduralEvents[0];
+        expect(event.actScope).toBe('party_submission');
+        expect(event.affectedParties).toEqual([
+            { name: 'ADRIS GRUPA d.d.', oib: '82023167977', oibInvalid: null, role: 'appellant' },
+            { name: 'Bez OIB-a', oib: null, oibInvalid: null, role: 'affected_party' },
+        ]);
+    });
+
+    test('validatePropertyItem keeps quote-grounded checksum-valid transfer OIBs and drops recital OIBs', () => {
+        const { validatePropertyItem } = require('../../court-analysis/reasoning/schema/extractionSchema');
+        const grounded = validatePropertyItem({
+            description: 'Ustup',
+            transferor: 'COAST d.o.o.',
+            transferorOib: '66124057408',
+            transferee: 'ŠPICA d.o.o.',
+            transfereeOib: '79478632402',
+            value: 10,
+            currency: 'EUR',
+            quote: 'COAST d.o.o., OIB 66124057408 ustupa ŠPICA d.o.o., OIB 79478632402.',
+        }, 0);
+        expect(grounded.value.transferorOib).toBe('66124057408');
+        expect(grounded.value.transfereeOib).toBe('79478632402');
+
+        const recital = validatePropertyItem({
+            description: 'Ustup',
+            transferor: 'Cesionar',
+            transferorOib: '82023167977',
+            value: 10,
+            currency: 'EUR',
+            quote: 'Cesionar ustupa po prethodnom ugovoru o ustupu.',
+        }, 0);
+        expect(recital.value).not.toBeNull();
+        expect(recital.value.transferorOib).toBeNull();
+        expect(recital.gaps).toEqual([]);
+    });
+});

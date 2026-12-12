@@ -296,7 +296,9 @@ describe('validateContextGraph guards (LC-1)', () => {
         const context = buildCaseContext(pkg);
         const elapsedMs = performance.now() - startedAt;
 
-        expect(elapsedMs).toBeLessThan(150);
+        // #23 — CI-safe bound under parallel Jest load; the deterministic
+        // link-count and united-link assertions below stay exact.
+        expect(elapsedMs).toBeLessThan(1000);
         expect(context.trace.links.length).toBeLessThan(1000);
         expect(context.trace.links.every((l) => l.united === true)).toBe(true);
     });

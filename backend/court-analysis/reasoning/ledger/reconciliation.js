@@ -205,6 +205,31 @@ function isHrkEurScaleRepresentation(values) {
     ));
 }
 
+function isMixedCurrencyHrkEurRepresentation(groupEntries, values) {
+    if (!isHrkEurScaleRepresentation(values)) return false;
+    const rawCurrencies = new Set(groupEntries.map((e) => e?.currency || 'UNKNOWN'));
+    if (rawCurrencies.size === 1) return true;
+
+    const eurEntries = groupEntries.filter((e) => e?.currency === 'EUR' && Number.isFinite(effectiveFlowValue(e)) && effectiveFlowValue(e) > 0);
+    const hrkEntries = groupEntries.filter((e) => e?.currency === 'HRK' && Number.isFinite(effectiveFlowValue(e)) && effectiveFlowValue(e) > 0);
+    const corroborated = eurEntries.find((eurEntry) => {
+        const eurVal = effectiveFlowValue(eurEntry);
+        return hrkEntries.some((hrkEntry) => {
+            const hrkVal = effectiveFlowValue(hrkEntry);
+            return Math.abs(eurVal - hrkVal) / Math.max(eurVal, hrkVal) <= HRK_EUR_PAIR_TOL;
+        });
+    });
+    if (!corroborated) return false;
+    const targetEur = effectiveFlowValue(corroborated);
+    return groupEntries.every((entry) => {
+        const eff = effectiveFlowValue(entry);
+        if (!Number.isFinite(eff) || eff <= 0) return true;
+        if (Math.abs(eff - targetEur) / Math.max(eff, targetEur) <= DIVERGENCE_RATIO_THRESHOLD - 1 + HRK_EUR_PAIR_TOL) return true;
+        const raw = Number(entry?.amount);
+        return entry?.currency === 'HRK' && Number.isFinite(raw) && Math.abs(raw - targetEur) / Math.max(raw, targetEur) <= HRK_EUR_PAIR_TOL;
+    });
+}
+
 function filingProvenanceId(entry) {
     // `analysis.id` is usually a local path, but it is not filing provenance:
     // generic court attachments (for example, Podnesak.pdf) can share that
@@ -256,10 +281,9 @@ function flagDivergentGroups(entries, { novac }) {
             const max = Math.max(...values);
             // Same filing stating one figure in both currencies (§4.4.2).
             if (isSameSourceDualStatement(groupEntries)) continue;
-            // Across different filings with matching currency (all-EUR), suppress residual 7.53450x HRK-vs-EUR scale pairs.
-            const groupRawCurrencies = new Set(groupEntries.map((e) => e?.currency || 'UNKNOWN'));
+            // Across different filings, suppress residual 7.53450x HRK-vs-EUR scale pairs (same-currency or corroborated dual-currency triad).
             const groupSources = new Set(groupEntries.map((e) => filingProvenanceId(e) || e?.docId || e?.sourceId || e?.fileName).filter(Boolean));
-            if (groupSources.size > 1 && groupRawCurrencies.size === 1 && isHrkEurScaleRepresentation(values)) continue;
+            if (groupSources.size > 1 && isMixedCurrencyHrkEurRepresentation(groupEntries, values)) continue;
             const diverges = max > 0 && (
                 min > 0
                     ? (max / min > DIVERGENCE_RATIO_THRESHOLD && Math.abs(max - min) > 0.01)
@@ -275,9 +299,8 @@ function flagDivergentGroups(entries, { novac }) {
             });
         } else {
             if (isSameSourceDualStatement(groupEntries)) continue;
-            const groupRawCurrencies = new Set(groupEntries.map((e) => e?.currency || 'UNKNOWN'));
             const groupSources = new Set(groupEntries.map((e) => filingProvenanceId(e) || e?.docId || e?.sourceId || e?.fileName).filter(Boolean));
-            if (groupSources.size > 1 && groupRawCurrencies.size === 1 && isHrkEurScaleRepresentation(values)) continue;
+            if (groupSources.size > 1 && isMixedCurrencyHrkEurRepresentation(groupEntries, values)) continue;
             const transferees = [...new Set(groupEntries.map((e) => String(e.transferee || '').trim()).filter(Boolean))];
             const min = values.length > 0 ? Math.min(...values) : 0;
             const max = values.length > 0 ? Math.max(...values) : 0;

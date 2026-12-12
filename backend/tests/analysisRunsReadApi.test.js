@@ -307,3 +307,50 @@ describe('analysis run thin read APIs', () => {
     expect(badKind.status).toBe(400);
   });
 });
+
+describe('Wave C #16: /facts docLane filter', () => {
+  let dataDir;
+  let analysisStore;
+  let run;
+  let app;
+
+  beforeEach(async () => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-read-api-wavec-'));
+    analysisStore = createSqliteStore({ dataDir });
+    run = await analysisStore.createAnalysisRun({ queryType: 'case_number', queryValue: 'St-2/2013' });
+    const runBus = createRunBus({ analysisStore });
+    app = express();
+    app.use('/api/analysis', createAnalysisRunsRouter({
+      analysisStore,
+      readLimiter: pass,
+      writeLimiter: pass,
+      runAbortRegistry: { get: () => null },
+      runBus,
+    }));
+  });
+
+  afterEach(() => {
+    analysisStore?.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  test('filters /facts by docLane and rejects invalid lanes', async () => {
+    analysisStore.insertRunFacts({ runId: run.id, facts: [
+      { id: 'f-ruling', kind: 'procedural_outcome', description: 'Rješenje doneseno', docId: 'doc-a', docLane: 'court_ruling', canonicalPartyId: 'oib:66124057408' },
+      { id: 'f-sched', kind: 'amount', description: 'Tražbina', value: 5, valueEur: 5, currency: 'EUR', docId: 'doc-b', docLane: 'creditor_schedule' },
+    ] });
+
+    const ok = await request(app).get(`/api/analysis/runs/${run.id}/facts?docLane=court_ruling`);
+    expect(ok.status).toBe(200);
+    expect(ok.body.total).toBe(1);
+    expect(ok.body.facts[0]).toMatchObject({ id: 'f-ruling', docLane: 'court_ruling' });
+
+    const multi = await request(app).get(`/api/analysis/runs/${run.id}/facts?docLane=court_ruling,creditor_schedule`);
+    expect(multi.status).toBe(200);
+    expect(multi.body.total).toBe(2);
+
+    const bad = await request(app).get(`/api/analysis/runs/${run.id}/facts?docLane=bogus_lane`);
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toBe('Invalid docLane filter.');
+  });
+});

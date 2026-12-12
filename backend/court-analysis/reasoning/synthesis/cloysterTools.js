@@ -18,6 +18,7 @@ const CLOYSTER_TOOL_DEFINITIONS = Object.freeze([
                     partyId: { type: 'string' },
                     grounded: { type: 'boolean' },
                     activeOnly: { type: 'boolean' },
+                    docLane: { type: 'string', enum: ['noise_attachment', 'admin_notice', 'creditor_schedule', 'court_ruling', 'contract_or_substantive_filing'] },
                     q: { type: 'string' },
                     limit: { type: 'integer', minimum: 1, maximum: 50 },
                     offset: { type: 'integer', minimum: 0 },
@@ -124,6 +125,7 @@ function compactFact(f) {
         grounded: Boolean(f.grounded),
         chunkId: f.sourceChunkId ?? f.chunkId ?? null,
         docId: f.docId ?? null,
+        docLane: f.docLane ?? f.raw?.docLane ?? null,
         sourcePages: Array.isArray(f.sourcePages) ? f.sourcePages : [],
         quote: f.raw?.quote || f.quote || null,
     };
@@ -159,12 +161,41 @@ function getFallbackTranscriptFromStore({ sqliteStore, runId, docId, page }) {
         const matching = hasPage
             ? chunks.filter((c) => parsePageNumbers(c.page_numbers_json).includes(page))
             : chunks;
-        const selected = (matching.length > 0 ? matching : chunks).slice(0, 3);
+        // #18 — when a page was requested but no chunk carries that page in
+        // page_numbers_json, the first chunks are NOT page N: report
+        // pageMatched = false so callers can emit explicit metadata instead of
+        // silently masquerading the document head as the requested page.
+        const pageMatched = !hasPage || matching.length > 0;
+        const selected = (pageMatched ? matching : chunks).slice(0, 3);
         if (selected.length === 0) return null;
-        return selected.map((c) => `[${c.chunk_id}] ${c.text}`).join('\n\n').slice(0, 4000);
+        return {
+            transcript: selected.map((c) => `[${c.chunk_id}] ${c.text}`).join('\n\n').slice(0, 4000),
+            pageMatched,
+            totalChunks: chunks.length,
+            fallbackChunkIds: selected.map((c) => c.chunk_id),
+        };
     } catch {
         return null;
     }
+}
+
+function buildTranscriptFallbackResult({ sqliteStore, runId, docId, page, reason }) {
+    const fallback = getFallbackTranscriptFromStore({ sqliteStore, runId, docId, page });
+    const result = {
+        available: false,
+        found: false,
+        docId,
+        page,
+        reason,
+        fallbackTranscript: fallback ? fallback.transcript : null,
+    };
+    if (fallback && Number.isInteger(page) && fallback.pageMatched === false) {
+        result.reason = 'page_metadata_unavailable';
+        result.pageMetadataAvailable = false;
+        result.fallbackChunks = fallback.fallbackChunkIds;
+        result.note = `No stored chunk of doc ${docId} carries page ${page} in page_numbers_json; fallbackChunks are the document's first chunks, not page ${page}.`;
+    }
+    return result;
 }
 
 function createCloysterToolExecutor({
@@ -200,6 +231,7 @@ function createCloysterToolExecutor({
                 grounded: args.grounded,
                 activeOnly: args.activeOnly === true,
                 q: args.q || undefined,
+                docLane: args.docLane || undefined,
                 limit,
                 offset,
             });
@@ -420,7 +452,7 @@ function createCloysterToolExecutor({
                 const filtered = hasPage
                     ? rows.filter((r) => parsePageNumbers(r.page_numbers_json).includes(args.page))
                     : rows;
-                return truncateToolOutput({
+                const payload = {
                     found: filtered.length > 0,
                     chunks: filtered.slice(0, 5).map((r) => ({
                         chunkId: r.chunk_id,
@@ -429,7 +461,19 @@ function createCloysterToolExecutor({
                         pageNumbers: parsePageNumbers(r.page_numbers_json),
                         text: r.text,
                     })),
-                }, maxResultChars);
+                };
+                // #18 — explicit metadata when the requested page is absent from
+                // page_numbers_json instead of silently returning the doc head.
+                if (hasPage && filtered.length === 0) {
+                    payload.reason = 'page_metadata_unavailable';
+                    payload.pageMetadataAvailable = false;
+                    payload.fallbackChunks = rows.slice(0, 3).map((r) => ({
+                        chunkId: r.chunk_id,
+                        pageNumbers: parsePageNumbers(r.page_numbers_json),
+                        note: `fallback chunk, not page ${args.page}`,
+                    }));
+                }
+                return truncateToolOutput(payload, maxResultChars);
             }
             return truncateToolOutput({ found: false, error: 'chunkId or docId is required' }, maxResultChars);
         }
@@ -439,40 +483,37 @@ function createCloysterToolExecutor({
             const page = Math.max(1, Number(args.page) || 1);
             const pageKey = `${docId}:${page}`;
             if (!visionPagesSeen.has(pageKey) && visionPagesSeen.size >= maxVisionPages) {
-                const fallbackTranscript = getFallbackTranscriptFromStore({ sqliteStore, runId, docId, page });
-                return truncateToolOutput({
-                    available: false,
-                    docId,
-                    page,
-                    reason: `Vision page cap (${maxVisionPages} pages/run) reached.`,
-                    fallbackTranscript,
-                }, maxResultChars);
+                return truncateToolOutput(
+                    buildTranscriptFallbackResult({
+                        sqliteStore, runId, docId, page,
+                        reason: `Vision page cap (${maxVisionPages} pages/run) reached.`,
+                    }),
+                    maxResultChars,
+                );
             }
             const filePath = docPathByDocId.get(docId) || null;
             const fileExists = Boolean(filePath && fs.existsSync(filePath));
             if (!fileExists) {
-                const fallbackTranscript = getFallbackTranscriptFromStore({ sqliteStore, runId, docId, page });
-                return truncateToolOutput({
-                    available: false,
-                    docId,
-                    page,
-                    reason: 'PDF file is not available on disk (post-cleanup retry).',
-                    fallbackTranscript,
-                }, maxResultChars);
+                return truncateToolOutput(
+                    buildTranscriptFallbackResult({
+                        sqliteStore, runId, docId, page,
+                        reason: 'PDF file is not available on disk (post-cleanup retry).',
+                    }),
+                    maxResultChars,
+                );
             }
             visionPagesSeen.add(pageKey);
             if (typeof visionHandler === 'function') {
                 const result = await visionHandler({ docId, page, filePath });
                 return truncateToolOutput({ available: true, docId, page, ...result }, maxResultChars);
             }
-            const fallbackTranscript = getFallbackTranscriptFromStore({ sqliteStore, runId, docId, page });
-            return truncateToolOutput({
-                available: false,
-                docId,
-                page,
-                reason: 'Vision inspection handler not configured.',
-                fallbackTranscript,
-            }, maxResultChars);
+            return truncateToolOutput(
+                buildTranscriptFallbackResult({
+                    sqliteStore, runId, docId, page,
+                    reason: 'Vision inspection handler not configured.',
+                }),
+                maxResultChars,
+            );
         }
 
         return truncateToolOutput({ error: `Unknown tool: ${name}` }, maxResultChars);
@@ -489,5 +530,7 @@ module.exports = {
     MAX_VISION_PAGES,
     CLOYSTER_TOOL_DEFINITIONS,
     truncateToolOutput,
+    getFallbackTranscriptFromStore,
+    buildTranscriptFallbackResult,
     createCloysterToolExecutor,
 };

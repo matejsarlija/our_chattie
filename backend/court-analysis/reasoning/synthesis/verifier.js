@@ -178,6 +178,97 @@ function verifyAgainstCitedChunks(finding, text, findingTokens, resolvedChunksBy
     return null;
 }
 
+const DIGEST_SUPPORT_RATIO = 0.5;
+
+function extractFindingNumbers(text) {
+    const textWithoutDatesOrOibs = normalizeCroatianDates(String(text || ''))
+        .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
+        .replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ' ')
+        .replace(/\b\d{11}\b/g, ' ');
+    const rawNumMatches = textWithoutDatesOrOibs.match(/\b\d{1,3}(?:[.\s]\d{3})+(?:,\d{1,2})?\b|\b\d+(?:,\d{1,2}|\.\d{1,2})\b|\b\d{4,}\b/g) || [];
+    return [...new Set(rawNumMatches.map(parseFindingNumberToken).filter((n) => n !== null && n > 0))];
+}
+
+/**
+ * #17 — deterministic pre-verify cross-check against distorted digest totals.
+ * A finding that cites a TOP CREDITORS DIGEST rollup total is only trustworthy
+ * when the grounded line-item facts in the fact ledger actually sum to (most of)
+ * that total for the same canonical party / OIB. Digest-only sums that rest on a
+ * fraction of the rollup, ungrounded rows, or mixed-OIB cession facts must NOT
+ * auto-pass as verified; they are flagged here so verifyReport can downgrade them
+ * to unverified / needs_review even when the LLM judge says "supported".
+ */
+function checkDigestClaimSupport(finding, evidencePackage) {
+    const text = String(finding?.text || '');
+    if (!text) return null;
+    const digest = evidencePackage?.creditorDigest
+        || evidencePackage?.meta?.creditorDigest
+        || null;
+    const topCreditors = Array.isArray(digest?.topCreditors) ? digest.topCreditors : [];
+    if (topCreditors.length === 0) return null;
+    const numbers = extractFindingNumbers(text);
+    if (numbers.length === 0) return null;
+    const normText = text.toLowerCase();
+    const ledger = Array.isArray(evidencePackage?.factLedger) ? evidencePackage.factLedger : [];
+
+    for (const creditor of topCreditors) {
+        const total = Number(creditor?.totalEur);
+        if (!Number.isFinite(total) || total <= 0) continue;
+        const matchesTotal = numbers.some((n) => Math.abs(n - total) <= Math.max(0.01, total * 0.001));
+        if (!matchesTotal) continue;
+        const nameTokens = matchTokens(creditor?.creditor || '');
+        let nameMatch = false;
+        for (const token of nameTokens) {
+            if (normText.includes(token)) { nameMatch = true; break; }
+        }
+        const oibMatch = creditor?.oib ? text.includes(String(creditor.oib)) : false;
+        if (!nameMatch && !oibMatch) continue;
+
+        const partyId = creditor.canonicalPartyId || null;
+        const oib = creditor.oib ? String(creditor.oib) : null;
+        const creditorNameTokens = matchTokens(creditor?.creditor || '');
+        const oibSet = new Set();
+        let supportedSum = 0;
+        let supportingCount = 0;
+        for (const row of ledger) {
+            if (!row || row.kind !== 'amount' || row.grounded !== true) continue;
+            if (row.amountRole === 'total' || row.amountRole === 'subtotal') continue;
+            if (row.direction === 'rejected') continue;
+            const eur = rowAmountEur(row);
+            if (!Number.isFinite(eur) || eur <= 0) continue;
+            const p = row.parties || {};
+            let nameRowMatch = false;
+            if (creditorNameTokens.size > 0 && p.recipientName) {
+                for (const token of matchTokens(p.recipientName)) {
+                    if (creditorNameTokens.has(token)) { nameRowMatch = true; break; }
+                }
+            }
+            const matches = (partyId && (p.recipientCanonicalPartyId === partyId || row.canonicalPartyId === partyId))
+                || (oib && (p.recipientOib === oib || p.payerOib === oib))
+                || nameRowMatch;
+            if (!matches) continue;
+            supportedSum += eur;
+            supportingCount += 1;
+            if (p.recipientOib) oibSet.add(p.recipientOib);
+        }
+        const mixedOib = oibSet.size > 1;
+        const formattedTotal = total.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const formattedSupported = supportedSum.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        if (supportedSum + 0.01 < total * DIGEST_SUPPORT_RATIO || (mixedOib && supportedSum + 0.01 < total)) {
+            return {
+                supported: false,
+                creditor: creditor.creditor || null,
+                claimedEur: Number(total.toFixed(2)),
+                supportedEur: Number(supportedSum.toFixed(2)),
+                supportingCount,
+                mixedOib,
+                note: `Nalaz navodi digest ukupno ${formattedTotal} EUR za ${creditor.creditor || creditor.canonicalPartyId || 'vjerovnika'}, ali potvrđeni (grounded) zapisi pokrivaju samo ${formattedSupported} EUR u ${supportingCount} stavki${mixedOib ? ' uz mješovite OIB-ove cesionara' : ''}; digest bez potpunog aritmetičkog potkrjepljenja ne može se automatski potvrditi (needs_review).`,
+            };
+        }
+    }
+    return null;
+}
+
 function tryDeterministicVerify(finding, evidencePackage, resolvedChunksById = null) {
     const text = String(finding?.text || '');
     if (!text) return null;
@@ -562,10 +653,14 @@ async function verifyReport(report, evidencePackage, options = {}) {
 
     const verifiableEntries = [];
     const deterministicByOriginalIndex = new Map();
+    // #17 — digest-only totals flagged here can never auto-pass as verified.
+    const digestFlagsByOriginalIndex = new Map();
 
     allFindings.forEach((finding, index) => {
         if (!isVerifiableFinding(finding)) return;
-        const det = tryDeterministicVerify(finding, evidencePackage, resolvedChunksById);
+        const digestFlag = checkDigestClaimSupport(finding, evidencePackage);
+        if (digestFlag) digestFlagsByOriginalIndex.set(index, digestFlag);
+        const det = digestFlag ? null : tryDeterministicVerify(finding, evidencePackage, resolvedChunksById);
         if (det) {
             deterministicByOriginalIndex.set(index, {
                 ...finding,
@@ -739,6 +834,19 @@ async function verifyReport(report, evidencePackage, options = {}) {
             return;
         }
         if (result.status === 'supported') {
+            const originalIndex = verifiableEntries[index]?.index;
+            const digestFlag = originalIndex !== undefined ? digestFlagsByOriginalIndex.get(originalIndex) : null;
+            if (digestFlag) {
+                // #17 — LLM "supported" on a distorted digest total is downgraded:
+                // the rollup lacks full arithmetic support in grounded run_facts.
+                verifiedByPosition.set(index, {
+                    ...finding,
+                    confidence: 'low',
+                    verificationStatus: 'unverified',
+                    verificationNote: digestFlag.note,
+                });
+                return;
+            }
             verifiedByPosition.set(index, {
                 ...finding,
                 confidence: result.confidence || 'high',
@@ -830,6 +938,7 @@ module.exports = {
     verifyReport,
     isVerifiableFinding,
     tryDeterministicVerify,
+    checkDigestClaimSupport,
     buildEvidencePool,
     selectEvidenceForBatch,
     checkNarrativeNumericSanity,

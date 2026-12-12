@@ -100,6 +100,7 @@ function docIdentity(analysis) {
         fileName: analysis?.fileName || null,
         caseNumber: analysis?.caseNumber || null,
         entryDate: analysis?.entryDate || null,
+        docLane: analysis?.docLane || analysis?.extraction?.docLane || analysis?.aiResult?.docLane || null,
         sourceEntryIndex: Number.isInteger(analysis?.sourceEntryIndex) ? analysis.sourceEntryIndex : null,
         sourceDocumentLinkId: analysis?.sourceDocumentLinkId || null,
         contentHash: typeof analysis?.contentHash === 'string' && analysis.contentHash ? analysis.contentHash : null
@@ -151,6 +152,12 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const ordinal = docSeenCounts.get(baseKey) || 0;
             docSeenCounts.set(baseKey, ordinal + 1);
             row.id = computeRowId(row, ordinal);
+            row.docLane = row.docLane ?? doc.docLane;
+            // #13 — overlay provenance: rows produced by an `amends` patch keep the
+            // patch document as their sourceDocId/patchedFromDocId instead of
+            // silently mixing base docId with patch sourceChunkIds.
+            row.sourceDocId = cleanString(row.sourceDocId) || cleanString(row.patchedFromDocId) || null;
+            row.patchedFromDocId = cleanString(row.patchedFromDocId);
             rows.push(row);
         };
 
@@ -242,6 +249,8 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 sourceChunkId: raw.sourceChunkId ?? null,
                 sourceStartIndex: cleanInt(raw.sourceStartIndex),
                 sourceEndIndex: cleanInt(raw.sourceEndIndex),
+                sourceDocId: cleanString(raw.sourceDocId),
+                patchedFromDocId: cleanString(raw.patchedFromDocId),
                 page: null,
                 filings: [filingRef(doc)]
             });
@@ -327,6 +336,8 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 sourceChunkId: raw.sourceChunkId ?? null,
                 sourceStartIndex: cleanInt(raw.sourceStartIndex),
                 sourceEndIndex: cleanInt(raw.sourceEndIndex),
+                sourceDocId: cleanString(raw.sourceDocId),
+                patchedFromDocId: cleanString(raw.patchedFromDocId),
                 page: null,
                 filings: [filingRef(doc)]
             });
@@ -377,6 +388,23 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
 
         for (const raw of Array.isArray(analysis?.proceduralEvents) ? analysis.proceduralEvents : []) {
             if (!raw || typeof raw !== 'object') continue;
+            // #16 — link affected/cited parties so procedural_outcome facts surface
+            // in run_fact_parties, query_creditor, and party-filtered /facts. Explicit
+            // event-level affectedParties win; otherwise the document's own parties
+            // (OIB-anchored documentParties) are the affected parties of the ruling.
+            const rawAffected = Array.isArray(raw.affectedParties) ? raw.affectedParties : [];
+            const affectedParties = (rawAffected.length > 0
+                ? rawAffected.map((p) => ({ ...p, role: cleanString(p?.role) || 'affected_party' }))
+                : docParties.map((p) => ({ ...p, role: 'affected_party' }))
+            )
+                .map((p) => ({
+                    name: cleanString(p?.name),
+                    oib: cleanString(p?.oib),
+                    role: cleanString(p?.role) || 'affected_party',
+                    canonicalPartyId: registry.resolve(cleanString(p?.name), cleanString(p?.oib)),
+                }))
+                .filter((p) => p.name || p.oib || p.canonicalPartyId);
+            const canonicalPartyId = affectedParties.find((p) => p.canonicalPartyId)?.canonicalPartyId || null;
             pushRow({
                 kind: 'procedural_outcome',
                 docId: doc.docId,
@@ -398,8 +426,8 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 legalEffect: cleanString(raw.legalEffect),
                 references: Array.isArray(raw.references) ? raw.references.filter((r) => typeof r === 'string' && r.trim()) : [],
                 relationshipBasis: null,
-                canonicalPartyId: null,
-                parties: {},
+                canonicalPartyId,
+                parties: { affectedParties },
                 filingReference: cleanString(raw.filingReference) || doc.caseNumber || null,
                 grounded: raw.grounded === true,
                 sourcePages: Array.isArray(raw.sourcePages) ? [...raw.sourcePages] : [],

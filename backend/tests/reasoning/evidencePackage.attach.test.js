@@ -722,3 +722,67 @@ describe('attachAnalysesToEvidencePackage — structural entry-date fallback', (
         expect(pkg.factLedger.every((f) => f.parties?.recipientCanonicalPartyId === 'oib:16582230172')).toBe(true);
     });
 });
+
+describe('Wave C #13: entryDate preservation and overlay provenance in the attached package', () => {
+    test('analysis keeps authoritative entryDate next to LLM decisionDate and the graph documents expose both', () => {
+        const pkg = attachAnalysesToEvidencePackage({
+            packageType: 'ClusterEvidencePackage',
+            schemaVersion: 1,
+            reasoningScope: 'single-cluster',
+            selectedClusterIds: ['St-2/2013'],
+            clusterId: 'St-2/2013',
+            entries: [{ index: 0, caseNumber: 'St-2/2013', date: '2025-10-14', documentLinks: [{ id: 'l1', url: 'u1', text: 'Završni račun.pdf', entryIndex: 0 }] }],
+            documentLinks: [{ id: 'l1', url: 'u1', text: 'Završni račun.pdf', entryIndex: 0, caseNumber: 'St-2/2013' }],
+        }, [{
+            analysis: {
+                individualAnalyses: [{
+                    docId: 'doc-zr', text: 'Završni račun.pdf', filePath: '/tmp/zr.pdf', url: 'u1',
+                    sourceDocumentLinkId: 'l1', sourceEntryIndex: 0, docLane: 'creditor_schedule',
+                    aiResult: {
+                        caseNumber: 'St-2/2013', decisionDate: '2022-01-27', summary: 'Završni račun.',
+                        amounts: [], propertyFlow: [], proceduralEvents: [],
+                    },
+                }],
+            },
+        }], null);
+        expect(pkg.analyses[0].entryDate).toBe('2025-10-14');
+        expect(pkg.analyses[0].decisionDate).toBe('2022-01-27');
+        const doc = pkg.supersessionPayload.documents.find((d) => d.docId === 'doc-zr');
+        expect(doc.entryDate).toBe('2025-10-14');
+        expect(doc.decisionDate).toBe('2022-01-27');
+    });
+
+    test('amends overlay rows in the ledger carry patchedFromDocId provenance (#13)', () => {
+        const pkg = attachAnalysesToEvidencePackage(basePackage(), [{
+            analysis: {
+                individualAnalyses: [
+                    {
+                        docId: 'base-doc', text: 'Diobeni popis.pdf',
+                        aiResult: {
+                            caseNumber: 'St-1/2024',
+                            proceduralEvents: [{ filingReference: 'St-1/2024-10' }],
+                            amounts: [{ claimRegistryNumber: '5', description: 'Tražbina', amount: 100, currency: 'EUR', sourceChunkId: 'chunk-base' }],
+                        },
+                    },
+                    {
+                        docId: 'patch-doc', text: 'Ispravak.pdf',
+                        aiResult: {
+                            caseNumber: 'St-1/2024',
+                            proceduralEvents: [{ filingReference: 'St-1/2024-11', targetFilingReference: 'St-1/2024-10' }],
+                            amounts: [{ claimRegistryNumber: '5', description: 'Tražbina', amount: 120, currency: 'EUR', sourceChunkId: 'chunk-patch' }],
+                        },
+                    },
+                ],
+            },
+        }], null);
+        const amendsEdge = pkg.supersessionPayload.edges.find((e) => e.type === 'amends');
+        expect(amendsEdge).toBeTruthy();
+        expect(amendsEdge.fromDocId).toBe('patch-doc');
+        expect(amendsEdge.toDocId).toBe('base-doc');
+        const baseFact = pkg.factLedger.find((f) => f.kind === 'amount' && f.claimRegistryNumber === '5');
+        expect(baseFact.value).toBe(120);
+        expect(baseFact.patchedFromDocId).toBe('patch-doc');
+        expect(baseFact.sourceDocId).toBe('patch-doc');
+        expect(baseFact.sourceChunkId).toBe('chunk-patch');
+    });
+});

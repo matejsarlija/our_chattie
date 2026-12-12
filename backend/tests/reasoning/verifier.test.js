@@ -610,3 +610,94 @@ describe('Verifier evidence diet', () => {
         expect(cleanCheck.warnings).toEqual([]);
     });
 });
+
+describe('Wave C #17: digest-total cross-check downgrades unsupported LLM-supported findings', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+    });
+
+    test('digest-only total without full arithmetic support is downgraded to unverified/needs_review even when LLM says supported', async () => {
+        const { checkDigestClaimSupport } = require('../../court-analysis/reasoning/synthesis/verifier');
+        mockInvoke.mockResolvedValue({
+            content: JSON.stringify({
+                verdicts: [{ index: 1, status: 'supported', reason: 'Vidljivo u TOP CREDITORS DIGEST tablici.', confidence: 'high' }],
+            }),
+        });
+        const report = {
+            schemaVersion: SCHEMA_VERSION,
+            findings: [{
+                id: 'finding-3',
+                text: 'ADRIS GRUPA d.d. (OIB 82023167977) ima ukupnu priznatu tražbinu od 112.228.627,42 EUR.',
+                confidence: 'medium',
+                citations: [{ chunkId: 'a600f9be', docId: 'doc-c3', text: '27.682.562,91 EUR' }],
+            }],
+            openQuestions: [],
+            conflicts: [],
+            meta: {},
+        };
+        const evidence = {
+            timeline: [],
+            claims: [],
+            factLedger: [{
+                id: 'fact-adris-1',
+                kind: 'amount',
+                value: 27682562.91,
+                valueEur: 27682562.91,
+                currency: 'EUR',
+                grounded: true,
+                amountRole: 'line_item',
+                direction: 'potraživanje',
+                canonicalPartyId: 'oib:82023167977',
+                parties: { recipientName: 'ADRIS GRUPA d.d.', recipientOib: '82023167977', recipientCanonicalPartyId: 'oib:82023167977' },
+            }],
+            creditorDigest: {
+                topCreditors: [{
+                    creditor: 'ADRIS GRUPA d.d.',
+                    oib: '82023167977',
+                    canonicalPartyId: 'oib:82023167977',
+                    totalEur: 112228627.42,
+                    claimCount: 3,
+                }],
+            },
+            meta: {},
+        };
+        expect(checkDigestClaimSupport(report.findings[0], evidence)?.supported).toBe(false);
+        const result = await verifyReport(report, evidence);
+        expect(mockInvoke).toHaveBeenCalled();
+        expect(result.findings[0].verificationStatus).toBe('unverified');
+        expect(result.findings[0].verificationNote).toContain('needs_review');
+    });
+
+    test('digest total with full grounded support can still verify normally', async () => {
+        mockInvoke.mockResolvedValue({
+            content: JSON.stringify({
+                verdicts: [{ index: 1, status: 'supported', reason: 'Potvrđeno.', confidence: 'high' }],
+            }),
+        });
+        const rows = [60000000, 52228627.42].map((v, i) => ({
+            id: `fact-full-${i}`,
+            kind: 'amount',
+            value: v,
+            valueEur: v,
+            currency: 'EUR',
+            grounded: true,
+            amountRole: 'line_item',
+            canonicalPartyId: 'oib:82023167977',
+            parties: { recipientOib: '82023167977', recipientCanonicalPartyId: 'oib:82023167977' },
+        }));
+        const report = {
+            schemaVersion: SCHEMA_VERSION,
+            findings: [{ id: 'f-ok', text: 'ADRIS GRUPA d.d. ima tražbinu od 112.228.627,42 EUR.', confidence: 'medium', citations: [] }],
+            openQuestions: [],
+            conflicts: [],
+            meta: {},
+        };
+        const evidence = {
+            timeline: [], claims: [], factLedger: rows,
+            creditorDigest: { topCreditors: [{ creditor: 'ADRIS GRUPA d.d.', oib: '82023167977', canonicalPartyId: 'oib:82023167977', totalEur: 112228627.42 }] },
+            meta: {},
+        };
+        const result = await verifyReport(report, evidence);
+        expect(result.findings[0].verificationStatus).toBe('verified_llm');
+    });
+});

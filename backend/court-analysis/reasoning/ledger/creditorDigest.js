@@ -4,12 +4,14 @@ const { normalizePaymentRank } = require('./paymentRank');
 const {
     ACCOUNTING_TOTAL_LABEL_RE,
     NON_PARTY_ACCOUNT_LABEL_RE,
+    SLASH_DATE_TAG_RE,
     isAccountingTotalLabel,
+    isNonPartyAccountLabel,
     isRoleOnlyLabel,
     pickBestDisplayName,
 } = require('./partyRegistry');
 
-const DIGEST_NON_PARTY_FALLBACK_RE = /^(?:potra[zž]ivanj|dugoro|kratkoro|grupa\s+\d+|prihodi|rashodi|gubici|odgo[dđ]eni|dug\.|dev\.|rezerv)/i;
+const DIGEST_NON_PARTY_FALLBACK_RE = /^(?:potra[zž]ivanj|dugor\.?\s*kr\.?|dugoro|kratkoro|grupa\s+\d+|prihodi|rashodi|gubici|odgo[dđ]eni|dug\.|dev\.|rezerv|obvez[ae]\s+(?:prema|za|po)|zemlji[sš]t[ea]\b|materijaln\w*\s+tro[sš]kov|zavr[sš]n[ae]\s+diob|unov[cč]enj[ae]\s+imovin)/i;
 const EXCLUDED_DIGEST_AMOUNT_ROLES = new Set(['total', 'subtotal', 'cost', 'fee']);
 
 function hasCreditorDigestData(digest) {
@@ -146,19 +148,19 @@ function buildCreditorDigest(pkg) {
         const creditorKey = partyId || rawPartyName || null;
         if (!creditorKey) continue;
 
-        if (!partyId && (
-            isAccountingTotalLabel?.(rawPartyName)
-            || ACCOUNTING_TOTAL_LABEL_RE.test(rawPartyName || '')
-            || NON_PARTY_ACCOUNT_LABEL_RE?.test(rawPartyName || '')
-            || DIGEST_NON_PARTY_FALLBACK_RE.test(rawPartyName || '')
-        )) {
-            continue;
-        }
-        if (!canonicalName && rawPartyName && (
-            ACCOUNTING_TOTAL_LABEL_RE.test(rawPartyName)
-            || NON_PARTY_ACCOUNT_LABEL_RE?.test(rawPartyName)
-        )) {
-            continue;
+        const hasVerifiedOib = Boolean(canonicalParty?.oib || (partyId && String(partyId).startsWith('oib:')));
+        if (!hasVerifiedOib) {
+            const labelsToCheck = [canonicalName, rawPartyName].filter(Boolean);
+            if (labelsToCheck.some((label) => (
+                isAccountingTotalLabel?.(label)
+                || isNonPartyAccountLabel?.(label)
+                || SLASH_DATE_TAG_RE?.test(label)
+                || ACCOUNTING_TOTAL_LABEL_RE.test(label)
+                || NON_PARTY_ACCOUNT_LABEL_RE?.test(label)
+                || DIGEST_NON_PARTY_FALLBACK_RE.test(label)
+            ))) {
+                continue;
+            }
         }
         if (entry.description && (
             ACCOUNTING_TOTAL_LABEL_RE.test(entry.description)

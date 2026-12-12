@@ -8,6 +8,7 @@ const {
     VALUE_ROLE_GUIDANCE,
     DECISION_OUTCOME_RULE,
     FIELD_SPECS,
+    CITED_FILING_REFERENCES_SPEC,
 } = require('../reasoning/schema/extractionSchema');
 
 const TABLE_ROWS_SPEC = (
@@ -33,7 +34,7 @@ const STATIC_EXTRACTION_SYSTEM_PROMPT = [
     `- "amounts": ${FIELD_SPECS.amounts}`,
     `- "tableRows": ${TABLE_ROWS_SPEC}`,
     `- "propertyFlow": ${FIELD_SPECS.propertyFlow} ${VALUE_ROLE_GUIDANCE}`,
-    '- "citedFilingReferences": array of "poslovni broj" values explicitly cited by this document (e.g. rulings appealed or decided upon); [] when none.',
+    `- "citedFilingReferences": ${CITED_FILING_REFERENCES_SPEC}`,
     `- "proceduralEvents": ${FIELD_SPECS.proceduralEvents}`,
 ].join('\n\n');
 
@@ -54,6 +55,7 @@ const EXTRACTION_SIGNATURE_V5 = Object.freeze({
     decisionOutcomeRule: DECISION_OUTCOME_RULE,
     tableRowsSpec: TABLE_ROWS_SPEC,
     valueRoleGuidance: VALUE_ROLE_GUIDANCE,
+    citedFilingReferencesSpec: CITED_FILING_REFERENCES_SPEC,
     fieldSpecs: FIELD_SPECS,
 });
 
@@ -128,7 +130,7 @@ function buildFullRepairPrompt({ sourceText }) {
         `${TABLE_ROWS_SPEC} (as "tableRows"; omit when none), ` +
         `${FIELD_SPECS.propertyFlow} (as "propertyFlow"; [] when none), ` +
         `${FIELD_SPECS.proceduralEvents} (as "proceduralEvents"; [] when none). ${VALUE_ROLE_GUIDANCE} ` +
-        `Also extract "citedFilingReferences" (array of "poslovni broj" values explicitly referenced; [] when none).\n\n` +
+        `Also extract "citedFilingReferences": ${CITED_FILING_REFERENCES_SPEC}\n\n` +
         `Provide ONLY the json object and nothing else. Text:\n\n${excerpt}`
     );
 }
@@ -139,6 +141,7 @@ module.exports = {
     STATIC_EXTRACTION_SYSTEM_PROMPT,
     DECISION_OUTCOME_RULE,
     TABLE_ROWS_SPEC,
+    CITED_FILING_REFERENCES_SPEC,
     EXTRACTION_SIGNATURE_V5,
     buildAnalysisMessages,
     buildAnalysisPrompt,

@@ -131,3 +131,72 @@ describe('supersessionGraph', () => {
         expect(explicitCorrectionGraph.currentState[0].snapshot.amounts[0].amount).toBe(250);
     });
 });
+
+describe('Wave C: speech-act gating, pair exclusivity, entryDate chronology', () => {
+    const ruling = {
+        id: 'r1', docId: 'r1', docLane: 'court_ruling', fileName: 'Rješenje.pdf',
+        proceduralEvents: [{ eventType: 'decision', filingReference: 'St-2/2013-1214', outcome: 'rejected' }],
+    };
+
+    test('Podnesak/Žalba/zk-ul-br reporting a ruling emit no overturns or supersedes edges (#9)', () => {
+        const graph = buildSupersessionGraph([
+            ruling,
+            {
+                id: 'p1', docId: 'p1', docLane: 'contract_or_substantive_filing', fileName: 'Podnesak.pdf',
+                proceduralEvents: [{ eventType: 'appellate-decision', outcome: 'overturned', targetFilingReference: 'St-2/2013-1214', actScope: 'party_submission' }],
+            },
+            {
+                id: 'z1', docId: 'z1', fileName: 'Žalba.pdf',
+                proceduralEvents: [{ eventType: 'appellate-decision', outcome: 'overturned', targetFilingReference: 'St-2/2013-1214' }],
+            },
+            {
+                id: 'zk1', docId: 'zk1', fileName: 'zk ul br 2094.pdf',
+                propertyFlow: [{ description: 'Teret', supersedes: 'St-2/2013-1214' }],
+            },
+        ]);
+        expect(graph.edges.filter((e) => ['p1', 'z1', 'zk1'].includes(e.fromDocId))).toEqual([]);
+    });
+
+    test('self_dispositive appellate ruling still emits overturns (#9 control)', () => {
+        const graph = buildSupersessionGraph([
+            ruling,
+            {
+                id: 'a1', docId: 'a1', docLane: 'court_ruling', fileName: 'Rješenje o žalbi.pdf',
+                proceduralEvents: [{ eventType: 'appellate-decision', outcome: 'overturned', filingReference: 'P-1/2020-1', targetFilingReference: 'St-2/2013-1214', actScope: 'self_dispositive' }],
+            },
+        ]);
+        expect(graph.edges).toEqual([expect.objectContaining({ type: 'overturns', fromDocId: 'a1', toDocId: 'r1' })]);
+    });
+
+    test('one (from,to) pair keeps a single edge even with contradictory event types (#13)', () => {
+        const base = {
+            id: 'b1', docId: 'b1', docLane: 'court_ruling', fileName: 'Rješenje.pdf',
+            summary: 'Diobeni popis utvrđen.',
+            proceduralEvents: [{ eventType: 'decision', filingReference: 'St-2/2013-100', outcome: 'granted' }],
+        };
+        const multi = {
+            id: 'm1', docId: 'm1', docLane: 'court_ruling', fileName: 'Rješenje.pdf',
+            summary: 'Odbija se prigovor na diobeni popis.',
+            proceduralEvents: [
+                { eventType: 'appeal', filingReference: 'St-2/2013-101', targetFilingReference: 'St-2/2013-100' },
+                { eventType: 'correction', filingReference: 'St-2/2013-101', targetFilingReference: 'St-2/2013-100' },
+                { eventType: 'appellate-decision', outcome: 'upheld', targetFilingReference: 'St-2/2013-100' },
+            ],
+        };
+        const graph = buildSupersessionGraph([base, multi]);
+        const pair = graph.edges.filter((e) => e.fromDocId === 'm1' && e.toDocId === 'b1');
+        expect(pair).toHaveLength(1);
+        expect(pair[0].type).toBe('upholds');
+    });
+
+    test('entryDate (not LLM decisionDate) drives snapshot-track chronology (#13)', () => {
+        const graph = buildSupersessionGraph([
+            { id: 'old', docId: 'old', fileName: 'Završni račun.pdf', entryDate: '2025-01-10', decisionDate: '2025-01-10', proceduralEvents: [{ filingReference: 'St-2/2013-500' }] },
+            { id: 'new', docId: 'new', fileName: 'Završni račun - novi.pdf', entryDate: '2025-10-14', decisionDate: '2022-01-27', proceduralEvents: [{ filingReference: 'St-2/2013-600' }] },
+        ]);
+        expect(graph.edges).toEqual([expect.objectContaining({ type: 'supersedes', fromDocId: 'new', toDocId: 'old', details: expect.objectContaining({ chronological: true }) })]);
+        const newDoc = graph.documents.find((d) => d.docId === 'new');
+        expect(newDoc.entryDate).toBe('2025-10-14');
+        expect(newDoc.decisionDate).toBe('2022-01-27');
+    });
+});

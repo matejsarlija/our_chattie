@@ -42,4 +42,31 @@ describe('Prompt-Schema-Repair-Scorer Lockstep Guard', () => {
             expect(schema.PROCEDURAL_OUTCOMES).toContain(outcome);
         }
     });
+
+    test('Wave C: speech-act actScope and transfer OIB contracts stay in lockstep across signature, system prompt, and repair prompts', () => {
+        expect(schema.ACT_SCOPES).toEqual(['self_dispositive', 'reported_event', 'party_submission']);
+        expect(prompts.EXTRACTION_SIGNATURE_V5.citedFilingReferencesSpec).toContain('self_dispositive');
+        expect(prompts.EXTRACTION_SIGNATURE_V5.citedFilingReferencesSpec).toContain('reported_event');
+        expect(prompts.EXTRACTION_SIGNATURE_V5.citedFilingReferencesSpec).toContain('party_submission');
+        expect(prompts.EXTRACTION_SIGNATURE_V5.fieldSpecs.proceduralEvents).toContain('actScope');
+        expect(prompts.EXTRACTION_SIGNATURE_V5.fieldSpecs.propertyFlow).toContain('transferorOib');
+        expect(prompts.EXTRACTION_SIGNATURE_V5.fieldSpecs.propertyFlow).toContain('transfereeOib');
+
+        const messages = prompts.buildAnalysisMessages('- A d.o.o.', 'Tekst dokumenta');
+        expect(messages[0].content).toContain('self_dispositive');
+        expect(messages[0].content).toContain('transferorOib');
+        // system prompt stays static: identical across different dynamic user content
+        const other = prompts.buildAnalysisMessages('- B d.o.o.', 'Drugi tekst');
+        expect(other[0].content).toBe(messages[0].content);
+
+        const eventRepair = schema.buildFieldRepairPrompt({ field: 'proceduralEvents', sourceText: 'Žalba se odbija.' });
+        expect(eventRepair).toContain('actScope');
+        expect(eventRepair).toContain('affectedParties');
+        const propRepair = schema.buildFieldRepairPrompt({ field: 'propertyFlow', sourceText: 'Cesija.' });
+        expect(propRepair).toContain('transferorOib');
+        expect(propRepair).toContain('Cesionar');
+        const fullRepair = schema.buildFullRepairPrompt({ sourceText: 'Tekst' });
+        expect(fullRepair).toContain('self_dispositive');
+        expect(fullRepair).toContain('transferorOib');
+    });
 });

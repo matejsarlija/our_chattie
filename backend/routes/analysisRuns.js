@@ -6,6 +6,13 @@ const { generateClusterReport, composeOverviewMarkdown } = require('../court-ana
 const logger = require('../services/logger');
 
 const FACT_KINDS = new Set(['amount', 'property', 'party', 'procedural_outcome']);
+const FACT_DOC_LANES = new Set([
+  'noise_attachment',
+  'admin_notice',
+  'creditor_schedule',
+  'court_ruling',
+  'contract_or_substantive_filing',
+]);
 
 function parseGroundedFilter(value) {
   if (value === undefined) return { valid: true, value: undefined };
@@ -75,6 +82,13 @@ function createAnalysisRunsRouter({ analysisStore, readLimiter, writeLimiter, ru
     if (!grounded.valid) return res.status(400).json({ error: 'Invalid grounded filter.' });
     const activeOnly = parseGroundedFilter(req.query.activeOnly);
     if (!activeOnly.valid) return res.status(400).json({ error: 'Invalid activeOnly filter.' });
+    let docLanes;
+    if (req.query.docLane !== undefined && req.query.docLane !== '') {
+      docLanes = String(req.query.docLane).split(',').map((l) => l.trim()).filter(Boolean);
+      if (docLanes.length === 0 || docLanes.some((l) => !FACT_DOC_LANES.has(l))) {
+        return res.status(400).json({ error: 'Invalid docLane filter.' });
+      }
+    }
     try {
       const result = await analysisStore.listRunFacts({
         runId: req.params.id,
@@ -83,6 +97,7 @@ function createAnalysisRunsRouter({ analysisStore, readLimiter, writeLimiter, ru
         grounded: grounded.value,
         activeOnly: activeOnly.value,
         q: req.query.q,
+        docLane: docLanes,
         limit,
         offset,
       });

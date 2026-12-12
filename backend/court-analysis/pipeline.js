@@ -161,6 +161,7 @@ function persistReasoningArtifacts({ runId, analysisStore, enrichedEvidencePacka
             grounded: fact.grounded,
             docId: fact.docId || fact.doc?.docId || fact.doc?.analysisId || fact.doc?.contentHash || null,
             docHash: fact.doc?.contentHash,
+            docLane: fact.docLane ?? fact.doc?.docLane ?? null,
             sourceEntryIndex: fact.doc?.sourceEntryIndex,
             sourceChunkId: fact.sourceChunkId,
             sourceStartIndex: fact.sourceStartIndex ?? null,
