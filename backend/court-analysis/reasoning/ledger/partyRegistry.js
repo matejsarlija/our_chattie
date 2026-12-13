@@ -20,7 +20,7 @@ const TRAILING_CITY_COMMA_RE = /,\s*(?:Split|Zagreb|Rijeka|Osijek|Zadar|Šibenik
 const LEADING_NUMBERING_RE = /^\d+\.?\s+/;
 
 const ACCOUNTING_TOTAL_LABEL_RE = /(?:^|\b)(?:ukupno|sveukupno|rekapitulacija|grupa\s+\d+|prihodi\s+od|rashodi|gubici|odgo[dđ]eni\s+prihodi|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|kratkoro[cčć]n\w*\s+(?:obvez[ae]|rezerv(?:iranj|ranj|acij)\w*)|dugoro[cčć]n\w*\s+(?:obvez[ae]|rezerv(?:iranj|ranj|acij)\w*)|(?:amum|akum)\.?\s*amort\w*|materijaln\w*\s+tro[sš]kov\w*)\b|^(?:svega|zbroj|sintetika\b|analitika\b|tabela\s+[ivxlcdm\d]+|tablica\s+[ivxlcdm\d]+|ukupn[aoe]\s+(?:aktiva|pasiva|imovina|obveze|prihodi|rashodi|vrijednost|tra[zž]bina)|preneseni\s+gubitak|gubitak\s+teku[cć]e\s+godine|dobit\s+teku[cć]e\s+godine|klasa\s+\d+|kapital\s+i\s+rezerve|izvanbilan[cč]ni\s+zapisi|aktiva|pasiva|(?:zatezne\s+)?kamat[ae]|glavnica|tro[sš]kovi\s+ste[cč]ajnog\s+postupka|(?:prvi|drugi|tre[cć]i|i+\.?)\s+vi[sš]i\s+isplatni\s+red|ostali\s+vjerovnici|radnici|dobavlja[cč]i|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
-const NON_PARTY_ACCOUNT_LABEL_RE = /^(?:potra[zž]ivanj[ae]\s+(?:od|za|prema|po)\b|obvez[ae]\s+(?:prema|za|po)\b|dani\s+zajmovi\b|primljeni\s+zajmovi\b|dug\.?\s*kredit|kratk\.?\s*kredit|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|dugoro[cčć]n|kratkoro[cčć]n|grad\.?\s*obj|gra[dđ]\.?\s*obj|(?:amum|akum)\.?\s*amort\w*|poslovn[ia]\s+(?:prostor|zgrada)\b|zemlji[sš]t[ea]\b|zalihe\b|blagajna\b|konto\s*\d+|tro[sš]kovi\s+(?:postupka|ukupno|ste[cč]ajnog\s+postupka)\b|materijaln\w*\s+tro[sš]kov\w*|nerealno\s+procijenjena|rezerv(?:iranj|ranj|acij)|grupa\s+\d+|prihodi\s+od\b|rashodi\b|gubici\b|odgo[dđ]eni\s+prihodi\b)|^(?:kupac|cesionar(?:\s*\([^)]*\))?|cesionari\b.*|vjerovnik|du[zž]nik|ste[cč]ajni\s+(?:du[zž]nik|upravitelj|vjerovnik)(?:\s*\([^)]*\))?|razlu[cč]ni\s+vjerovnik|ovrhovoditelj|ovr[sš]enik|predlagatelj|protustranka|tu[zž]itelj|tu[zž]enik|sud|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|(?:zatezne\s+)?kamat[ae]|glavnica|ostali\s+vjerovnici|radnici|dobavlja[cč]i|(?:primatelj|ustupitelj|prenositelj|stjecatelj)(?:\s+tra[zž]bin[ae])?|novi\s+vjerovnik|raniji\s+vjerovnik|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
+const NON_PARTY_ACCOUNT_LABEL_RE = /^(?:potra[zž]ivanj[ae]\s+(?:od|za|prema|po)\b|obvez[ae]\s+(?:prema|za|po)\b|dani\s+zajmovi\b|primljeni\s+zajmovi\b|dug\.?\s*kredit|kratk\.?\s*kredit|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|dugoro[cčć]n|kratkoro[cčć]n|grad\.?\s*obj|gra[dđ]\.?\s*obj|(?:amum|akum)\.?\s*amort\w*|poslovn[ia]\s+(?:prostor|zgrada)\b|zemlji[sš]t[ea]\b|zalihe\b|blagajna\b|konto\s*\d+|tro[sš]kovi\s+(?:postupka|ukupno|ste[cč]ajnog\s+postupka)\b|materijaln\w*\s+tro[sš]kov\w*|nerealno\s+procijenjena|rezerv(?:iranj|ranj|acij)|grupa\s+\d+|prihodi\s+od\b|rashodi\b|gubici\b|odgo[dđ]eni\s+prihodi\b)|^(?:kupac|cesionar(?:\s*\([^)]*\))?|cedent(?:\s*\([^)]*\))?|cesionari\b.*|vjerovnik|du[zž]nik|ste[cč]ajni\s+(?:du[zž]nik|upravitelj|vjerovnik)(?:\s*\([^)]*\))?|razlu[cč]ni\s+vjerovnik|ovrhovoditelj|ovr[sš]enik|predlagatelj|protustranka|tu[zž]itelj|tu[zž]enik|sud|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|(?:zatezne\s+)?kamat[ae]|glavnica|ostali\s+vjerovnici|radnici|dobavlja[cč]i|(?:primatelj|ustupitelj|prenositelj|stjecatelj)(?:\s+tra[zž]bin[ae])?|novi\s+vjerovnik|raniji\s+vjerovnik|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
 const SLASH_DATE_TAG_RE = /^[^/]{1,30}\s*\/\s*\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*$/;
 const DISPLAY_CAPTION_TAIL_RE = /\s+(?:protiv\s+.*|vs\.?\s+.*|kao\s+\w+\s+za\s+.*)$/i;
 
@@ -379,6 +379,7 @@ function dominantOibFromCounts(counts) {
 function buildCanonicalParties(analyses = [], entries = []) {
     const byId = new Map();
     const oibCandidatesByName = new Map();
+    const oibNameWeights = new Map();
     const resolvedOibCache = new Map();
     let cachedCandidates = null;
     let candidatesDirty = true;
@@ -406,6 +407,12 @@ function buildCanonicalParties(analyses = [], entries = []) {
             oibCandidatesByName.set(normName, counts);
         }
         counts.set(oib, (counts.get(oib) || 0) + weight);
+        let byName = oibNameWeights.get(oib);
+        if (!byName) {
+            byName = new Map();
+            oibNameWeights.set(oib, byName);
+        }
+        byName.set(normName, (byName.get(normName) || 0) + weight);
         resolvedOibCache.clear();
         candidatesDirty = true;
     };
@@ -468,21 +475,66 @@ function buildCanonicalParties(analyses = [], entries = []) {
         return resolved;
     };
 
-    const recordSighting = ({ name, oib, role, docId = null }) => {
+    const namesShareIdentity = (normA, normB) => {
+        if (!normA || !normB) return false;
+        if (normA === normB) return true;
+        if (normA.length >= 3 && normB.length >= 3 && (normA.includes(normB) || normB.includes(normA))) return true;
+        const entryA = makeNameEntry(normA);
+        const entryB = makeNameEntry(normB);
+        if (fuzzyNameMatch(entryA, entryB)) return true;
+        const expA = expandAcronymEntry(normA);
+        const expB = expandAcronymEntry(normB);
+        if (expA && (expA.normName === normB || fuzzyNameMatch(expA, entryB))) return true;
+        if (expB && (expB.normName === normA || fuzzyNameMatch(entryA, expB))) return true;
+        for (const tok of entryA.tokens) {
+            if (tok.length >= 3 && !GENERIC_SINGLE_TOKEN_STOPWORDS.has(tok) && entryB.tokens.has(tok)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const isConflictingOibName = (normName, targetOib) => {
+        if (!normName || !targetOib) return false;
+        const mappedOib = resolveNameOib(normName);
+        if (mappedOib && mappedOib !== targetOib) return true;
+        const weights = oibNameWeights.get(targetOib);
+        if (!weights || weights.size === 0) return false;
+        let topName = null;
+        let topWeight = 0;
+        for (const [candidateName, weight] of weights) {
+            if (weight > topWeight) {
+                topWeight = weight;
+                topName = candidateName;
+            }
+        }
+        if (!topName || topWeight < 2) return false;
+        const selfWeight = weights.get(normName) || 0;
+        if (selfWeight >= topWeight) return false;
+        return !namesShareIdentity(normName, topName);
+    };
+
+    const recordSighting = ({ name, oib, role, docId = null, grounded }) => {
         const cleanName = cleanString(name);
         if (cleanName && isAccountingTotalLabel(cleanName)) return null;
         const validOib = extractValidOib(oib);
+        const isRoleOnly = Boolean(cleanName && isRoleOnlyLabel(cleanName));
         if (!validOib && cleanName && (isNonPartyAccountLabel(cleanName) || (SLASH_DATE_TAG_RE.test(cleanName) && !resolveNameOib(normalizePartyName(cleanName))))) return null;
-        const normName = normalizePartyName(cleanName || '');
+        const normName = isRoleOnly ? '' : normalizePartyName(cleanName || '');
         if (!validOib && !normName) return null;
 
-        const resolvedOib = validOib || (normName ? resolveNameOib(normName) : null);
+        let resolvedOib = validOib || (normName ? resolveNameOib(normName) : null);
+        if (validOib && normName && (grounded === false || isConflictingOibName(normName, validOib))) {
+            const nameBoundOib = resolveNameOib(normName);
+            resolvedOib = (nameBoundOib && nameBoundOib !== validOib) ? nameBoundOib : null;
+        }
+        if (!resolvedOib && !normName) return null;
         const canonicalPartyId = resolvedOib ? `oib:${resolvedOib}` : `name:${normName}`;
 
         if (!byId.has(canonicalPartyId)) {
             byId.set(canonicalPartyId, {
                 canonicalPartyId,
-                name: cleanName || resolvedOib,
+                name: (isRoleOnly ? null : cleanName) || resolvedOib,
                 oib: resolvedOib,
                 normalizedName: normName || null,
                 roles: new Set(),
@@ -491,7 +543,7 @@ function buildCanonicalParties(analyses = [], entries = []) {
             });
         }
         const entry = byId.get(canonicalPartyId);
-        if (cleanName) {
+        if (cleanName && !isRoleOnly && !(resolvedOib && grounded === false && isConflictingOibName(normName, resolvedOib))) {
             entry.aliases.add(cleanName);
             if (!entry.name || isBareOib(entry.name)) {
                 entry.name = cleanName;
@@ -523,28 +575,36 @@ function buildCanonicalParties(analyses = [], entries = []) {
             ...(Array.isArray(analysis?.documentParties) ? analysis.documentParties : []),
         ];
         for (const p of candidates) {
-            if (!p || typeof p !== 'object') continue;
-            if (isAccountingTotalLabel(p.name) || isMultiPartyCaption(p.name)) continue;
+            if (!p || typeof p !== 'object' || p.grounded === false) continue;
+            if (isAccountingTotalLabel(p.name) || isRoleOnlyLabel(p.name) || isNonPartyAccountLabel(p.name) || isMultiPartyCaption(p.name)) continue;
             const validOib = extractValidOib(p.oib);
             const normName = normalizePartyName(p.name || '');
             recordOibName(normName, validOib, 1);
         }
         for (const amt of Array.isArray(analysis?.amounts) ? analysis.amounts : []) {
-            if (!amt || typeof amt !== 'object') continue;
+            if (!amt || typeof amt !== 'object' || amt.grounded === false) continue;
             const pOib = extractValidOib(amt.payerOib);
-            const pNorm = (isAccountingTotalLabel(amt.payerName) || isMultiPartyCaption(amt.payerName)) ? '' : normalizePartyName(amt.payerName || '');
+            const pNorm = (isAccountingTotalLabel(amt.payerName) || isRoleOnlyLabel(amt.payerName) || isNonPartyAccountLabel(amt.payerName) || isMultiPartyCaption(amt.payerName))
+                ? ''
+                : normalizePartyName(amt.payerName || '');
             if (pOib && pNorm) recordOibName(pNorm, pOib, 1);
             const rOib = extractValidOib(amt.recipientOib);
-            const rNorm = (isAccountingTotalLabel(amt.recipientName) || isMultiPartyCaption(amt.recipientName)) ? '' : normalizePartyName(amt.recipientName || '');
+            const rNorm = (isAccountingTotalLabel(amt.recipientName) || isRoleOnlyLabel(amt.recipientName) || isNonPartyAccountLabel(amt.recipientName) || isMultiPartyCaption(amt.recipientName))
+                ? ''
+                : normalizePartyName(amt.recipientName || '');
             if (rOib && rNorm) recordOibName(rNorm, rOib, 1);
         }
         for (const prop of Array.isArray(analysis?.propertyFlow) ? analysis.propertyFlow : []) {
-            if (!prop || typeof prop !== 'object') continue;
+            if (!prop || typeof prop !== 'object' || prop.grounded === false) continue;
             const trOib = extractValidOib(prop.transferorOib);
-            const trNorm = (isAccountingTotalLabel(prop.transferor) || isMultiPartyCaption(prop.transferor)) ? '' : normalizePartyName(prop.transferor || '');
+            const trNorm = (isAccountingTotalLabel(prop.transferor) || isRoleOnlyLabel(prop.transferor) || isNonPartyAccountLabel(prop.transferor) || isMultiPartyCaption(prop.transferor))
+                ? ''
+                : normalizePartyName(prop.transferor || '');
             if (trOib && trNorm) recordOibName(trNorm, trOib, 1);
             const teOib = extractValidOib(prop.transfereeOib);
-            const teNorm = (isAccountingTotalLabel(prop.transferee) || isMultiPartyCaption(prop.transferee)) ? '' : normalizePartyName(prop.transferee || '');
+            const teNorm = (isAccountingTotalLabel(prop.transferee) || isRoleOnlyLabel(prop.transferee) || isNonPartyAccountLabel(prop.transferee) || isMultiPartyCaption(prop.transferee))
+                ? ''
+                : normalizePartyName(prop.transferee || '');
             if (teOib && teNorm) recordOibName(teNorm, teOib, 1);
         }
     }
@@ -562,23 +622,23 @@ function buildCanonicalParties(analyses = [], entries = []) {
         const docId = analysis?.docId || analysis?.id || null;
         for (const p of Array.isArray(analysis?.parties) ? analysis.parties : []) {
             if (p && typeof p === 'object') {
-                recordSighting({ name: p.name, oib: p.oib, role: p.role, docId });
+                recordSighting({ name: p.name, oib: p.oib, role: p.role, docId, grounded: p.grounded });
             }
         }
         for (const p of Array.isArray(analysis?.documentParties) ? analysis.documentParties : []) {
             if (p && typeof p === 'object') {
-                recordSighting({ name: p.name, oib: p.oib, role: p.role, docId });
+                recordSighting({ name: p.name, oib: p.oib, role: p.role, docId, grounded: p.grounded });
             }
         }
         for (const amt of Array.isArray(analysis?.amounts) ? analysis.amounts : []) {
             if (!amt || typeof amt !== 'object') continue;
-            recordSighting({ name: amt.payerName, oib: amt.payerOib, role: 'platitelj', docId });
-            recordSighting({ name: amt.recipientName, oib: amt.recipientOib, role: 'primatelj', docId });
+            recordSighting({ name: amt.payerName, oib: amt.payerOib, role: 'platitelj', docId, grounded: amt.grounded });
+            recordSighting({ name: amt.recipientName, oib: amt.recipientOib, role: 'primatelj', docId, grounded: amt.grounded });
         }
         for (const prop of Array.isArray(analysis?.propertyFlow) ? analysis.propertyFlow : []) {
             if (!prop || typeof prop !== 'object') continue;
-            recordSighting({ name: prop.transferor, oib: prop.transferorOib, role: 'prenositelj', docId });
-            recordSighting({ name: prop.transferee, oib: prop.transfereeOib, role: 'stjecatelj', docId });
+            recordSighting({ name: prop.transferor, oib: prop.transferorOib, role: 'prenositelj', docId, grounded: prop.grounded });
+            recordSighting({ name: prop.transferee, oib: prop.transfereeOib, role: 'stjecatelj', docId, grounded: prop.grounded });
         }
     }
 
@@ -648,7 +708,18 @@ function buildCanonicalParties(analyses = [], entries = []) {
         const cleanName = cleanString(name);
         if (cleanName && isAccountingTotalLabel(cleanName)) return null;
         const validOib = extractValidOib(oib);
-        if (validOib) return `oib:${validOib}`;
+        const isRoleOnly = Boolean(cleanName && isRoleOnlyLabel(cleanName));
+        if (validOib) {
+            if (isRoleOnly) return null;
+            const normForOib = cleanName ? normalizePartyName(cleanName) : '';
+            if (normForOib && isConflictingOibName(normForOib, validOib)) {
+                const nameBoundOib = resolveNameOib(normForOib);
+                if (nameBoundOib && nameBoundOib !== validOib) return `oib:${nameBoundOib}`;
+                const rawId = `name:${normForOib}`;
+                return mergedIdMap.get(rawId) || rawId;
+            }
+            return `oib:${validOib}`;
+        }
         if (cleanName && isNonPartyAccountLabel(cleanName)) return null;
         const normName = normalizePartyName(cleanName || '');
         if (!normName) return null;

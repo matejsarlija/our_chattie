@@ -182,7 +182,7 @@ describe('Post-382 end-to-end invariant gate & inspect-run diagnostics', () => {
             applyGroundingToAnalysis(rulingExtracted, split.text);
 
             // Cession contract with header-OIB corroboration + short operative quote
-            const cessionText = 'COAST d.o.o., OIB 17660229327 (Cedent) i ŠPICA GRAĐENJE d.o.o., OIB 99722954184 (Cesionar). Cedent ustupa Cesionaru tražbinu od 27.682.562,91 EUR.';
+            const cessionText = 'COAST d.o.o., OIB 17660229327 (Cedent) i ŠPICA GRAĐENJE d.o.o., OIB 99722954184 (Cesionar). Cedent ustupa Cesionaru tražbinu od 27.682.562,91 EUR. Cesionar ima utvrđenu nepodmirenu tražbinu II. višeg isplatnog reda u iznosu od 27.682.562,91 EUR.';
             const cessionChunks = buildRetrievalChunks(cessionText, { docId: 'doc-cession-1153' }).map((c) => ({
                 ...c,
                 metadata: { ...c.metadata, pageNumbers: [1] },
@@ -195,6 +195,15 @@ describe('Post-382 end-to-end invariant gate & inspect-run diagnostics', () => {
                     { name: 'COAST d.o.o.', oib: '17660229327', role: 'ustupitelj', quote: 'COAST d.o.o., OIB 17660229327' },
                     { name: 'ŠPICA GRAĐENJE d.o.o.', oib: '99722954184', role: 'cesionar', quote: 'ŠPICA GRAĐENJE d.o.o., OIB 99722954184' },
                 ],
+                amounts: [{
+                    description: 'Utvrđena tražbina II. višeg isplatnog reda',
+                    amount: 27682562.91,
+                    currency: 'EUR',
+                    amountRole: 'line_item',
+                    recipientName: 'Cesionar (primatelj tražbina)',
+                    recipientOib: '82023167977',
+                    quote: 'ima utvrđenu nepodmirenu tražbinu II. višeg isplatnog reda u iznosu od 27.682.562,91 EUR',
+                }],
                 propertyFlow: [{
                     description: 'Ustup tražbine Coast -> Špica',
                     assetType: 'tražbina',
@@ -208,6 +217,7 @@ describe('Post-382 end-to-end invariant gate & inspect-run diagnostics', () => {
                     quote: 'Cedent ustupa Cesionaru tražbinu od 27.682.562,91 EUR.',
                 }],
             }).value;
+            expect(cessionExtracted.amounts[0].recipientOib).toBeNull();
             expect(cessionExtracted.propertyFlow[0].transferorOib).toBe('17660229327');
             expect(cessionExtracted.propertyFlow[0].transfereeOib).toBe('99722954184');
             resolveFactRetrievalChunkIds(cessionExtracted, cessionChunks, cessionText);

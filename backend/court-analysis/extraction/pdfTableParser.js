@@ -2,6 +2,7 @@
 const { validateOib } = require('../utils/oibValidator');
 
 const ROMAN_TABLE = /\bTABELA\s+(IV|III|II|I)\b/i;
+const SCHEDULE_HEADING_RE = /\b(?:tablic[ae]|tabel[ae])\s+ispitanih\s+tra[zž]bina|\bdioben[ia]\s+popis|\bdiobn[ia]\s+popis|\bpopis\s+(?:vjerovnika|tra[zž]bina)\b/i;
 const HEADER_WORDS = /r\.?\s*br|redni|naziv|vjerov|oib|adresa|sjedi|iznos|utvr|namiren|isplat|kn\b|hrk|eur|dugotraj|imovin|zk\b|kupac|kupovn|tuž|tuz|sud|status|predmet|napomena|pravo|traž|traz|opis|nekretn|ukupno/i;
 const ORDINAL = /^\d{1,3}[.)]?$/;
 const TOTAL_WORDS = /\b(ukupno|sveukupno)\b/i;
@@ -481,6 +482,14 @@ function buildRowAlignedText(text, pageRanges, tableBlocks) {
     return { text: pieces.join(''), pageRanges: normalizedPageRanges, retrievalSections };
 }
 
+function hasCreditorScheduleHeader(bands = []) {
+    if (!Array.isArray(bands) || bands.length < 3) return false;
+    const labels = bands.map((b) => normalizeText(b?.label || ''));
+    const hasCreditorOrOib = labels.some((l) => /naziv|vjerov|\boib\b/.test(l));
+    const hasAmountOrCurrency = labels.some((l) => /\b(?:eur|hrk|kn)\b|iznos|utvr|namiren|osporen|prijav/.test(l));
+    return hasCreditorOrOib && hasAmountOrCurrency;
+}
+
 function parsePdfTableBlocks({ text = '', pageRanges = [], pageSpans = [] } = {}) {
     const pages = new Map(pageSpans.map((page) => [page.pageNumber, page]));
     const blockMap = new Map();
@@ -488,17 +497,30 @@ function parsePdfTableBlocks({ text = '', pageRanges = [], pageSpans = [] } = {}
     let previousBands = [];
     let previousContext = '';
     for (const pageRange of pageRanges) {
+        const page = pages.get(pageRange.pageNumber);
         const pageText = text.slice(pageRange.startIndex, pageRange.endIndex);
         const marker = pageText.match(ROMAN_TABLE);
+        let preParsed = null;
         if (marker) {
             activeTable = marker[1].toUpperCase();
             previousBands = [];
             previousContext = '';
+        } else if (!activeTable) {
+            if (SCHEDULE_HEADING_RE.test(pageText)) {
+                activeTable = 'SCHEDULE';
+                previousBands = [];
+                previousContext = '';
+            } else if (page && page.spans.length > 0) {
+                const probe = parsePage(page, pageRange, 'SCHEDULE', previousBands);
+                if (hasCreditorScheduleHeader(probe.bands) && probe.candidateCount >= 2) {
+                    activeTable = 'SCHEDULE';
+                    preParsed = probe;
+                }
+            }
         }
         if (!activeTable) continue;
-        const page = pages.get(pageRange.pageNumber);
         if (!page || page.spans.length === 0) continue;
-        const result = parsePage(page, pageRange, activeTable, previousBands);
+        const result = preParsed || parsePage(page, pageRange, activeTable, previousBands);
         if (result.bands.length >= 2) {
             previousBands = result.bands;
             previousContext = result.headerContext || previousContext;

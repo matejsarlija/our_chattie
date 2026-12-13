@@ -520,4 +520,52 @@ describe('Wave C: speech-act citations, affected parties, transfer OIBs', () => 
         expect(recital.value.transferorOib).toBeNull();
         expect(recital.gaps).toEqual([]);
     });
+
+    test('validateExtraction strips generic-role and incompatible recital OIBs from amounts[] non-destructively (#10)', () => {
+        const result = validateExtraction({
+            summary: 'Ustup tražbine Coast na Špica građenje.',
+            documentParties: [
+                { name: 'COAST d.o.o.', oib: '17660229327', role: 'ustupitelj', quote: 'COAST d.o.o., OIB 17660229327' },
+                { name: 'ŠPICA GRAĐENJE d.o.o.', oib: '99722954184', role: 'cesionar', quote: 'ŠPICA GRAĐENJE d.o.o., OIB 99722954184' },
+                { name: 'ADRIS GRUPA d.d.', oib: '82023167977', role: 'raniji vjerovnik', quote: 'ADRIS GRUPA d.d., OIB 82023167977' },
+            ],
+            amounts: [
+                {
+                    description: 'Utvrđena tražbina II. višeg isplatnog reda',
+                    amount: 27682562.91,
+                    currency: 'EUR',
+                    amountRole: 'line_item',
+                    recipientName: 'Cesionar (primatelj tražbina)',
+                    recipientOib: '82023167977',
+                    quote: 'ima utvrđenu nepodmirenu tražbinu II. višeg isplatnog reda u iznosu od 27.682.562,91 EUR',
+                },
+                {
+                    description: 'Tražbina COAST d.o.o.',
+                    amount: 27682562.91,
+                    currency: 'EUR',
+                    amountRole: 'line_item',
+                    recipientName: 'COAST d.o.o.',
+                    recipientOib: '82023167977',
+                    quote: 'COAST d.o.o. potražuje 27.682.562,91 EUR.',
+                },
+                {
+                    description: 'Ispravno povezana tražbina',
+                    amount: 1000,
+                    currency: 'EUR',
+                    amountRole: 'line_item',
+                    recipientName: 'ŠPICA GRAĐENJE d.o.o.',
+                    recipientOib: '99722954184',
+                    quote: 'ŠPICA GRAĐENJE d.o.o. potražuje 1.000,00 EUR.',
+                },
+            ],
+        });
+
+        expect(result.valid).toBe(true);
+        expect(result.gaps).toEqual([]);
+        expect(result.value.amounts).toHaveLength(3);
+        expect(result.value.amounts[0].amount).toBe(27682562.91);
+        expect(result.value.amounts[0].recipientOib).toBeNull();
+        expect(result.value.amounts[1].recipientOib).toBeNull();
+        expect(result.value.amounts[2].recipientOib).toBe('99722954184');
+    });
 });

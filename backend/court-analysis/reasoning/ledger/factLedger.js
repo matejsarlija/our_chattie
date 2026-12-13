@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const { normalizeText } = require('../retrieval/indexer');
 const { parseAmount, normalizeCurrency, normalizeDirection } = require('./flow');
 const { convertToEur } = require('./currencyConversion');
-const { buildCanonicalParties, ACCOUNTING_TOTAL_LABEL_RE } = require('./partyRegistry');
+const { buildCanonicalParties, ACCOUNTING_TOTAL_LABEL_RE, extractValidOib } = require('./partyRegistry');
 const { normalizePaymentRank } = require('./paymentRank');
 
 const EXPLICIT_EUR_MARKER_RE = /(?:\beur(?:a|o|i|ima)?\b|€)/iu;
@@ -180,6 +180,12 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
 
             const payerCanonicalPartyId = payerIsAccounting ? null : registry.resolve(payerName, payerOib);
             const recipientCanonicalPartyId = recipientIsAccounting ? null : registry.resolve(recipientName, recipientOib);
+            const effectivePayerOib = payerCanonicalPartyId?.startsWith('oib:')
+                ? payerCanonicalPartyId.slice(4)
+                : (payerOib && !extractValidOib(payerOib) ? payerOib : null);
+            const effectiveRecipientOib = recipientCanonicalPartyId?.startsWith('oib:')
+                ? recipientCanonicalPartyId.slice(4)
+                : (recipientOib && !extractValidOib(recipientOib) ? recipientOib : null);
             const canonicalPartyId = recipientCanonicalPartyId || payerCanonicalPartyId || null;
 
             const rawValue = parseAmount(raw.amount ?? raw.value);
@@ -231,10 +237,10 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 canonicalPartyId,
                 parties: {
                     payerName,
-                    payerOib,
+                    payerOib: effectivePayerOib,
                     payerCanonicalPartyId,
                     recipientName,
-                    recipientOib,
+                    recipientOib: effectiveRecipientOib,
                     recipientCanonicalPartyId,
                     transferor: cleanString(raw.transferor),
                     transferorOib: cleanString(raw.transferorOib),
@@ -268,6 +274,12 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const transfereeCanonicalPartyId = (transferee && ACCOUNTING_TOTAL_LABEL_RE.test(transferee))
                 ? null
                 : registry.resolve(transferee, transfereeOib);
+            const effectiveTransferorOib = transferorCanonicalPartyId?.startsWith('oib:')
+                ? transferorCanonicalPartyId.slice(4)
+                : (transferorOib && !extractValidOib(transferorOib) ? transferorOib : null);
+            const effectiveTransfereeOib = transfereeCanonicalPartyId?.startsWith('oib:')
+                ? transfereeCanonicalPartyId.slice(4)
+                : (transfereeOib && !extractValidOib(transfereeOib) ? transfereeOib : null);
             const canonicalPartyId = transfereeCanonicalPartyId || transferorCanonicalPartyId || null;
 
             const value = parseAmount(raw.value ?? raw.amount);
@@ -311,18 +323,18 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 references: Array.isArray(raw.references) ? raw.references.filter((r) => typeof r === 'string' && r.trim()) : [],
                 relationshipBasis: cleanString(raw.relationshipBasis),
                 canonicalPartyId,
-                transferorOib,
-                transfereeOib,
+                transferorOib: effectiveTransferorOib,
+                transfereeOib: effectiveTransfereeOib,
                 parties: {
                     payerName: cleanString(raw.payerName),
                     payerOib: cleanString(raw.payerOib),
                     recipientName: cleanString(raw.recipientName),
                     recipientOib: cleanString(raw.recipientOib),
                     transferor,
-                    transferorOib,
+                    transferorOib: effectiveTransferorOib,
                     transferorCanonicalPartyId,
                     transferee,
-                    transfereeOib,
+                    transfereeOib: effectiveTransfereeOib,
                     transfereeCanonicalPartyId,
                 },
                 identifier: cleanString(raw.identifier),

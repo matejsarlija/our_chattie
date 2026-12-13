@@ -263,4 +263,67 @@ describe('pdfTableParser with unmocked pdf.js', () => {
         expect(formatted).toContain('1.589,93');
         expect(formatted).toContain('122.879,24');
     });
+
+    test('parses non-Roman creditor schedules without TABELA I..IV headings while ignoring prose (#7.1)', () => {
+        const headerWords = ['R.br.', 'Naziv vjerovnika', 'OIB', 'Isplatni red', 'Utvrđeno (EUR)', 'Osporeno (EUR)'];
+        const headerX = [10, 80, 220, 320, 420, 520];
+        const row1 = ['1.', 'INA d.d.', '27759560625', 'II.', '7.121,93', '0,00'];
+        const row2 = ['2.', 'HEP d.d.', '66124057408', 'II.', '15.000,00', '2.500,00'];
+        const lines = [
+            { y: 1, words: ['Tablice ispitanih tražbina stečajnih vjerovnika'], xs: [200] },
+            { y: 10, words: headerWords, xs: headerX },
+            { y: 30, words: row1, xs: headerX },
+            { y: 50, words: row2, xs: headerX },
+        ];
+        const text = lines.map((line) => line.words.join(' ')).join('\n');
+        let cursor = 0;
+        const spans = [];
+        for (const line of lines) {
+            let lineStart = cursor;
+            for (let i = 0; i < line.words.length; i += 1) {
+                const word = line.words[i];
+                const startIndex = text.indexOf(word, lineStart);
+                spans.push({ text: word, x: line.xs[i], y: line.y, width: word.length * 5, startIndex, endIndex: startIndex + word.length });
+                lineStart = startIndex + word.length;
+            }
+            cursor = text.indexOf('\n', lineStart) + 1;
+        }
+        const parsed = parsePdfTableBlocks({
+            text,
+            pageRanges: [{ pageNumber: 1, startIndex: 0, endIndex: text.length }],
+            pageSpans: [{ pageNumber: 1, spans }],
+        });
+
+        expect(parsed.tableBlocks).toHaveLength(1);
+        expect(parsed.tableBlocks[0].fallback).toBe(false);
+        expect(parsed.tableRows).toHaveLength(2);
+        expect(parsed.tableRows[0]).toMatchObject({
+            rbr: '1',
+            creditor: 'INA d.d.',
+            oib: '27759560625',
+            establishedEur: 7121.93,
+            isplatniRed: 'II.',
+        });
+        expect(parsed.tableRows[1]).toMatchObject({
+            rbr: '2',
+            creditor: 'HEP d.d.',
+            oib: '66124057408',
+            establishedEur: 15000,
+            contestedEur: 2500,
+            isplatniRed: 'II.',
+        });
+        expect(parsed.propertyFlow).toHaveLength(0);
+        expect(parsed.proceduralEvents).toHaveLength(0);
+
+        const proseText = 'Stečajni upravitelj izvješćuje sud da je postupak u tijeku bez tablice.';
+        const proseParsed = parsePdfTableBlocks({
+            text: proseText,
+            pageRanges: [{ pageNumber: 1, startIndex: 0, endIndex: proseText.length }],
+            pageSpans: [{
+                pageNumber: 1,
+                spans: [{ text: proseText, x: 20, y: 10, width: 300, startIndex: 0, endIndex: proseText.length }],
+            }],
+        });
+        expect(proseParsed.tableRows).toHaveLength(0);
+    });
 });

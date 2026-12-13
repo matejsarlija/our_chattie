@@ -399,4 +399,69 @@ describe('partyRegistry', () => {
         expect(digest.topCreditors).toHaveLength(1);
         expect(digest.topCreditors[0].creditor).toBe('PBZ d.d.');
     });
+
+    test('prevents cross-entity OIB alias hijacking for Coast/Adris and Grad Zagreb/Papirnica Tempera (#10, #14)', () => {
+        const { buildCreditorDigest } = require('../../court-analysis/reasoning/ledger/creditorDigest');
+        const { buildFactLedger } = require('../../court-analysis/reasoning/ledger/factLedger');
+
+        const analyses = [
+            {
+                id: 'doc-cession',
+                docId: 'doc-cession',
+                documentParties: [
+                    { name: 'COAST d.o.o.', oib: '17660229327', role: 'ustupitelj', grounded: true },
+                    { name: 'ŠPICA GRAĐENJE d.o.o.', oib: '99722954184', role: 'cesionar', grounded: true },
+                    { name: 'ADRIS GRUPA d.d.', oib: '82023167977', role: 'vjerovnik', grounded: true },
+                    { name: 'Cesionar (primatelj tražbina)', oib: '82023167977', role: 'cesionar', grounded: false },
+                ],
+                amounts: [
+                    {
+                        description: 'Utvrđena tražbina II. višeg isplatnog reda',
+                        amount: 27682562.91,
+                        currency: 'EUR',
+                        amountRole: 'line_item',
+                        recipientName: 'Cesionar (primatelj tražbina)',
+                        recipientOib: '82023167977',
+                        grounded: true,
+                    },
+                    {
+                        description: 'Tražbina Adris Grupe',
+                        amount: 100000,
+                        currency: 'EUR',
+                        amountRole: 'line_item',
+                        recipientName: 'ADRIS GRUPA d.d.',
+                        recipientOib: '82023167977',
+                        grounded: true,
+                    },
+                ],
+            },
+            {
+                id: 'doc-adjacent',
+                docId: 'doc-adjacent',
+                documentParties: [
+                    { name: 'ADRIS GRUPA d.d.', oib: '82023167977', role: 'vjerovnik', grounded: true },
+                    { name: 'COAST d.o.o.', oib: '82023167977', role: 'vjerovnik', grounded: false },
+                    { name: 'Stečajna masa iza PAPIRNICA TEMPERA d.o.o. u stečaju', oib: '61817894937', role: 'vjerovnik', grounded: false },
+                ],
+            },
+        ];
+        const entries = [
+            { caseInfo: { participants: [{ name: 'Grad Zagreb', oib: '61817894937', role: 'vjerovnik' }] } },
+        ];
+
+        const registry = buildCanonicalParties(analyses, entries);
+        const adris = registry.parties.find((p) => p.canonicalPartyId === 'oib:82023167977');
+        expect(adris.name).toBe('ADRIS GRUPA d.d.');
+        expect(adris.aliases).not.toContain('Cesionar (primatelj tražbina)');
+        expect(adris.aliases).not.toContain('COAST d.o.o.');
+
+        const zagreb = registry.parties.find((p) => p.canonicalPartyId === 'oib:61817894937');
+        expect(zagreb.name).toBe('Grad Zagreb');
+        expect(zagreb.aliases).not.toContain('Stečajna masa iza PAPIRNICA TEMPERA d.o.o. u stečaju');
+
+        const ledger = buildFactLedger(analyses, { partyRegistry: registry });
+        const digest = buildCreditorDigest({ factLedger: ledger, canonicalParties: registry.parties });
+        const adrisDigest = digest.topCreditors.find((c) => c.canonicalPartyId === 'oib:82023167977');
+        expect(adrisDigest.totalEur).toBe(100000);
+    });
 });

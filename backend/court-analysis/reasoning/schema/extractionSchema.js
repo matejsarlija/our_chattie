@@ -5,7 +5,7 @@
 
 'use strict';
 const { validateOib } = require('../../utils/oibValidator');
-const { ACCOUNTING_TOTAL_LABEL_RE } = require('../ledger/partyRegistry');
+const { ACCOUNTING_TOTAL_LABEL_RE, isRoleOnlyLabel } = require('../ledger/partyRegistry');
 
 const EXTRACTION_SCHEMA_VERSION = 5;
 
@@ -244,7 +244,7 @@ function validateAffectedParties(raw, path) {
     return { value, gaps };
 }
 
-function validateAmount(raw, index) {
+function validateAmount(raw, index, { documentParties = [] } = {}) {
     const path = `amounts[${index}]`;
     const gaps = [];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -280,6 +280,22 @@ function validateAmount(raw, index) {
     }
     const { value: references, gaps: refGaps } = validateStringArray(raw.references, `${path}.references`);
     gaps.push(...refGaps);
+    const quote = asStringOrNull(raw.quote);
+    const quoteDigits = quote ? quote.replace(/\D/g, '') : '';
+    const payerName = asStringOrNull(raw.payerName);
+    const recipientName = asStringOrNull(raw.recipientName);
+    const payerOib = resolveAmountPartyOib({
+        partyName: payerName,
+        rawOib: raw.payerOib,
+        quoteDigits,
+        documentParties,
+    });
+    const recipientOib = resolveAmountPartyOib({
+        partyName: recipientName,
+        rawOib: raw.recipientOib,
+        quoteDigits,
+        documentParties,
+    });
     return {
         value: {
             description,
@@ -292,16 +308,16 @@ function validateAmount(raw, index) {
             legalEffect,
             references,
             relationshipBasis,
-            payerName: asStringOrNull(raw.payerName),
-            payerOib: asOibOrNull(raw.payerOib),
-            recipientName: asStringOrNull(raw.recipientName),
-            recipientOib: asOibOrNull(raw.recipientOib),
+            payerName,
+            payerOib,
+            recipientName,
+            recipientOib,
             amountEur: asFiniteNumberOrNull(raw.amountEur),
             amountHrk: asFiniteNumberOrNull(raw.amountHrk),
             isplatniRed: asStringOrNull(raw.isplatniRed),
             claimRegistryNumber: asStringOrNull(raw.claimRegistryNumber),
             filingReference: asStringOrNull(raw.filingReference),
-            quote: asStringOrNull(raw.quote),
+            quote,
         },
         gaps,
     };
@@ -320,9 +336,25 @@ function normalizePartyCore(name) {
 }
 
 function isGenericTransferRole(name) {
+    if (isRoleOnlyLabel(name)) return true;
     const core = normalizePartyCore(name);
     if (!core) return false;
     return GENERIC_TRANSFER_ROLE_RE.test(core);
+}
+
+function resolveAmountPartyOib({ partyName, rawOib, quoteDigits, documentParties = [] }) {
+    const oib = validateOib(rawOib).oib;
+    if (!oib) return null;
+    if (isGenericTransferRole(partyName)) {
+        return quoteDigits.includes(oib) ? oib : null;
+    }
+    const matchedDocParties = Array.isArray(documentParties)
+        ? documentParties.filter((p) => p?.oib === oib && p?.name)
+        : [];
+    if (matchedDocParties.length > 0 && partyName) {
+        return matchedDocParties.some((p) => partyNamesCompatible(partyName, p.name)) ? oib : null;
+    }
+    return oib;
 }
 
 function partyNamesCompatible(a, b) {
@@ -640,19 +672,6 @@ function validateExtraction(parsed) {
     const { value: explicitParties, gaps: partyGaps } = validateDocumentParties(parsed.documentParties);
     gaps.push(...partyGaps);
 
-    const amounts = [];
-    if (parsed.amounts === undefined || parsed.amounts === null) {
-        // absent -> empty, no gap
-    } else if (!Array.isArray(parsed.amounts)) {
-        gaps.push(gap('amounts', 'schema-mismatch', 'expected an array'));
-    } else {
-        parsed.amounts.forEach((raw, index) => {
-            const { value, gaps: itemGaps } = validateAmount(raw, index);
-            gaps.push(...itemGaps);
-            if (value) amounts.push(value);
-        });
-    }
-
     const expanded = expandTableRows(parsed.tableRows, {
         caseFilingReference: asStringOrNull(parsed.caseNumber),
     });
@@ -663,6 +682,19 @@ function validateExtraction(parsed) {
             seenPartyOibs.add(tp.oib);
             documentParties.push(tp);
         }
+    }
+
+    const amounts = [];
+    if (parsed.amounts === undefined || parsed.amounts === null) {
+        // absent -> empty, no gap
+    } else if (!Array.isArray(parsed.amounts)) {
+        gaps.push(gap('amounts', 'schema-mismatch', 'expected an array'));
+    } else {
+        parsed.amounts.forEach((raw, index) => {
+            const { value, gaps: itemGaps } = validateAmount(raw, index, { documentParties });
+            gaps.push(...itemGaps);
+            if (value) amounts.push(value);
+        });
     }
     const existingAmountKeys = new Set(
         amounts.map((a) => `${a.claimRegistryNumber || ''}|${a.recipientOib || ''}|${a.amount}|${a.amountRole || ''}`),
@@ -807,7 +839,7 @@ function parseFieldRepairResponse(content, field) {
 
 const FIELD_SPECS = {
     documentParties: 'a "documentParties" array of source-explicit party identities. Include only an OIB explicitly printed as a party tax identifier in this document, not OIBs inferred from supplied participant/registry context. One item per distinct OIB: {"name" (string or null if the source does not identify it), "oib" (exactly 11 digits), "role" (string or null; only if explicitly stated, otherwise null), "quote" (verbatim source text containing the OIB and enough nearby context to support the association)}. Do not guess roles or join an OIB to a name unless the quoted source makes the association clear; [] when none.',
-    amounts: 'an "amounts" array with ONE item per table row — if the document contains an itemized table, register, invoice ("račun"), cost schedule ("troškovnik"), claim specification ("specifikacija"), bank account statement ("izvod"), or list (popis tražbina, diobeni popis, obračun), extract one item per row and never merge rows into a summary. Every individual data row/transaction in any markdown or plain-text table, invoice, cost schedule, specification, or statement MUST use amountRole "line_item" (never invent "other"); ONLY summary/footer rows explicitly labeled "UKUPNO", "SVEGA", or "SALDO" use "total". For a distribution row containing both an established claim ("utvrđena tražbina" HRK/EUR) and payout ("iznos namirenja"/"za isplatu"), emit separate facts: established claim as "line_item" with amountEur/amountHrk only for that claim\'s dual-currency values, and payout separately as "paid", never mixing payout into amountEur; each item: {"description" (Croatian, required), "amount" (number), "currency" ("EUR"|"HRK"), "date", "direction" ("potraživanje"|"obveza"|"awarded"|"rejected"|"netted"), "amountRole" (one of "total"|"line_item"|"principal"|"cost"|"paid"|"fee"), "eventType" ("prijava"|"ustup"|"namirenje"|"drugo", when the amount records a lifecycle event), "legalEffect" (one of "creates"|"modifies"|"supersedes"|"resolves"|"implements"|"unknown" — what this entry\'s document does to the claim/right; omit when unclear), "references" (array of registry/filing identifiers this entry explicitly cites besides its own filingReference; [] when none), "relationshipBasis" (one of "explicit_identifier"|"explicit_text"|"inferred" — how a "supersedes" link is evidenced; omit without supersedes), "payerName", "payerOib" (11 digits), "recipientName", "recipientOib", "amountEur"/"amountHrk" (only when the source states BOTH, verbatim), "isplatniRed", "claimRegistryNumber" ("redni broj"), "filingReference" ("poslovni broj"), "quote" (verbatim 1-2 sentences from the source text below, word-for-word, never paraphrased)}',
+    amounts: 'an "amounts" array with ONE item per table row — if the document contains an itemized table, register, invoice ("račun"), cost schedule ("troškovnik"), claim specification ("specifikacija"), bank account statement ("izvod"), or list (popis tražbina, diobeni popis, obračun), extract one item per row and never merge rows into a summary. Every individual data row/transaction in any markdown or plain-text table, invoice, cost schedule, specification, or statement MUST use amountRole "line_item" (never invent "other"); ONLY summary/footer rows explicitly labeled "UKUPNO", "SVEGA", or "SALDO" use "total". For a distribution row containing both an established claim ("utvrđena tražbina" HRK/EUR) and payout ("iznos namirenja"/"za isplatu"), emit separate facts: established claim as "line_item" with amountEur/amountHrk only for that claim\'s dual-currency values, and payout separately as "paid", never mixing payout into amountEur; each item: {"description" (Croatian, required), "amount" (number), "currency" ("EUR"|"HRK"), "date", "direction" ("potraživanje"|"obveza"|"awarded"|"rejected"|"netted"), "amountRole" (one of "total"|"line_item"|"principal"|"cost"|"paid"|"fee"), "eventType" ("prijava"|"ustup"|"namirenje"|"drugo", when the amount records a lifecycle event), "legalEffect" (one of "creates"|"modifies"|"supersedes"|"resolves"|"implements"|"unknown" — what this entry\'s document does to the claim/right; omit when unclear), "references" (array of registry/filing identifiers this entry explicitly cites besides its own filingReference; [] when none), "relationshipBasis" (one of "explicit_identifier"|"explicit_text"|"inferred" — how a "supersedes" link is evidenced; omit without supersedes), "payerName", "payerOib" (11 digits), "recipientName", "recipientOib", "amountEur"/"amountHrk" (only when the source states BOTH, verbatim), "isplatniRed", "claimRegistryNumber" ("redni broj"), "filingReference" ("poslovni broj"), "quote" (verbatim 1-2 sentences from the source text below, word-for-word, never paraphrased)}. Never attach a prior-cession recital OIB or adjacent-row OIB to payerOib/recipientOib, and never pair generic role labels ("Cesionar", "Cedent", "Vjerovnik") with an OIB; always use the actual named party of the current obligation/transfer.',
     propertyFlow: 'a "propertyFlow" array with ONE item per table row under the same row rule as amounts; also extract an operative receivable assignment/cession stated in prose ("Ugovor o ustupu", "cesija", assignment/transfer of a "tražbina") as at least one assetType "tražbina", eventType "ustup" entry — it is never absent merely because it has no table; each item: {"description" (Croatian, required), "identifier", "assetType" ("nekretnina"|"pokretnina"|"tražbina"|"drugo"), "transferor", "transferorOib" (11 digits, only when printed in the quote for THIS transfer), "transferee", "transfereeOib" (same rule), "value" (number), "currency" ("EUR"|"HRK"), "date", "quote" (verbatim as above), "legalEffect" and "references" and "relationshipBasis" (same meanings as for amounts); for "tražbina" also "eventType" ("prijava"|"ustup"|"namirenje"|"drugo"), "isplatniRed", "claimRegistryNumber", "filingReference", "supersedes" (short textual reference to the earlier lifecycle entry as cited in the source text)}. ' + TRANSFER_OIB_RULE,
     proceduralEvents: 'a "proceduralEvents" array with one explicit court-procedure event per item: {"eventType" ("decision"|"appeal"|"appeal-response"|"appellate-decision"|"correction"|"postponement"|"hearing"|"motion"|"other"), "instance" (court name or "first-instance"|"second-instance" when stated), "outcome" ("granted"|"dismissed"|"rejected"|"upheld"|"overturned"|"modified"|"remanded"|"pending"|"unknown"), "finalityStated" ("final"|"appealable"|"appealed"|"unknown"; assert final/appealable/appealed only when the source explicitly states this legal status, otherwise "unknown"), "actScope" ("self_dispositive"|"reported_event"|"party_submission"), "affectedParties" (array of {"name", "oib" (11 digits when printed), "role" ("affected_party"|"appellant"|"objector"|"movant"|"respondent"|"other")} for the parties this event concerns, only when named in the source), "date", "filingReference" (this document\'s own poslovni broj, only when explicit), "targetFilingReference" (the earlier filing this decision, appeal, response, or correction concerns, only when explicit), "description" (brief Croatian procedural action, required), and "quote" (verbatim source text supporting this event). Do not infer event, outcome, or finality from case posture or descriptions; [] when none. ' + ACT_SCOPE_GUIDANCE,
     decisionOutcome: DECISION_OUTCOME_RULE,
