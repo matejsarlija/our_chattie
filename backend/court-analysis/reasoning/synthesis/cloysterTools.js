@@ -357,31 +357,76 @@ function createCloysterToolExecutor({
                 partyMatches = (partiesRes.parties || []).slice(0, limit);
             }
 
+            const NON_PARTY_FACT_KINDS = ['amount', 'property', 'procedural_outcome'];
             let facts = [];
             let totalFacts = 0;
-            if (sqliteStore?.listRunFacts && runId) {
-                if (args.partyId) {
-                    const factsRes = sqliteStore.listRunFacts({
+            const fetchPrioritizedCreditorFacts = (filterParams) => {
+                const seenIds = new Set();
+                const picked = [];
+                let countTotal = 0;
+                const nonPartyRes = sqliteStore.listRunFacts({
+                    runId,
+                    ...filterParams,
+                    kind: NON_PARTY_FACT_KINDS,
+                    activeOnly: true,
+                    sortBy: 'amount_desc',
+                    limit,
+                    offset: 0,
+                });
+                countTotal += nonPartyRes.total ?? (nonPartyRes.facts || []).length;
+                for (const f of nonPartyRes.facts || []) {
+                    if (!f || seenIds.has(f.id)) continue;
+                    seenIds.add(f.id);
+                    picked.push(f);
+                    if (picked.length >= limit) break;
+                }
+                if (picked.length < limit) {
+                    const remaining = limit - picked.length;
+                    const partyRes = sqliteStore.listRunFacts({
                         runId,
-                        partyId: args.partyId,
+                        ...filterParams,
+                        kind: 'party',
                         activeOnly: true,
-                        limit,
+                        limit: remaining,
                         offset: 0,
                     });
-                    facts = factsRes.facts || [];
-                    totalFacts = factsRes.total ?? facts.length;
+                    const newRows = (partyRes.facts || []).filter((f) => f && !seenIds.has(f.id));
+                    if (newRows.length > 0) {
+                        countTotal += partyRes.total ?? newRows.length;
+                    }
+                    for (const f of newRows) {
+                        seenIds.add(f.id);
+                        picked.push(f);
+                        if (picked.length >= limit) break;
+                    }
+                } else {
+                    const partyCountRes = sqliteStore.listRunFacts({
+                        runId,
+                        ...filterParams,
+                        kind: 'party',
+                        activeOnly: true,
+                        limit: 1,
+                        offset: 0,
+                    });
+                    const onlyNewParty = (partyCountRes.facts || []).some((f) => f && !seenIds.has(f.id));
+                    if (onlyNewParty && Number.isFinite(partyCountRes.total)) {
+                        countTotal += partyCountRes.total;
+                    }
+                }
+                return { facts: picked, total: countTotal };
+            };
+
+            if (sqliteStore?.listRunFacts && runId) {
+                if (args.partyId) {
+                    const res = fetchPrioritizedCreditorFacts({ partyId: args.partyId });
+                    facts = res.facts;
+                    totalFacts = res.total;
                 } else if (partyMatches.length > 0) {
                     const seenIds = new Set();
                     for (const party of partyMatches.slice(0, 5)) {
-                        const factsRes = sqliteStore.listRunFacts({
-                            runId,
-                            partyId: party.partyId,
-                            activeOnly: true,
-                            limit,
-                            offset: 0,
-                        });
-                        totalFacts += factsRes.total ?? 0;
-                        for (const f of factsRes.facts || []) {
+                        const res = fetchPrioritizedCreditorFacts({ partyId: party.partyId });
+                        totalFacts += res.total;
+                        for (const f of res.facts) {
                             if (seenIds.has(f.id)) continue;
                             seenIds.add(f.id);
                             facts.push(f);
@@ -390,15 +435,9 @@ function createCloysterToolExecutor({
                         if (facts.length >= limit) break;
                     }
                 } else {
-                    const factsRes = sqliteStore.listRunFacts({
-                        runId,
-                        activeOnly: true,
-                        q: q || undefined,
-                        limit,
-                        offset: 0,
-                    });
-                    facts = factsRes.facts || [];
-                    totalFacts = factsRes.total ?? facts.length;
+                    const res = fetchPrioritizedCreditorFacts({ q: q || undefined });
+                    facts = res.facts;
+                    totalFacts = res.total;
                 }
             }
 

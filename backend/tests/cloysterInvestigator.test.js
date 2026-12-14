@@ -787,4 +787,122 @@ describe('Cloyster Investigator [R382-017]', () => {
         });
         expect(brief).toContain('Žalba.pdf (St-2/2013-1214, 2026-06-08, doc=a9557e18c514) -> Rješenje.pdf (St-2/2013-1182, 2025-12-17, doc=bb1bbca22b10)');
     });
+
+    test('query_creditor prioritizes SQLite non-party facts ahead of earlier party sightings even when party count > limit', async () => {
+        const { tmpDir, sqliteStore } = setupTempDb();
+        try {
+            const run = await sqliteStore.createAnalysisRun({ queryType: 'oib', queryValue: '66124057408', scanDepth: 'balanced' });
+            const manyPartyFacts = Array.from({ length: 12 }, (_, i) => ({
+                id: `party-fact-${i}`,
+                kind: 'party',
+                description: `Sighting ${i}`,
+                canonicalPartyId: 'oib:66124057408',
+                grounded: true,
+            }));
+            sqliteStore.persistRunReasoningBundle({
+                runId: run.id,
+                parties: [{
+                    canonicalPartyId: 'oib:66124057408',
+                    name: 'Kerum d.o.o. u stečaju',
+                    oib: '66124057408',
+                    roles: ['duznik'],
+                    aliases: ['Kerum d.o.o.'],
+                    activeClaimTotalEur: 0,
+                    factCount: 13,
+                }],
+                facts: [
+                    ...manyPartyFacts,
+                    {
+                        id: 'amt-fact-1',
+                        kind: 'amount',
+                        description: 'Utvrđena tražbina II. reda',
+                        value: 500000,
+                        valueEur: 500000,
+                        currency: 'EUR',
+                        canonicalPartyId: 'oib:66124057408',
+                        grounded: true,
+                    },
+                ],
+                chunks: [{
+                    chunkId: 'chunk-dup-pages',
+                    docId: 'doc-zavrsni',
+                    fileName: 'Završni račun.pdf',
+                    pageNumbers: [37, 36, 36, 37, 36],
+                    text: 'Unovčenje dugotrajne imovine',
+                }],
+            });
+
+            const { executeTool } = createCloysterToolExecutor({ sqliteStore, runId: run.id });
+            const credParsed = JSON.parse(await executeTool('query_creditor', { oib: '66124057408', limit: 5 }));
+            expect(credParsed.facts[0]).toMatchObject({ id: 'amt-fact-1', kind: 'amount', valueEur: 500000 });
+            expect(credParsed.total).toBe(13);
+
+            const ftsParsed = JSON.parse(await executeTool('fts_search', { query: 'unovčenje', limit: 5 }));
+            expect(ftsParsed.chunks[0].pageNumbers).toEqual([36, 37]);
+            const readParsed = JSON.parse(await executeTool('read_chunk', { chunkId: 'chunk-dup-pages' }));
+            expect(readParsed.chunk.pageNumbers).toEqual([36, 37]);
+        } finally {
+            sqliteStore.close();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('dump-cloyster-trace renderTraceMarkdown unpacks user_prompt messages and raw_response', () => {
+        const { renderTraceMarkdown } = require('../scripts/dump-cloyster-trace');
+        const md = renderTraceMarkdown(
+            { id: 'run-trace-1', status: 'done', query_type: 'oib', query_value: '66124057408', created_at: '2026-12-10T15:00:00Z' },
+            [
+                {
+                    id: 'tr-1',
+                    task_type: 'InvestigateCase',
+                    segment_id: 'cloyster-turn-1',
+                    actual_model: 'meta/muse-ember-1.1:free',
+                    actual_provider: 'Google',
+                    finish_reason: 'stop',
+                    input_tokens: 1200,
+                    output_tokens: 300,
+                    reasoning_tokens: 50,
+                    cost_usd: 0,
+                    latency_ms: 2100,
+                    created_at: '2026-12-10T16:48:00Z',
+                    user_prompt: JSON.stringify([
+                        { role: 'system', content: 'You are Cloyster.' },
+                        { role: 'user', content: 'CASE BRIEF: ST-2/2013' },
+                        {
+                            role: 'assistant',
+                            content: 'Checking fts.',
+                            tool_calls: [{ id: 'tc-1', type: 'function', function: { name: 'fts_search', arguments: '{"query":"diobeni"}' } }],
+                        },
+                        { role: 'tool', tool_call_id: 'tc-1', content: '{"chunks":[],"total":0}' },
+                    ]),
+                    raw_response: JSON.stringify({
+                        narrative: '### 1. Status\nSve provjereno.',
+                        findings: [{ text: 'Nalaz 1', confidence: 'high', citations: [{ chunkId: 'c1' }] }],
+                        openQuestions: ['Pitanje 1'],
+                        nextSteps: ['Korak 1'],
+                    }),
+                },
+                {
+                    id: 'tr-2',
+                    task_type: 'VerifyReport',
+                    actual_model: 'meta/muse-ember-1.1:free',
+                    actual_provider: 'Meta',
+                    input_tokens: 500,
+                    output_tokens: 100,
+                    reasoning_tokens: 80,
+                    cost_usd: 0,
+                    created_at: '2026-12-10T16:49:00Z',
+                    user_prompt: JSON.stringify([{ role: 'user', content: 'FINDINGS TO VERIFY:\n1. Nalaz 1' }]),
+                    raw_response: JSON.stringify({ verdicts: [{ index: 1, status: 'supported', reason: 'OK' }] }),
+                },
+            ],
+        );
+        expect(md).toContain('You are Cloyster.');
+        expect(md).toContain('CASE BRIEF: ST-2/2013');
+        expect(md).toContain('Checking fts.');
+        expect(md).toContain('Tool Call: `fts_search`');
+        expect(md).toContain('Sve provjereno.');
+        expect(md).toContain('VerifyReport #1 (`tr-2`)');
+        expect(md).toContain('"status": "supported"');
+    });
 });

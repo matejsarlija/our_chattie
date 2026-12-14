@@ -323,6 +323,12 @@ function parseJson(value, fallback = null) {
   }
 }
 
+function normalizePageNumbers(value) {
+  const arr = Array.isArray(value) ? value : parseJson(value, []);
+  if (!Array.isArray(arr)) return [];
+  return [...new Set(arr.filter((n) => Number.isFinite(Number(n))).map(Number))].sort((a, b) => a - b);
+}
+
 function normalizeScanDepth(value) {
   if (value === 'standard') return 'balanced';
   return value === 'full' ? 'full' : 'balanced';
@@ -947,7 +953,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         source_link_id: chunk.source_link_id ?? chunk.sourceLinkId ?? null,
         start_index: chunk.start_index ?? chunk.startIndex ?? null,
         end_index: chunk.end_index ?? chunk.endIndex ?? null,
-        page_numbers_json: stringify(chunk.page_numbers ?? chunk.pageNumbers), text,
+        page_numbers_json: stringify(normalizePageNumbers(chunk.page_numbers ?? chunk.pageNumbers)), text,
         normalized_text: normalizeCroatianForFts(chunk.normalized_text ?? chunk.normalizedText ?? text),
       });
     }
@@ -1717,7 +1723,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
             sourceChunkId: row.source_chunk_id,
             sourceStartIndex: row.source_start_index,
             sourceEndIndex: row.source_end_index,
-            sourcePages: parseJson(row.source_pages_json, []),
+            sourcePages: normalizePageNumbers(row.source_pages_json),
             raw,
           };
         });
@@ -1733,7 +1739,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         fileName: row.file_name,
         caseNumber: row.case_number,
         sourceEntryIndex: row.source_entry_index,
-        pageNumbers: parseJson(row.page_numbers_json, []),
+        pageNumbers: normalizePageNumbers(row.page_numbers_json),
         startIndex: row.start_index,
         endIndex: row.end_index,
         text: row.text,
@@ -1753,7 +1759,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
             fileName: row.file_name,
             caseNumber: row.case_number,
             sourceEntryIndex: row.source_entry_index,
-            pageNumbers: parseJson(row.page_numbers_json, []),
+            pageNumbers: normalizePageNumbers(row.page_numbers_json),
             startIndex: row.start_index,
             endIndex: row.end_index,
             ...(includeText ? { text: row.text, normalizedText: row.normalized_text } : {}),
@@ -1779,7 +1785,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         fileName: row.file_name,
         caseNumber: row.case_number,
         sourceEntryIndex: row.source_entry_index,
-        pageNumbers: parseJson(row.page_numbers_json, []),
+        pageNumbers: normalizePageNumbers(row.page_numbers_json),
         startIndex: row.start_index,
         endIndex: row.end_index,
         ...(includeText ? { text: row.text, normalizedText: row.normalized_text } : {}),
