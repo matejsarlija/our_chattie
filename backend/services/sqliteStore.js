@@ -1571,7 +1571,7 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       }));
       return { parties: slice, total: legacy.length, roleCounts: [] };
     },
-    listRunFacts({ runId, kind, partyId, grounded, activeOnly, q, docLane, limit = 20, offset = 0 }) {
+    listRunFacts({ runId, kind, partyId, grounded, activeOnly, q, docLane, sortBy = 'default', limit = 20, offset = 0 }) {
       assertRunExists(runId);
       const baseClauses = ['run_id = ?'];
       const baseParams = [runId];
@@ -1678,7 +1678,13 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
           kindCounts[r.kind] = r.count;
         }
       }
-      const rows = db.prepare(`SELECT * FROM run_facts WHERE ${where} ORDER BY rowid LIMIT ? OFFSET ?`)
+      const FACT_SORT_SQL = {
+        amount_desc: 'ORDER BY COALESCE(value_eur, value, -1) DESC, rowid ASC',
+        date_desc: "ORDER BY COALESCE(date, '') DESC, rowid ASC",
+        default: 'ORDER BY rowid ASC',
+      };
+      const orderBySql = FACT_SORT_SQL[sortBy] || FACT_SORT_SQL.default;
+      const rows = db.prepare(`SELECT * FROM run_facts WHERE ${where} ${orderBySql} LIMIT ? OFFSET ?`)
         .all(...params, limit, offset)
         .map((row) => {
           const raw = parseJson(row.raw_json, {});
@@ -1782,10 +1788,26 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
       }));
       return { chunks: rows, total };
     },
-    listRunTraces({ runId, limit = 20, offset = 0 }) {
+    listRunTraces({ runId, taskType, limit = 20, offset = 0 }) {
       assertRunExists(runId);
-      const total = countRunTracesStmt.get(runId).total;
-      const traces = selectRunTracesStmt.all(runId, limit, offset).map((row) => ({
+      const taskTypes = Array.isArray(taskType)
+        ? taskType.map((t) => String(t).trim()).filter(Boolean)
+        : (typeof taskType === 'string' && taskType.trim()
+            ? taskType.split(',').map((t) => t.trim()).filter(Boolean)
+            : []);
+      const total = taskTypes.length === 0
+        ? countRunTracesStmt.get(runId).total
+        : db.prepare(`SELECT COUNT(*) AS total FROM llm_traces WHERE run_id = ? AND task_type IN (${taskTypes.map(() => '?').join(', ')})`)
+          .get(runId, ...taskTypes).total;
+      const rawRows = taskTypes.length === 0
+        ? selectRunTracesStmt.all(runId, limit, offset)
+        : db.prepare(`SELECT id, task_type, doc_hash, segment_id, prompt_hash, requested_model,
+            actual_model, actual_provider, finish_reason, validation_errors_json, grounding_stats_json, ttft_ms,
+            latency_ms, input_tokens, output_tokens, cached_tokens, reasoning_tokens, cost_usd, error_message, created_at
+            FROM llm_traces WHERE run_id = ? AND task_type IN (${taskTypes.map(() => '?').join(', ')})
+            ORDER BY created_at DESC, id LIMIT ? OFFSET ?`)
+          .all(runId, ...taskTypes, limit, offset);
+      const traces = rawRows.map((row) => ({
           id: row.id,
           taskType: row.task_type,
           docHash: row.doc_hash,

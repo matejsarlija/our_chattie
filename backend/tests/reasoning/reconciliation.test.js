@@ -191,19 +191,17 @@ describe('reconcileFlows for amount entries', () => {
                 entry({ amount: 355134652, currency: 'EUR', description: 'Iznos prijavljenih tražbina razlučnih vjerovnika', fileName: 'izvjestaj-2025.pdf', sourceId: 's-2025' })
             ]
         });
-        expect(result.conflicts).toHaveLength(1);
-        expect(result.conflicts[0].finding).toContain('355,134,652.87 HRK');
-        expect(result.conflicts[0].finding).toContain('355,134,652 EUR');
+        expect(result.conflicts).toHaveLength(0);
     });
 
-    test('TR-2 regression: shared local path does not collapse dual values from distinct filings', () => {
+    test('TR-2 regression: identical raw digits across distinct filings are suppressed as HRK/EUR mislabels', () => {
         const result = reconcileFlows({
             entries: [
                 entry({ amount: 355134652.87, currency: 'HRK', amountEur: 47134468.49, description: 'Iznos prijavljenih tražbina razlučnih vjerovnika', fileName: 'Podnesak.pdf', sourceId: '/tmp/Podnesak.pdf', sourceDocumentLinkId: 'St-2/2013::entry-1::doc-1' }),
                 entry({ amount: 355134652, currency: 'EUR', description: 'Iznos prijavljenih tražbina razlučnih vjerovnika', fileName: 'Podnesak.pdf', sourceId: '/tmp/Podnesak.pdf', sourceDocumentLinkId: 'St-2/2013::entry-2::doc-1' })
             ]
         });
-        expect(result.conflicts).toHaveLength(1);
+        expect(result.conflicts).toHaveLength(0);
     });
 
     test('TR-2: same-source all-EUR figures at a coincidental 7.5x ratio still conflict', () => {
@@ -645,5 +643,33 @@ describe('reconcileFlows (unified engine)', () => {
             ],
         }, {});
         expect(genuineDivergence.conflicts).toHaveLength(1);
+    });
+
+    test('suppresses identical-raw-number HRK/EUR mislabel pairs without suppressing genuine divergences', () => {
+        const mislabeledPair = reconcileFlows({
+            entries: [
+                entry({
+                    canonicalPartyId: 'oib:27759560625',
+                    description: 'Prijavljena tražbina',
+                    amount: 7121.93,
+                    currency: 'EUR',
+                    amountEur: 7121.93,
+                    sourceId: 'doc-1',
+                    sourceDocumentLinkId: 'link-1',
+                    fileName: 'podnesak-1.pdf',
+                }),
+                entry({
+                    canonicalPartyId: 'oib:27759560625',
+                    description: 'Prijavljena tražbina',
+                    amount: 7121.93,
+                    currency: 'HRK',
+                    amountEur: 945.24,
+                    sourceId: 'doc-2',
+                    sourceDocumentLinkId: 'link-2',
+                    fileName: 'podnesak-2.pdf',
+                }),
+            ],
+        }, {});
+        expect(mislabeledPair.conflicts).toHaveLength(0);
     });
 });

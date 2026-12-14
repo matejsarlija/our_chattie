@@ -12,6 +12,7 @@ const {
     buildCompactCaseBrief,
     HARD_MAX_TURNS,
 } = require('../court-analysis/reasoning/synthesis/cloysterInvestigator');
+const { createCloysterToolExecutor } = require('../court-analysis/reasoning/synthesis/cloysterTools');
 
 function setupTempDb() {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloyster-test-'));
@@ -618,5 +619,172 @@ describe('Cloyster Investigator [R382-017]', () => {
         expect(withStore.conflicts[0]).toMatchObject({ chunkId: 'chunk-x', docId: 'doc-x' });
         // no FTS hit -> string question stays a string (calm absent state)
         expect(withStore.openQuestions[0]).toBe('Pitanje bez spremljenog pokazivača.');
+    });
+
+    test('fts_search auto-falls back AND -> OR on >= 3 tokens with 0 hits and caps per-docId diversity', async () => {
+        const calls = [];
+        const mockStore = {
+            searchRunChunks: ({ operator }) => {
+                calls.push(operator);
+                if (operator === 'AND') return { chunks: [], total: 0 };
+                return {
+                    chunks: [
+                        { chunkId: 'c1', docId: 'doc-a', rank: -1 },
+                        { chunkId: 'c2', docId: 'doc-a', rank: -2 },
+                        { chunkId: 'c3', docId: 'doc-a', rank: -3 },
+                        { chunkId: 'c4', docId: 'doc-a', rank: -4 },
+                        { chunkId: 'c5', docId: 'doc-b', rank: -5 },
+                    ],
+                    total: 5,
+                };
+            },
+        };
+        const { executeTool } = createCloysterToolExecutor({ sqliteStore: mockStore, runId: 'run-1' });
+        const raw = await executeTool('fts_search', { query: 'stečajni upravitelj dioba', limit: 4 });
+        const parsed = JSON.parse(raw);
+        expect(calls).toEqual(['AND', 'OR']);
+        expect(parsed.requestedOperator).toBe('AND');
+        expect(parsed.fallbackOperator).toBe('OR');
+        expect(parsed.chunks.map((c) => c.chunkId)).toEqual(['c1', 'c2', 'c3', 'c5']);
+        expect(parsed.returnedCount).toBe(4);
+        expect(parsed.truncated).toBe(true);
+    });
+
+    test('query_facts packs valid JSON within budget and passes sortBy', async () => {
+        const received = [];
+        const mockStore = {
+            listRunFacts: (opts) => {
+                received.push(opts.sortBy);
+                return {
+                    facts: Array.from({ length: 10 }, (_, i) => ({
+                        id: `f-${i}`,
+                        kind: 'amount',
+                        description: `Stavka ${i} ${'x'.repeat(200)}`,
+                        value: 1000 - i,
+                        valueEur: 1000 - i,
+                        currency: 'EUR',
+                        grounded: true,
+                    })),
+                    total: 10,
+                };
+            },
+        };
+        const { executeTool } = createCloysterToolExecutor({ sqliteStore: mockStore, runId: 'run-1', maxResultChars: 1200 });
+        const raw = await executeTool('query_facts', { sortBy: 'amount_desc', limit: 10 });
+        const parsed = JSON.parse(raw);
+        expect(received).toEqual(['amount_desc']);
+        expect(raw.length).toBeLessThanOrEqual(1200);
+        expect(parsed.returnedCount).toBeLessThan(10);
+        expect(parsed.total).toBe(10);
+        expect(parsed.truncated).toBe(true);
+    });
+
+    test('query_creditor compacts aliases, trims quote, and prioritizes non-party facts', async () => {
+        const mockStore = {
+            listRunParties: () => ({
+                parties: [{
+                    partyId: 'p-1',
+                    canonicalName: 'TEST d.o.o.',
+                    oib: '12345678901',
+                    roles: ['vjerovnik'],
+                    aliases: Array.from({ length: 20 }, (_, i) => `Alias ${i}`),
+                    activeClaimTotalEur: 500,
+                    factCount: 3,
+                }],
+            }),
+            listRunFacts: () => ({
+                facts: [
+                    { id: 'f-party', kind: 'party', description: 'Party sighting', raw: { quote: 'q'.repeat(250) } },
+                    { id: 'f-amt', kind: 'amount', description: 'Claim', value: 500, currency: 'EUR', raw: { quote: 'a'.repeat(250) } },
+                ],
+                total: 2,
+            }),
+        };
+        const { executeTool } = createCloysterToolExecutor({ sqliteStore: mockStore, runId: 'run-1' });
+        const parsed = JSON.parse(await executeTool('query_creditor', { query: 'TEST' }));
+        expect(parsed.parties[0].aliases).toHaveLength(5);
+        expect(parsed.parties[0].aliasCount).toBe(20);
+        expect(parsed.facts[0].id).toBe('f-amt');
+        expect(parsed.facts[0].quote.length).toBeLessThanOrEqual(180);
+    });
+
+    test('query_diffs compacts revisionDiffs and read_chunk deduplicates pageNumbers', async () => {
+        const mockStore = {
+            getSupersessionGraph: () => ({
+                revisionDiffs: [{
+                    diff_json: JSON.stringify({
+                        id: 'd1',
+                        docId: 'doc-2',
+                        baseDocId: 'doc-1',
+                        fileName: 'new.pdf',
+                        baseFileName: 'old.pdf',
+                        trackKey: 'track:dioba:1',
+                        relation: 'supersedes',
+                        summary: 'Updated',
+                        changes: [{
+                            key: 'k1',
+                            change: 'modified',
+                            before: { valueEur: 100, currency: 'EUR', extraHugeField: 'x'.repeat(500) },
+                            after: { valueEur: 200, currency: 'EUR', sourceChunkId: 'c-1', extraHugeField: 'y'.repeat(500) },
+                        }],
+                    }),
+                }],
+                edges: [],
+                documents: [],
+            }),
+            getRunChunk: () => ({
+                chunkId: 'c-1',
+                page_numbers_json: JSON.stringify([37, 36, 36, 37, 36]),
+            }),
+            db: {
+                prepare: () => ({
+                    all: () => [{
+                        chunk_id: 'c-1',
+                        doc_id: 'doc-1',
+                        file_name: 'a.pdf',
+                        case_number: 'St-1/2020',
+                        source_entry_index: 0,
+                        page_numbers_json: JSON.stringify([37, 36, 36, 37]),
+                        start_index: 0,
+                        end_index: 10,
+                        text: 'hello',
+                    }],
+                }),
+            },
+        };
+        const { executeTool: execDiffs } = createCloysterToolExecutor({
+            sqliteStore: {
+                getSupersessionGraph: mockStore.getSupersessionGraph,
+            },
+            runId: 'run-1',
+        });
+        const diffsParsed = JSON.parse(await execDiffs('query_diffs', {}));
+        expect(diffsParsed.revisionDiffs[0].changes[0]).toEqual({
+            key: 'k1',
+            change: 'modified',
+            description: null,
+            beforeAmount: 100,
+            afterAmount: 200,
+            currency: 'EUR',
+            chunkId: 'c-1',
+        });
+
+        const { executeTool: execChunk } = createCloysterToolExecutor({ sqliteStore: mockStore, runId: 'run-1' });
+        const chunkParsed = JSON.parse(await execChunk('read_chunk', { docId: 'doc-1' }));
+        expect(chunkParsed.chunks[0].pageNumbers).toEqual([36, 37]);
+    });
+
+    test('buildCompactCaseBrief formats OPEN APPEALS with fileName, filingReference, date, and 12-char docId', () => {
+        const brief = buildCompactCaseBrief({
+            primaryCaseNumber: 'St-2/2013',
+            sourceDocuments: [
+                { docId: 'a9557e18c514ffffffff', fileName: 'Žalba.pdf', filingReference: 'St-2/2013-1214', entryDate: '2026-06-08' },
+                { docId: 'bb1bbca22b10eeeeeeee', fileName: 'Rješenje.pdf', filingReference: 'St-2/2013-1182', entryDate: '2025-12-17' },
+            ],
+            supersessionGraph: {
+                edges: [{ fromDocId: 'a9557e18c514ffffffff', toDocId: 'bb1bbca22b10eeeeeeee', type: 'appeals' }],
+            },
+        });
+        expect(brief).toContain('Žalba.pdf (St-2/2013-1214, 2026-06-08, doc=a9557e18c514) -> Rješenje.pdf (St-2/2013-1182, 2025-12-17, doc=bb1bbca22b10)');
     });
 });

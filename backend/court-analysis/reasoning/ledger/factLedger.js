@@ -48,6 +48,7 @@ function applyPre2023HrkSanitizer({
     quote,
     description,
     effectiveDate,
+    docDate = null,
 }) {
     const upperCurrency = currency ? currency.toUpperCase() : null;
     let nextCurrency = currency;
@@ -63,14 +64,16 @@ function applyPre2023HrkSanitizer({
         && rawValue > 0
         && (upperCurrency === 'EUR' || upperCurrency === null)
     ) {
+        const hasExplicitHrk = Boolean(quote && EXPLICIT_HRK_MARKER_RE.test(quote));
         const hasExplicitEur = Boolean(
             (quote && EXPLICIT_EUR_MARKER_RE.test(quote))
+            || (!hasExplicitHrk && description && EXPLICIT_EUR_MARKER_RE.test(description))
             || (description && VALUTNA_KLAUZULA_RE.test(description))
             || (quote && VALUTNA_KLAUZULA_RE.test(quote)),
         );
-        const hasExplicitHrk = Boolean(quote && EXPLICIT_HRK_MARKER_RE.test(quote));
+        const isPost2023EurFiling = upperCurrency === 'EUR' && Boolean(docDate && docDate >= '2023-01-01') && !hasExplicitHrk;
         const hasDualEurColumn = explicitEur !== null && (parsedAmountHrk !== null || explicitEur !== rawValue);
-        if (!hasExplicitEur && !hasDualEurColumn && (hasExplicitHrk || parsedAmountHrk === null)) {
+        if (!hasExplicitEur && !isPost2023EurFiling && !hasDualEurColumn && (hasExplicitHrk || parsedAmountHrk === null)) {
             nextCurrency = 'HRK';
             valueEur = convertToEur(rawValue, 'HRK');
             sourceCurrency = 'HRK';
@@ -195,6 +198,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const parsedAmountHrk = parseAmount(raw.amountHrk ?? raw.valueHrk);
             const quote = cleanString(raw.quote);
             const effectiveDate = toIsoDate(cleanString(raw.date) || cleanString(analysis?.decisionDate) || cleanString(analysis?.entryDate));
+            const docDate = toIsoDate(cleanString(analysis?.entryDate) || cleanString(analysis?.decisionDate));
 
             const sanitized = applyPre2023HrkSanitizer({
                 rawValue,
@@ -204,6 +208,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 quote,
                 description,
                 effectiveDate,
+                docDate,
             });
             const value = rawValue;
             const currency = sanitized.currency;
@@ -290,6 +295,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const propQuote = cleanString(raw.quote);
             const propDesc = cleanString(raw.description);
             const propDate = toIsoDate(cleanString(raw.date) || cleanString(analysis?.decisionDate) || cleanString(analysis?.entryDate));
+            const propDocDate = toIsoDate(cleanString(analysis?.entryDate) || cleanString(analysis?.decisionDate));
             const sanitizedProp = applyPre2023HrkSanitizer({
                 rawValue: value,
                 currency: normCurrency || rawCurrency,
@@ -298,6 +304,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 quote: propQuote,
                 description: propDesc,
                 effectiveDate: propDate,
+                docDate: propDocDate,
             });
             const currency = sanitizedProp.currency;
             const valueEur = sanitizedProp.valueEur;

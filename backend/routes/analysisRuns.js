@@ -217,8 +217,14 @@ function createAnalysisRunsRouter({ analysisStore, readLimiter, writeLimiter, ru
 
   router.get('/runs/:id/traces', readLimiter, async (req, res) => {
     const { limit, offset } = parsePagination(req.query);
+    const taskType = typeof req.query.taskType === 'string' ? req.query.taskType.trim() : undefined;
     try {
-      const result = await analysisStore.listRunTraces({ runId: req.params.id, limit, offset });
+      const result = await analysisStore.listRunTraces({
+        runId: req.params.id,
+        taskType: taskType || undefined,
+        limit,
+        offset,
+      });
       return res.json({ traces: result.traces, total: result.total, limit, offset });
     } catch (error) {
       logger.agent.error('[Analysis Traces] list failed:', error.message);

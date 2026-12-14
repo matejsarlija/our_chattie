@@ -219,7 +219,23 @@ function isMixedCurrencyHrkEurRepresentation(groupEntries, values) {
             return Math.abs(eurVal - hrkVal) / Math.max(eurVal, hrkVal) <= HRK_EUR_PAIR_TOL;
         });
     });
-    if (!corroborated) return false;
+    if (!corroborated) {
+        const rawAmounts = groupEntries
+            .map((e) => Number(e?.amount))
+            .filter((n) => Number.isFinite(n) && n > 0);
+        if (
+            rawCurrencies.has('EUR')
+            && rawCurrencies.has('HRK')
+            && rawAmounts.length === groupEntries.length
+            && rawAmounts.length >= 2
+        ) {
+            const firstRaw = rawAmounts[0];
+            if (rawAmounts.every((r) => Math.abs(r - firstRaw) / Math.max(r, firstRaw) <= HRK_EUR_PAIR_TOL)) {
+                return true;
+            }
+        }
+        return false;
+    }
     const targetEur = effectiveFlowValue(corroborated);
     return groupEntries.every((entry) => {
         const eff = effectiveFlowValue(entry);

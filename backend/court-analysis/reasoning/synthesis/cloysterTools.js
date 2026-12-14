@@ -20,6 +20,7 @@ const CLOYSTER_TOOL_DEFINITIONS = Object.freeze([
                     activeOnly: { type: 'boolean' },
                     docLane: { type: 'string', enum: ['noise_attachment', 'admin_notice', 'creditor_schedule', 'court_ruling', 'contract_or_substantive_filing'] },
                     q: { type: 'string' },
+                    sortBy: { type: 'string', enum: ['default', 'amount_desc', 'date_desc'] },
                     limit: { type: 'integer', minimum: 1, maximum: 50 },
                     offset: { type: 'integer', minimum: 0 },
                 },
@@ -108,6 +109,10 @@ const CLOYSTER_TOOL_DEFINITIONS = Object.freeze([
 
 function compactFact(f) {
     if (!f || typeof f !== 'object') return f;
+    const rawQuote = f.raw?.quote || f.quote || null;
+    const quote = typeof rawQuote === 'string' && rawQuote.length > 180
+        ? `${rawQuote.slice(0, 177)}...`
+        : rawQuote;
     return {
         id: f.id ?? null,
         kind: f.kind ?? null,
@@ -127,7 +132,7 @@ function compactFact(f) {
         docId: f.docId ?? null,
         docLane: f.docLane ?? f.raw?.docLane ?? null,
         sourcePages: Array.isArray(f.sourcePages) ? f.sourcePages : [],
-        quote: f.raw?.quote || f.quote || null,
+        quote,
     };
 }
 
@@ -138,10 +143,103 @@ function truncateToolOutput(payload, maxChars = MAX_TOOL_RESULT_CHARS) {
     return raw.slice(0, Math.max(0, maxChars - suffix.length)) + suffix;
 }
 
+function packToolArrayResponse({
+    arrayKey = 'items',
+    items = [],
+    total = items.length,
+    extraFields = {},
+    maxChars = MAX_TOOL_RESULT_CHARS,
+} = {}) {
+    const packed = [];
+    for (const item of items) {
+        const candidate = {
+            ...extraFields,
+            [arrayKey]: [...packed, item],
+            returnedCount: packed.length + 1,
+            total,
+            truncated: packed.length + 1 < total,
+        };
+        if (JSON.stringify(candidate).length > maxChars) break;
+        packed.push(item);
+    }
+    const finalPayload = {
+        ...extraFields,
+        [arrayKey]: packed,
+        returnedCount: packed.length,
+        total,
+        truncated: packed.length < total,
+    };
+    const serialized = JSON.stringify(finalPayload);
+    return serialized.length <= maxChars ? serialized : truncateToolOutput(finalPayload, maxChars);
+}
+
+function compactPartyMatch(p) {
+    if (!p || typeof p !== 'object') return p;
+    const aliases = Array.isArray(p.aliases) ? p.aliases : [];
+    return {
+        partyId: p.partyId ?? null,
+        canonicalName: p.canonicalName ?? null,
+        oib: p.oib ?? null,
+        roles: Array.isArray(p.roles) ? p.roles : [],
+        aliases: aliases.slice(0, 5),
+        aliasCount: aliases.length,
+        activeClaimTotalEur: p.activeClaimTotalEur ?? 0,
+        factCount: p.factCount ?? 0,
+    };
+}
+
+function compactRevisionDiff(d) {
+    if (!d || typeof d !== 'object') return d;
+    const rawChanges = Array.isArray(d.changes) ? d.changes : [];
+    const compactedChanges = rawChanges.slice(0, 12).map((c) => ({
+        key: c.key ?? null,
+        change: c.change ?? null,
+        description: c.description ?? c.after?.description ?? c.before?.description ?? null,
+        beforeAmount: c.beforeAmount ?? c.before?.valueEur ?? c.before?.value ?? c.before?.amount ?? null,
+        afterAmount: c.afterAmount ?? c.after?.valueEur ?? c.after?.value ?? c.after?.amount ?? null,
+        currency: c.currency ?? c.after?.currency ?? c.before?.currency ?? null,
+        chunkId: c.chunkId ?? c.after?.sourceChunkId ?? c.after?.chunkId ?? c.before?.sourceChunkId ?? c.before?.chunkId ?? null,
+    }));
+    return {
+        id: d.id ?? null,
+        docId: d.docId ?? null,
+        baseDocId: d.baseDocId ?? null,
+        fileName: d.fileName ?? null,
+        baseFileName: d.baseFileName ?? null,
+        filingReference: d.filingReference ?? null,
+        baseFilingReference: d.baseFilingReference ?? null,
+        trackKey: d.trackKey ?? null,
+        relation: d.relation ?? null,
+        summary: d.summary ?? null,
+        changeCount: rawChanges.length,
+        changes: compactedChanges,
+    };
+}
+
+function diversifyFtsChunks(chunks, limit, maxPerDoc = 3) {
+    if (!Array.isArray(chunks) || chunks.length <= limit) return chunks || [];
+    const perDocCount = new Map();
+    const primary = [];
+    const overflow = [];
+    for (const chunk of chunks) {
+        const docKey = chunk.docId || chunk.doc_id || '__unknown__';
+        const count = perDocCount.get(docKey) || 0;
+        if (count < maxPerDoc) {
+            perDocCount.set(docKey, count + 1);
+            primary.push(chunk);
+        } else {
+            overflow.push(chunk);
+        }
+    }
+    if (primary.length >= limit) return primary.slice(0, limit);
+    return [...primary, ...overflow.slice(0, limit - primary.length)];
+}
+
 function parsePageNumbers(rawJson) {
     try {
         const parsed = JSON.parse(rawJson || '[]');
-        return Array.isArray(parsed) ? parsed : [];
+        if (!Array.isArray(parsed)) return [];
+        return [...new Set(parsed.filter((n) => Number.isFinite(Number(n))).map(Number))].sort((a, b) => a - b);
     } catch {
         return [];
     }
@@ -232,13 +330,16 @@ function createCloysterToolExecutor({
                 activeOnly: args.activeOnly === true,
                 q: args.q || undefined,
                 docLane: args.docLane || undefined,
+                sortBy: args.sortBy || undefined,
                 limit,
                 offset,
             });
-            return truncateToolOutput({
-                facts: (res.facts || []).map(compactFact),
+            return packToolArrayResponse({
+                arrayKey: 'facts',
+                items: (res.facts || []).map(compactFact),
                 total: res.total ?? 0,
-            }, maxResultChars);
+                maxChars: maxResultChars,
+            });
         }
 
         if (name === 'query_creditor') {
@@ -307,12 +408,20 @@ function createCloysterToolExecutor({
                 if (q) return String(c.creditor || '').toLowerCase().includes(q.toLowerCase());
                 return false;
             });
-            return truncateToolOutput({
-                parties: partyMatches,
-                digestMatches,
-                facts: facts.map(compactFact),
-                totalFacts,
-            }, maxResultChars);
+            const nonPartyFacts = facts.filter((f) => f?.kind !== 'party');
+            const partyFacts = facts.filter((f) => f?.kind === 'party');
+            const prioritizedFacts = [...nonPartyFacts, ...partyFacts].slice(0, limit);
+            return packToolArrayResponse({
+                arrayKey: 'facts',
+                items: prioritizedFacts.map(compactFact),
+                total: totalFacts,
+                extraFields: {
+                    parties: partyMatches.map(compactPartyMatch),
+                    digestMatches,
+                    totalFacts,
+                },
+                maxChars: maxResultChars,
+            });
         }
 
         if (name === 'query_diffs') {
@@ -359,12 +468,29 @@ function createCloysterToolExecutor({
                     diffs = diffs.filter((d) => d.docId === args.docId || d.baseDocId === args.docId);
                     edges = edges.filter((e) => e.fromDocId === args.docId || e.toDocId === args.docId);
                 }
-                return truncateToolOutput({
-                    revisionDiffs: diffs.slice(0, limit),
-                    edges: edges.slice(0, limit),
-                    totalDiffs: diffs.length,
-                    totalEdges: edges.length,
-                }, maxResultChars);
+                const compactedDiffs = diffs.slice(0, limit).map(compactRevisionDiff);
+                const packedEdges = [];
+                for (const edge of edges.slice(0, limit)) {
+                    const probe = JSON.stringify({
+                        revisionDiffs: compactedDiffs.slice(0, 1),
+                        edges: [...packedEdges, edge],
+                        totalDiffs: diffs.length,
+                        totalEdges: edges.length,
+                    });
+                    if (probe.length > maxResultChars && packedEdges.length > 0) break;
+                    packedEdges.push(edge);
+                }
+                return packToolArrayResponse({
+                    arrayKey: 'revisionDiffs',
+                    items: compactedDiffs,
+                    total: diffs.length,
+                    extraFields: {
+                        edges: packedEdges,
+                        totalDiffs: diffs.length,
+                        totalEdges: edges.length,
+                    },
+                    maxChars: maxResultChars,
+                });
             }
             if (sqliteStore?.getSupersessionGraph && runId) {
                 const graph = sqliteStore.getSupersessionGraph({ runId });
@@ -401,12 +527,29 @@ function createCloysterToolExecutor({
                     diffs = diffs.filter((d) => d.docId === args.docId || d.baseDocId === args.docId);
                     edges = edges.filter((e) => e.fromDocId === args.docId || e.toDocId === args.docId);
                 }
-                return truncateToolOutput({
-                    revisionDiffs: diffs.slice(0, limit),
-                    edges: edges.slice(0, limit),
-                    totalDiffs: diffs.length,
-                    totalEdges: edges.length,
-                }, maxResultChars);
+                const compactedDiffs = diffs.slice(0, limit).map(compactRevisionDiff);
+                const packedEdges = [];
+                for (const edge of edges.slice(0, limit)) {
+                    const probe = JSON.stringify({
+                        revisionDiffs: compactedDiffs.slice(0, 1),
+                        edges: [...packedEdges, edge],
+                        totalDiffs: diffs.length,
+                        totalEdges: edges.length,
+                    });
+                    if (probe.length > maxResultChars && packedEdges.length > 0) break;
+                    packedEdges.push(edge);
+                }
+                return packToolArrayResponse({
+                    arrayKey: 'revisionDiffs',
+                    items: compactedDiffs,
+                    total: diffs.length,
+                    extraFields: {
+                        edges: packedEdges,
+                        totalDiffs: diffs.length,
+                        totalEdges: edges.length,
+                    },
+                    maxChars: maxResultChars,
+                });
             }
             return truncateToolOutput({ revisionDiffs: [], edges: [], totalDiffs: 0, totalEdges: 0 }, maxResultChars);
         }
@@ -417,15 +560,39 @@ function createCloysterToolExecutor({
             }
             const limit = Math.min(Math.max(1, Number(args.limit) || 10), 20);
             const offset = Math.max(0, Number(args.offset) || 0);
-            const res = sqliteStore.searchRunChunks({
+            const query = String(args.query || '');
+            const requestedOperator = args.operator === 'OR' ? 'OR' : 'AND';
+            const fetchLimit = Math.min(limit * 3, 60);
+            let res = sqliteStore.searchRunChunks({
                 runId,
-                query: String(args.query || ''),
-                operator: args.operator === 'OR' ? 'OR' : 'AND',
-                limit,
+                query,
+                operator: requestedOperator,
+                limit: fetchLimit,
                 offset,
                 includeText: false,
             });
-            return truncateToolOutput({ chunks: res.chunks || [], total: res.total }, maxResultChars);
+            const extraFields = {};
+            const tokens = query.trim().split(/\s+/).filter(Boolean);
+            if (!args.operator && tokens.length >= 3 && (res.chunks || []).length === 0) {
+                res = sqliteStore.searchRunChunks({
+                    runId,
+                    query,
+                    operator: 'OR',
+                    limit: fetchLimit,
+                    offset,
+                    includeText: false,
+                });
+                extraFields.requestedOperator = 'AND';
+                extraFields.fallbackOperator = 'OR';
+            }
+            const diversified = diversifyFtsChunks(res.chunks || [], limit, 3);
+            return packToolArrayResponse({
+                arrayKey: 'chunks',
+                items: diversified,
+                total: res.total ?? diversified.length,
+                extraFields,
+                maxChars: maxResultChars,
+            });
         }
 
         if (name === 'read_chunk') {

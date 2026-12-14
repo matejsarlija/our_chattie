@@ -112,7 +112,55 @@ function buildCompactCaseBrief(evidencePackage, { sqliteStore = null, runId = nu
     }
 
     if (openAppeals.length > 0) {
-        const appealLines = openAppeals.map((a) => `- appeal ${a.fromDocId} -> ${a.toDocId}`);
+        const docMetaById = new Map();
+        const addMeta = (docId, meta) => {
+            if (!docId) return;
+            const prev = docMetaById.get(docId) || {};
+            docMetaById.set(docId, {
+                fileName: prev.fileName || meta.fileName || null,
+                filingReference: prev.filingReference || meta.filingReference || null,
+                date: prev.date || meta.date || null,
+            });
+        };
+        if (sqliteStore?.listRunCatalogDocuments && runId) {
+            try {
+                const catalog = sqliteStore.listRunCatalogDocuments({ runId, limit: 5000 });
+                for (const d of catalog?.documents || []) {
+                    addMeta(d.docId, {
+                        fileName: d.fileName,
+                        filingReference: d.filingReference,
+                        date: d.entryDate || d.decisionDate,
+                    });
+                }
+            } catch {
+                // Best-effort metadata lookup; fall back to pkg.sourceDocuments/analyses
+            }
+        }
+        for (const d of Array.isArray(pkg.sourceDocuments) ? pkg.sourceDocuments : []) {
+            addMeta(d.docId, {
+                fileName: d.fileName,
+                filingReference: d.filingReference || d.caseNumber,
+                date: d.entryDate || d.decisionDate,
+            });
+        }
+        for (const a of Array.isArray(pkg.analyses) ? pkg.analyses : []) {
+            addMeta(a.docId, {
+                fileName: a.fileName,
+                filingReference: a.filingReference || a.caseNumber,
+                date: a.entryDate || a.decisionDate,
+            });
+        }
+        const formatAppealDoc = (docId) => {
+            const meta = docMetaById.get(docId) || {};
+            const name = meta.fileName || 'Dokument';
+            const details = [
+                meta.filingReference || null,
+                meta.date || null,
+                `doc=${String(docId || '').slice(0, 12)}`,
+            ].filter(Boolean);
+            return `${name} (${details.join(', ')})`;
+        };
+        const appealLines = openAppeals.map((a) => `- appeal ${formatAppealDoc(a.fromDocId)} -> ${formatAppealDoc(a.toDocId)}`);
         briefSections.push(`OPEN APPEALS (${openAppeals.length}):\n${appealLines.join('\n')}`);
     }
 

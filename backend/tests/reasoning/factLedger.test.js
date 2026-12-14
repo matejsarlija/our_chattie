@@ -377,4 +377,24 @@ describe('Wave C: doc_lane propagation and procedural_outcome party linkage (#16
         }]);
         expect(rows.map((r) => r.docLane)).toEqual(['creditor_schedule', 'creditor_schedule', 'creditor_schedule']);
     });
+
+    test('applyPre2023HrkSanitizer skips HRK coercion when EUR is in description or docDate >= 2023-01-01', () => {
+        const rows = buildFactLedger([{
+            id: 'doc-10',
+            docId: 'doc-10',
+            entryDate: '2024-03-01',
+            amounts: [
+                {
+                    description: 'Ustupanje tražbine od 1.087,18 eura',
+                    amount: 1087.18,
+                    currency: 'EUR',
+                    date: '2021-05-10',
+                    quote: 'Ustupanje tražbine prema ugovoru',
+                },
+            ],
+        }]);
+        const amt = rows.find((r) => r.kind === 'amount');
+        expect(amt.currency).toBe('EUR');
+        expect(amt.valueEur).toBe(1087.18);
+    });
 });

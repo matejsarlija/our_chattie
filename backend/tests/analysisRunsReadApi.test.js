@@ -353,4 +353,39 @@ describe('Wave C #16: /facts docLane filter', () => {
     expect(bad.status).toBe(400);
     expect(bad.body.error).toBe('Invalid docLane filter.');
   });
+
+  test('GET /runs/:id/traces supports comma-separated taskType filter', async () => {
+    analysisStore.insertLlmTrace({
+      id: 't-stage-a',
+      runId: run.id,
+      taskType: 'ExtractDoc',
+      promptHash: 'ph-1',
+      requestedModel: 'm1',
+      actualModel: 'm1',
+      finishReason: 'stop',
+    });
+    analysisStore.insertLlmTrace({
+      id: 't-inv',
+      runId: run.id,
+      taskType: 'InvestigateCase',
+      promptHash: 'ph-2',
+      requestedModel: 'm2',
+      actualModel: 'm2',
+      finishReason: 'stop',
+    });
+    analysisStore.insertLlmTrace({
+      id: 't-ver',
+      runId: run.id,
+      taskType: 'VerifyReport',
+      promptHash: 'ph-3',
+      requestedModel: 'm2',
+      actualModel: 'm2',
+      finishReason: 'stop',
+    });
+
+    const filtered = await request(app).get(`/api/analysis/runs/${run.id}/traces?taskType=InvestigateCase,VerifyReport`);
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.total).toBe(2);
+    expect(filtered.body.traces.map((t) => t.taskType).sort()).toEqual(['InvestigateCase', 'VerifyReport']);
+  });
 });
