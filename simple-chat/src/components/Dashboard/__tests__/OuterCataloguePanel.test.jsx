@@ -204,4 +204,44 @@ describe('OuterCataloguePanel & PartiesDirectoryPanel [R382-019]', () => {
     expect(screen.getByText('Prijava tražbine vjerovnika Banka d.d.')).toBeInTheDocument();
     expect(screen.getByText('Očitovanje stečajnog upravitelja')).toBeInTheDocument();
   });
+
+  it('formats trackKey into readable Croatian, replaces Vanjski katalog eyebrow, and shows filing references inline', async () => {
+    apiClient.getRunRevisions.mockResolvedValue({
+      revisionDiffs: [
+        {
+          id: 'diff-pipe-1',
+          docId: 'doc-new-412',
+          baseDocId: 'doc-old-287',
+          trackKey: 'ispitane_trazbine|II_visi_red|none|all',
+          diff: {
+            baseFileName: 'Rješenje.pdf',
+            baseFilingReference: '4 St-2/2013-287',
+            fileName: 'Rješenje.pdf',
+            filingReference: '4 St-2/2013-412',
+            summary: '12 izmjena (12 dodano, 0 ažurirano, 0 uklonjeno)',
+          },
+        },
+      ],
+      edges: [
+        { id: 'edge-pipe-1', fromDocId: 'doc-new-412', toDocId: 'doc-old-287', edgeType: 'supersedes' },
+      ],
+      currentState: [],
+      total: 1,
+    });
+    apiClient.getRunCatalogDocuments.mockResolvedValue({
+      documents: [],
+      total: 0,
+    });
+
+    render(<OuterCataloguePanel runId="run-formatted" onOpenEvidence={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Ispitane tražbine · II. viši red')).toBeInTheDocument();
+    });
+    expect(screen.getByTitle('ispitane_trazbine|II_visi_red|none|all')).toBeInTheDocument();
+    expect(screen.getByText('Revizije spisa')).toBeInTheDocument();
+    expect(screen.queryByText('Vanjski katalog')).not.toBeInTheDocument();
+    expect(screen.getByText('4 St-2/2013-287')).toBeInTheDocument();
+    expect(screen.getByText('4 St-2/2013-412')).toBeInTheDocument();
+  });
 });

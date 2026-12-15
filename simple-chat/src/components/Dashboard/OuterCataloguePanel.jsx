@@ -37,6 +37,82 @@ function formatRevisionDeltaBadge(diffObj) {
   return 'Revizijska izmjena';
 }
 
+function formatTrackKeyPart(part) {
+  if (!part) return null;
+  if (part === 'ispitane_trazbine') return 'Ispitane tražbine';
+  if (part === 'zavrsna') return 'Završna dioba / račun';
+  if (part === 'naknadna') return 'Naknadna dioba';
+  const partialMatch = part.match(/^djelomicna_(\d+)$/);
+  if (partialMatch) return `${partialMatch[1]}. djelomična dioba`;
+  if (part === 'I_visi_red') return 'I. viši red';
+  if (part === 'II_visi_red') return 'II. viši red';
+  if (part === 'multi_red') return 'I. i II. viši red';
+  if (part === 'nizi_red') return 'Niži red';
+  if (part.startsWith('posebno_ispitno_rociste:')) {
+    return `Posebno ispitno ročište ${part.slice('posebno_ispitno_rociste:'.length)}`;
+  }
+  if (part.startsWith('ispitno_rociste:')) {
+    return `Ispitno ročište ${part.slice('ispitno_rociste:'.length)}`;
+  }
+  if (part.startsWith('odluka:')) {
+    return `Odluka ${part.slice('odluka:'.length)}`;
+  }
+  if (part.startsWith('razlucno_namirenje:')) {
+    const rest = part.slice('razlucno_namirenje:'.length).replace(/_/g, ' ').trim();
+    return rest ? `Razlučno namirenje (${rest})` : 'Razlučno namirenje';
+  }
+  return null;
+}
+
+function formatTrackKeyLabel(trackKey) {
+  if (!trackKey || typeof trackKey !== 'string') return '';
+  const trimmed = trackKey.trim();
+  if (!trimmed) return '';
+
+  if (trimmed.includes('|')) {
+    const [distribution, rank, hearing, subject, ...rest] = trimmed.split('|');
+    const parts = [];
+    if (distribution && distribution !== 'snapshot') {
+      parts.push(formatTrackKeyPart(distribution) || distribution);
+    }
+    if (rank && rank !== 'unclassified') {
+      parts.push(formatTrackKeyPart(rank) || rank);
+    }
+    if (hearing && hearing !== 'none') {
+      parts.push(formatTrackKeyPart(hearing) || hearing);
+    }
+    if (subject && subject !== 'all') {
+      parts.push(formatTrackKeyPart(subject) || subject);
+    }
+    for (const extra of rest) {
+      if (extra && extra !== 'none' && extra !== 'all' && extra !== 'unclassified') {
+        parts.push(formatTrackKeyPart(extra) || extra);
+      }
+    }
+    if (parts.length > 0) return parts.join(' · ');
+    if (distribution === 'snapshot') return 'Opći trag';
+    return trimmed;
+  }
+
+  if (trimmed.startsWith('track:')) {
+    const segments = trimmed.split(':').slice(1).filter(Boolean);
+    const mapped = [];
+    for (const seg of segments) {
+      if (seg === 'dioba') {
+        mapped.push('Dioba');
+      } else if (seg === 'zavrsna') {
+        mapped.push('Završna dioba');
+      } else {
+        const formatted = formatTrackKeyPart(seg);
+        mapped.push(formatted || seg);
+      }
+    }
+    if (mapped.length > 0) return mapped.join(' · ');
+  }
+
+  return trimmed;
+}
+
 export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
   const catalog = useRunCatalog(runId, { limit: 25, enabled: Boolean(runId) });
   const revisions = useRunRevisions(runId, { limit: 20, enabled: Boolean(runId) });
@@ -53,7 +129,7 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
       <Card className="p-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <p className="eyebrow">Vanjski katalog</p>
+            <p className="eyebrow">Revizije spisa</p>
             <h2 className="sec-title mt-0.5">Lanci revizija i izmjene</h2>
             <p className="mt-0.5 text-sm text-ink-muted">
               Bi-temporalni slijed podnesaka, ispravaka i žalbi ({revisions.total} izmjena)
@@ -86,14 +162,21 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                 (e) => e.fromDocId === item.docId && e.toDocId === item.baseDocId,
               );
               const edgeLabel = matchingEdge ? (EDGE_TYPE_LABELS[matchingEdge.edgeType] || matchingEdge.edgeType) : 'Izmjena';
-              const baseLabel = item.diff?.baseFileName
-                || item.diff?.baseFilingReference
+              const baseFileName = item.diff?.baseFileName || null;
+              const baseFilingRef = item.diff?.baseFilingReference || null;
+              const newFileName = item.diff?.fileName || null;
+              const newFilingRef = item.diff?.filingReference || null;
+              const baseLabel = baseFileName
+                || baseFilingRef
                 || String(item.baseDocId || '').slice(0, 12);
-              const newLabel = item.diff?.fileName
-                || item.diff?.filingReference
+              const newLabel = newFileName
+                || newFilingRef
                 || String(item.docId || '').slice(0, 12);
-              const baseIsHash = !item.diff?.baseFileName && !item.diff?.baseFilingReference;
-              const newIsHash = !item.diff?.fileName && !item.diff?.filingReference;
+              const baseIsHash = !baseFileName && !baseFilingRef;
+              const newIsHash = !newFileName && !newFilingRef;
+              const showBaseRefInline = Boolean(baseFileName && baseFilingRef && baseFileName !== baseFilingRef);
+              const showNewRefInline = Boolean(newFileName && newFilingRef && newFileName !== newFilingRef);
+              const trackLabel = formatTrackKeyLabel(item.trackKey);
               return (
                 <article
                   key={item.id}
@@ -107,8 +190,8 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                         <span>{deltaText}</span>
                       </span>
                     </div>
-                    <span className="min-w-0 max-w-full truncate font-mono text-xs text-ink-muted" title={item.trackKey}>
-                      {item.trackKey}
+                    <span className="min-w-0 max-w-full truncate text-xs text-ink-muted" title={item.trackKey}>
+                      {trackLabel}
                     </span>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
@@ -117,10 +200,16 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                       {baseIsHash
                         ? <code className="font-mono text-ink">{baseLabel}</code>
                         : <span className="font-medium text-ink">{baseLabel}</span>}
+                      {showBaseRefInline ? (
+                        <> (<span className="font-mono">{baseFilingRef}</span>)</>
+                      ) : null}
                       {' → Nova: '}
                       {newIsHash
                         ? <code className="font-mono text-ink">{newLabel}</code>
                         : <span className="font-medium text-ink">{newLabel}</span>}
+                      {showNewRefInline ? (
+                        <> (<span className="font-mono">{newFilingRef}</span>)</>
+                      ) : null}
                     </span>
                     {onOpenEvidence ? (
                       <Button
