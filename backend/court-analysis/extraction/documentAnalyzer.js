@@ -658,16 +658,16 @@ async function analyzeClusterDocuments(input = {}) {
         );
     };
 
-    const invokeRepair = async (promptText, { file, docHash, segmentId }) => {
+    const invokeRepair = async (promptText, { file, docHash, segmentId, taskType = 'FieldRepair', maxTokens = 4096 }) => {
         const fileName = file?.text || path.basename(file?.filePath || 'document');
         progressCallback?.({
             step: 'analyze_repair',
             message: `Popravljam ekstrakciju za ${fileName}...`,
         });
         const response = await invokeModel({
-            taskType: 'FieldRepair',
+            taskType,
             messages: [{ role: 'user', content: promptText }],
-            budget: { maxTokens: 4096 },
+            budget: { maxTokens },
             fileName: `repair of ${fileName}`,
             docHash,
             segmentId,
@@ -690,7 +690,7 @@ async function analyzeClusterDocuments(input = {}) {
             try {
                 const repairContent = await invokeRepair(
                     buildFullRepairPrompt({ sourceText: segment.text }),
-                    { file, docHash, segmentId: `${segment.id}:full-repair` },
+                    { file, docHash, segmentId: `${segment.id}:full-repair`, taskType: 'FullRepair', maxTokens: 8192 },
                 );
                 const salvaged = validateExtraction(extractJsonBlock(repairContent));
                 if (salvaged.value) validated = salvaged;
