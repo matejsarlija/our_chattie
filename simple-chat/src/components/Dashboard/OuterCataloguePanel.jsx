@@ -21,6 +21,8 @@ const EDGE_TYPE_LABELS = {
   upholds: 'Potvrđuje',
 };
 
+const APPELLATE_EDGE_TYPES = new Set(['appeals', 'overturns', 'upholds']);
+
 function formatRevisionDeltaBadge(diffObj) {
   const delta = diffObj?.delta || diffObj?.changes || null;
   if (delta && delta.rateBefore !== undefined && delta.rateAfter !== undefined) {
@@ -124,6 +126,36 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
   );
   const showCatalogControls = catalog.total > 0 || hasActiveCatalogFilters;
 
+  const appellateEdges = (Array.isArray(revisions.edges) ? revisions.edges : [])
+    .filter((edge) => APPELLATE_EDGE_TYPES.has(edge?.edgeType));
+  const revisionDocMeta = new Map();
+  const addDocMeta = (docId, meta) => {
+    if (!docId) return;
+    const prev = revisionDocMeta.get(docId) || {};
+    revisionDocMeta.set(docId, {
+      fileName: prev.fileName || meta?.fileName || null,
+      filingReference: prev.filingReference || meta?.filingReference || null,
+    });
+  };
+  for (const item of Array.isArray(revisions.revisionDiffs) ? revisions.revisionDiffs : []) {
+    if (!item) continue;
+    addDocMeta(item.docId, {
+      fileName: item.diff?.fileName || null,
+      filingReference: item.diff?.filingReference || null,
+    });
+    addDocMeta(item.baseDocId, {
+      fileName: item.diff?.baseFileName || null,
+      filingReference: item.diff?.baseFilingReference || null,
+    });
+  }
+  for (const doc of Array.isArray(catalog.documents) ? catalog.documents : []) {
+    if (!doc) continue;
+    addDocMeta(doc.docId, {
+      fileName: doc.fileName || doc.snapshot?.fileName || null,
+      filingReference: doc.filingReference || null,
+    });
+  }
+
   return (
     <div className="space-y-4">
       <Card className="p-5">
@@ -150,7 +182,7 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
           <p className="mt-3 text-sm text-danger" role="alert" data-testid="revisions-error">
             {revisions.error}
           </p>
-        ) : revisions.revisionDiffs.length === 0 ? (
+        ) : revisions.revisionDiffs.length === 0 && appellateEdges.length === 0 ? (
           <p className="mt-3 text-sm text-ink-muted" data-testid="revisions-empty">
             Nema zabilježenih revizijskih razlika u ovom predmetu.
           </p>
@@ -222,6 +254,70 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                           quote: item.diff?.changes?.[0]?.after?.quote || undefined,
                           sourceId: item.docId,
                           text: deltaText,
+                        })}
+                      >
+                        Otvori dokaz
+                      </Button>
+                    ) : null}
+                  </div>
+                </article>
+              );
+            })}
+            {appellateEdges.map((edge) => {
+              const edgeLabel = EDGE_TYPE_LABELS[edge.edgeType] || edge.edgeType;
+              const reference = edge.details?.reference || null;
+              const fromMeta = revisionDocMeta.get(edge.fromDocId) || {};
+              const toMeta = revisionDocMeta.get(edge.toDocId) || {};
+              const fromLabel = fromMeta.fileName
+                || fromMeta.filingReference
+                || String(edge.fromDocId || '').slice(0, 12);
+              const toLabel = toMeta.fileName
+                || toMeta.filingReference
+                || String(edge.toDocId || '').slice(0, 12);
+              const fromRef = fromMeta.fileName && fromMeta.filingReference
+                && fromMeta.filingReference !== fromMeta.fileName
+                ? fromMeta.filingReference
+                : null;
+              const toRef = toMeta.fileName && toMeta.filingReference
+                && toMeta.filingReference !== toMeta.fileName
+                ? toMeta.filingReference
+                : null;
+              return (
+                <article
+                  key={`appellate-${edge.id || `${edge.fromDocId}-${edge.toDocId}-${edge.edgeType}`}`}
+                  className="rounded-lg border border-line bg-surface p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <Badge>{edgeLabel}</Badge>
+                      {reference ? (
+                        <span className="font-mono text-xs text-ink-muted" title={reference}>
+                          {reference}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+                    <span className="min-w-0 break-words">
+                      <span className="font-medium text-ink">{fromLabel}</span>
+                      {fromRef ? (
+                        <> (<span className="font-mono">{fromRef}</span>)</>
+                      ) : null}
+                      {' → '}
+                      <span className="font-medium text-ink">{toLabel}</span>
+                      {toRef ? (
+                        <> (<span className="font-mono">{toRef}</span>)</>
+                      ) : null}
+                    </span>
+                    {onOpenEvidence ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => onOpenEvidence({
+                          docId: edge.fromDocId,
+                          sourceId: edge.fromDocId,
+                          text: reference ? `${edgeLabel} (${reference})` : edgeLabel,
                         })}
                       >
                         Otvori dokaz
@@ -340,7 +436,7 @@ export default function OuterCataloguePanel({ runId, onOpenEvidence }) {
                     ) : null}
                     <p className="mt-1 break-words text-xs text-ink-muted">
                       {!fileName || !filingReference ? `${filingReference || '-'} · ` : ''}
-                      {doc.date || 'Nedatirano'} · <span className="font-mono">{doc.trackKey}</span>
+                      {doc.date || 'Nedatirano'} · <span title={doc.trackKey}>{formatTrackKeyLabel(doc.trackKey)}</span>
                     </p>
                   </div>
                   {onOpenEvidence ? (

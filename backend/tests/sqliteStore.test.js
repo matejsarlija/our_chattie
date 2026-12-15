@@ -255,7 +255,12 @@ describe('sqliteStore', () => {
             docId: 'doc-entry-1',
             fileName: 'Rjesenje.pdf',
             entryTitle: 'Rješenje o zaključenju stečajnog postupka',
+            filingReference: 'St-2/2013-100',
+            trackKey: 'track-1',
+            docLane: 'court_ruling',
+            date: '2026-02-10',
         });
+        expect(catalog.documents[0]).not.toHaveProperty('snapshot');
     });
 
     test('normalizes Croatian diacritics (č, ć, š, ž, đ) consistently in insertRunChunks and searchRunChunks', async () => {

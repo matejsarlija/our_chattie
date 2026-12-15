@@ -1,7 +1,7 @@
 'use strict';
 
 const { SCHEMA_VERSION } = require('../schema/schema');
-const { buildTimeline } = require('./timelineBuilder');
+const { buildCaseTimeline } = require('./timelineBuilder');
 const { buildCreditorDigest, hasCreditorDigestData } = require('../ledger/creditorDigest');
 
 const MAX_FALLBACK_FINDINGS = 12;
@@ -87,18 +87,7 @@ function buildFallbackReport(evidencePackage, { fallbackReason = 'synthesis-fail
         });
     }
 
-    const timeline = buildTimeline((pkg.entries || []).slice(0, 30).map((entry, index) => ({
-        date: entry.date || null,
-        description: `${entry.title || 'Objava'} (${entry.caseNumber || pkg.clusterId || ''})`.trim(),
-        evidence: [{
-            sourceId: entry.detailLink || `${pkg.clusterId || 'case'}:entry-${index + 1}`,
-            text: entry.title || entry.detailLink || 'Objava bez naslova',
-        }],
-    }))).map((event) => ({
-        date: event.date ?? null,
-        description: event.description || 'Objava',
-        citations: (event.evidence || []).map((e) => ({ source: e.sourceId, text: e.text })),
-    }));
+    const timeline = buildCaseTimeline(pkg);
 
     
     const creditorDigest = hasCreditorDigestData(pkg.creditorDigest)

@@ -189,6 +189,19 @@ describe('Wave C: speech-act gating, pair exclusivity, entryDate chronology', ()
         expect(pair[0].type).toBe('upholds');
     });
 
+    test('falls back to a subnumbered filing reference parsed from fileName when events carry none', () => {
+        const graph = buildSupersessionGraph([
+            { id: 'a', docId: 'a', fileName: 'Prilog St-2_2013-1227-3 - Podnesak.pdf' },
+            { id: 'b', docId: 'b', fileName: '4 St-2_2013-747.pdf' },
+            { id: 'c', docId: 'c', fileName: 'Rješenje.pdf', proceduralEvents: [{ filingReference: 'St-2/2013-999' }] },
+            { id: 'd', docId: 'd', fileName: 'Dokument bez broja.pdf' },
+        ]);
+        expect(graph.documents.find((d) => d.docId === 'a').filingReference).toBe('St-2/2013-1227');
+        expect(graph.documents.find((d) => d.docId === 'b').filingReference).toBe('4 St-2/2013-747');
+        expect(graph.documents.find((d) => d.docId === 'c').filingReference).toBe('St-2/2013-999');
+        expect(graph.documents.find((d) => d.docId === 'd').filingReference).toBeNull();
+    });
+
     test('entryDate (not LLM decisionDate) drives snapshot-track chronology (#13)', () => {
         const graph = buildSupersessionGraph([
             { id: 'old', docId: 'old', fileName: 'Završni račun.pdf', entryDate: '2025-01-10', decisionDate: '2025-01-10', proceduralEvents: [{ filingReference: 'St-2/2013-500' }] },

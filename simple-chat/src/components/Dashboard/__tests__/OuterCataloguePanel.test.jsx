@@ -60,9 +60,10 @@ describe('OuterCataloguePanel & PartiesDirectoryPanel [R382-019]', () => {
     expect(screen.getByText('Diobeni popis v2.pdf')).toBeInTheDocument();
     expect(screen.getByText('Aktivna verzija')).toBeInTheDocument();
 
-    const trackSpan = screen.getByTitle('track:dioba:4 St-2/2013:zavrsna:I_visi_red');
-    expect(trackSpan).toBeInTheDocument();
-    expect(trackSpan.className).toContain('truncate');
+    const trackSpans = screen.getAllByTitle('track:dioba:4 St-2/2013:zavrsna:I_visi_red');
+    expect(trackSpans).toHaveLength(2);
+    expect(trackSpans.some((span) => span.className.includes('truncate'))).toBe(true);
+    expect(trackSpans.every((span) => span.textContent.includes('Završna dioba'))).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Otvori dokaz' }));
     expect(onOpenEvidence).toHaveBeenCalledWith(expect.objectContaining({
@@ -243,5 +244,110 @@ describe('OuterCataloguePanel & PartiesDirectoryPanel [R382-019]', () => {
     expect(screen.queryByText('Vanjski katalog')).not.toBeInTheDocument();
     expect(screen.getByText('4 St-2/2013-287')).toBeInTheDocument();
     expect(screen.getByText('4 St-2/2013-412')).toBeInTheDocument();
+  });
+
+  it('surfaces appellate edges (appeals/overturns/upholds) with readable doc labels even when revisionDiffs is empty', async () => {
+    apiClient.getRunRevisions.mockResolvedValue({
+      revisionDiffs: [],
+      edges: [
+        {
+          id: 'edge-appeal-1',
+          fromDocId: 'doc-appeal-1',
+          toDocId: 'doc-base-1',
+          edgeType: 'appeals',
+          details: { reference: 'St-2/2013-901' },
+        },
+        {
+          id: 'edge-overturn-1',
+          fromDocId: 'doc-appeal-2',
+          toDocId: 'doc-base-1',
+          edgeType: 'overturns',
+          details: { reference: 'St-2/2013-902' },
+        },
+        {
+          id: 'edge-uphold-1',
+          fromDocId: 'doc-appeal-3',
+          toDocId: 'doc-base-1',
+          edgeType: 'upholds',
+          details: {},
+        },
+      ],
+      currentState: [],
+      total: 0,
+    });
+    apiClient.getRunCatalogDocuments.mockResolvedValue({
+      documents: [
+        {
+          docId: 'doc-appeal-1',
+          fileName: 'Žalba vjerovnika.pdf',
+          filingReference: '4 St-2/2013-901',
+          trackKey: 'track:dioba:St-2/2013',
+          docLane: 'contract_or_substantive_filing',
+          date: '2024-11-01',
+          isActiveHead: true,
+        },
+        {
+          docId: 'doc-appeal-2',
+          fileName: 'Odluka VTS-a.pdf',
+          filingReference: '4 St-2/2013-902',
+          trackKey: 'track:dioba:St-2/2013',
+          docLane: 'court_ruling',
+          date: '2024-11-02',
+          isActiveHead: true,
+        },
+        {
+          docId: 'doc-base-1',
+          fileName: 'Rješenje o tražbinama.pdf',
+          filingReference: '4 St-2/2013-500',
+          trackKey: 'track:dioba:St-2/2013',
+          docLane: 'court_ruling',
+          date: '2024-10-01',
+          isActiveHead: true,
+        },
+      ],
+      total: 3,
+    });
+
+    const onOpenEvidence = vi.fn();
+    render(<OuterCataloguePanel runId="run-appellate" onOpenEvidence={onOpenEvidence} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('St-2/2013-901')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('revisions-empty')).not.toBeInTheDocument();
+    expect(screen.getByText('Žalba')).toBeInTheDocument();
+    expect(screen.getByText('Ukida / preinačuje')).toBeInTheDocument();
+    expect(screen.getByText('Potvrđuje')).toBeInTheDocument();
+    expect(screen.getByText('St-2/2013-902')).toBeInTheDocument();
+    expect(screen.getByText('doc-appeal-3')).toBeInTheDocument();
+    expect(screen.getAllByText('Žalba vjerovnika.pdf').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Odluka VTS-a.pdf').length).toBeGreaterThanOrEqual(1);
+
+    const evidenceButtons = screen.getAllByRole('button', { name: 'Otvori dokaz' });
+    expect(evidenceButtons).toHaveLength(3);
+    fireEvent.click(evidenceButtons[0]);
+    expect(onOpenEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      docId: 'doc-appeal-1',
+      sourceId: 'doc-appeal-1',
+      text: expect.stringContaining('St-2/2013-901'),
+    }));
+  });
+
+  it('shows revisions-empty only when both revisionDiffs and appellate edges are empty', async () => {
+    apiClient.getRunRevisions.mockResolvedValue({
+      revisionDiffs: [],
+      edges: [
+        { id: 'edge-supersedes-1', fromDocId: 'doc-a', toDocId: 'doc-b', edgeType: 'supersedes' },
+      ],
+      currentState: [],
+      total: 0,
+    });
+    apiClient.getRunCatalogDocuments.mockResolvedValue({ documents: [], total: 0 });
+
+    render(<OuterCataloguePanel runId="run-no-revisions" onOpenEvidence={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('revisions-empty')).toBeInTheDocument();
+    });
   });
 });

@@ -6,7 +6,7 @@ const { createCreditExhaustedLatch, isCreditExhaustedError } = require('../../..
 const { extractJsonBlock } = require('../../../llm/jsonExtract');
 const logger = require('../../../services/logger');
 const { SCHEMA_VERSION, validateReport } = require('../schema/schema');
-const { buildTimeline } = require('./timelineBuilder');
+const { buildCaseTimeline } = require('./timelineBuilder');
 const { buildFallbackReport } = require('./fallbackReportBuilder');
 const { applyCoverageConfidenceGuard } = require('../ledger/coverageGuard');
 const {
@@ -693,18 +693,7 @@ async function investigateCaseWithCloyster(evidencePackage, options = {}) {
         .slice(0, 6)
         .map((s) => boundedText(s.trim(), 400));
 
-    const timeline = buildTimeline((pkg.entries || []).slice(0, 60).map((entry, index) => ({
-        date: entry.date || null,
-        description: `${entry.title || 'Objava'} (${entry.caseNumber || pkg.clusterId || ''})`.trim(),
-        evidence: [{
-            sourceId: entry.detailLink || `${pkg.clusterId || 'case'}:entry-${index + 1}`,
-            text: entry.title || entry.detailLink || 'Objava bez naslova',
-        }],
-    }))).map((event) => ({
-        date: event.date ?? null,
-        description: event.description || 'Objava',
-        citations: (event.evidence || []).map((e) => ({ source: e.sourceId, text: e.text })),
-    }));
+    const timeline = buildCaseTimeline(pkg);
 
     const finalReport = {
         schemaVersion: SCHEMA_VERSION,

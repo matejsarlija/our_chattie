@@ -44,6 +44,22 @@ const normalizedRef = (value) => {
     return normalized && isSubnumberedFilingReference(normalized) ? normalized : null;
 };
 
+const FILE_NAME_CASE_REF_RE = /\b((?:\d{1,3}\.?\s+)?[A-ZŽŠČĆĐ]{1,8}\s*-\s*\d+\s*[-_/]\s*\d{4}(?:\s*[-_/]\s*\d+){0,2})\b/giu;
+
+// Fallback for catalog rows whose own procedural events carry no filing
+// reference: recover a subnumbered Croatian case reference from the filename
+// (e.g. "Prilog St-2_2013-1227-3 - ...pdf" -> "St-2/2013-1227",
+// "4 St-2_2013-747.pdf" -> "4 St-2/2013-747"). normalizeFilingReference drops
+// the trailing e-Oglasna attachment ordinal on St dockets.
+function parseFilingRefFromFileName(fileName) {
+    if (typeof fileName !== 'string' || !fileName.trim()) return null;
+    for (const match of fileName.matchAll(FILE_NAME_CASE_REF_RE)) {
+        const ref = normalizedRef(match[1]);
+        if (ref) return ref;
+    }
+    return null;
+}
+
 // A document may emit dispositive edges (supersedes/amends/overturns/upholds)
 // only when it is not a party submission or a land-registry extract reporting
 // another ruling, regardless of how it was laned.
@@ -355,7 +371,7 @@ function buildSupersessionGraph(analyses = []) {
             docLane,
             entryTitle: analysis.entryTitle || null,
             sourceEntryIndex: Number.isInteger(analysis.sourceEntryIndex) ? analysis.sourceEntryIndex : null,
-            filingReference: ownRefs[0] || allFilingRefs[0] || null,
+            filingReference: ownRefs[0] || allFilingRefs[0] || parseFilingRefFromFileName(analysis.fileName) || null,
             trackKey: deriveTrackKey(analysis, normSource),
             snapshot,
             amountRowCount: snapshot.amounts.length,

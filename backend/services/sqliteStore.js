@@ -1474,7 +1474,6 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
           firstChunkId: row.first_chunk_id || null,
           isActiveHead: Boolean(row.is_active_head),
           pageOverlaps: parseJson(row.page_overlaps_json, []),
-          snapshot,
           createdAt: row.created_at,
         };
       });
