@@ -8,7 +8,7 @@ const {
     GEMMA_RASTER_MODEL,
     MUSE_EMBER_REPAIR_MODEL,
     GEMINI_PROVIDER_PREF,
-    FREE_PROVIDER_PREF,
+    MUSE_EMBER_PROVIDER_PREF,
 } = require('../llm/taskRouter');
 const { createProviderPoolRegistry } = require('../llm/providerPool');
 const { createCreditExhaustedLatch } = require('../llm/creditLatch');
@@ -44,14 +44,14 @@ describe('TaskRouter', () => {
             model: MUSE_EMBER_REPAIR_MODEL,
             fallbackModel: GEMINI_FLASH_MODEL,
             maxTokens: 4096,
-            provider: FREE_PROVIDER_PREF,
+            provider: MUSE_EMBER_PROVIDER_PREF,
             fallbackProvider: GEMINI_PROVIDER_PREF,
         });
         expect(router.resolveTaskConfig('FullRepair')).toMatchObject({
             model: MUSE_EMBER_REPAIR_MODEL,
             fallbackModel: GEMINI_FLASH_MODEL,
             maxTokens: 8192,
-            provider: FREE_PROVIDER_PREF,
+            provider: MUSE_EMBER_PROVIDER_PREF,
             fallbackProvider: GEMINI_PROVIDER_PREF,
         });
     });

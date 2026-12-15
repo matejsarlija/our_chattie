@@ -12,7 +12,7 @@ const Z_AI_PRIMARY_MODEL = 'z-ai/glm-5.3-flash';
 const GEMMA_RASTER_MODEL = 'google/gemma-4-31b-it';
 const GEMINI_FLASH_MODEL = 'google/gemini-3.1-flash-lite';
 const GEMINI_SYNTHESIS_MODEL = GEMINI_FLASH_MODEL;
-const MUSE_EMBER_REPAIR_MODEL = 'meta/muse-ember-1.1:free';
+const MUSE_EMBER_REPAIR_MODEL = 'meta/muse-ember';
 const STAGE2_OVERRIDE_TASKS = new Set([
     'InvestigateCase',
     'SynthesizeCase',
@@ -46,9 +46,10 @@ const GEMINI_PROVIDER_PREF = Object.freeze({
     data_collection: 'deny',
 });
 
-const FREE_PROVIDER_PREF = Object.freeze({
+const MUSE_EMBER_PROVIDER_PREF = Object.freeze({
     allow_fallbacks: true,
     require_parameters: true,
+    data_collection: 'deny',
 });
 
 const TASK_ROUTES = Object.freeze({
@@ -163,7 +164,7 @@ const TASK_ROUTES = Object.freeze({
         temperature: 0,
         maxTokens: 4096,
         responseFormat: { type: 'json_object' },
-        provider: FREE_PROVIDER_PREF,
+        provider: MUSE_EMBER_PROVIDER_PREF,
         fallbackProvider: GEMINI_PROVIDER_PREF,
     }),
     FullRepair: Object.freeze({
@@ -172,7 +173,7 @@ const TASK_ROUTES = Object.freeze({
         temperature: 0,
         maxTokens: 8192,
         responseFormat: { type: 'json_object' },
-        provider: FREE_PROVIDER_PREF,
+        provider: MUSE_EMBER_PROVIDER_PREF,
         fallbackProvider: GEMINI_PROVIDER_PREF,
     }),
 });
@@ -439,7 +440,7 @@ module.exports = {
     Z_AI_PROVIDER_PREF,
     GEMMA_PROVIDER_PREF,
     GEMINI_PROVIDER_PREF,
-    FREE_PROVIDER_PREF,
+    MUSE_EMBER_PROVIDER_PREF,
     TASK_ROUTES,
     STAGE2_OVERRIDE_TASKS,
     resolveRoute,
