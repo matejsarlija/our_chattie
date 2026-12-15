@@ -42,12 +42,19 @@ describe('TaskRouter', () => {
         expect(router.resolveTaskConfig('ClassifyRelevance').model).toBe(GEMMA_RASTER_MODEL);
         expect(router.resolveTaskConfig('EvaluateAnswer').model).toBe(GEMMA_RASTER_MODEL);
         expect(router.resolveTaskConfig('SynthesizeCase')).toMatchObject({
-            model: GEMINI_FLASH_MODEL,
+            model: MUSE_EMBER_REPAIR_MODEL,
             fallbackModel: null,
+            provider: MUSE_EMBER_PROVIDER_PREF,
         });
         expect(router.resolveTaskConfig('VerifyReport')).toMatchObject({
-            model: GEMINI_FLASH_MODEL,
+            model: MUSE_EMBER_REPAIR_MODEL,
             fallbackModel: null,
+            provider: MUSE_EMBER_PROVIDER_PREF,
+        });
+        expect(router.resolveTaskConfig('VerifyFindings')).toMatchObject({
+            model: MUSE_EMBER_REPAIR_MODEL,
+            fallbackModel: null,
+            provider: MUSE_EMBER_PROVIDER_PREF,
         });
         expect(router.resolveTaskConfig('FieldRepair')).toMatchObject({
             model: MUSE_EMBER_REPAIR_MODEL,
@@ -176,8 +183,9 @@ describe('TaskRouter', () => {
         });
 
         expect(router.resolveTaskConfig('InvestigateCase')).toMatchObject({
-            model: GEMINI_FLASH_MODEL,
+            model: MUSE_EMBER_REPAIR_MODEL,
             fallbackModel: null,
+            provider: MUSE_EMBER_PROVIDER_PREF,
         });
         expect(mapTaskToStage('InvestigateCase')).toBe('synthesis');
 
@@ -207,12 +215,9 @@ describe('TaskRouter', () => {
             delete process.env.STAGE2_MODEL_OVERRIDE;
             const router = createTaskRouter();
             expect(router.resolveTaskConfig('InvestigateCase')).toMatchObject({
-                model: GEMINI_FLASH_MODEL,
+                model: MUSE_EMBER_REPAIR_MODEL,
                 fallbackModel: null,
-                provider: expect.objectContaining({
-                    order: ['Google AI Studio', 'Google Vertex'],
-                    data_collection: 'deny',
-                }),
+                provider: MUSE_EMBER_PROVIDER_PREF,
             });
             expect(router.resolveTaskConfig('ExtractDoc').model).toBe(Z_AI_PRIMARY_MODEL);
         });
