@@ -19,6 +19,8 @@ describe('TaskRouter', () => {
         const router = createTaskRouter();
         expect(router.resolveTaskConfig('ExtractDoc')).toMatchObject({
             model: Z_AI_PRIMARY_MODEL,
+            fallbackModel: MUSE_EMBER_REPAIR_MODEL,
+            fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
             poolKey: 'openrouter:z-ai',
             provider: expect.objectContaining({
                 order: ['Novita', 'DeepInfra', 'Z.AI'],
@@ -28,6 +30,13 @@ describe('TaskRouter', () => {
                 data_collection: 'deny',
             }),
         });
+        for (const taskType of ['ExtractTableChunk', 'ExtractProseChunk', 'ExtractAdminNotice']) {
+            expect(router.resolveTaskConfig(taskType)).toMatchObject({
+                model: Z_AI_PRIMARY_MODEL,
+                fallbackModel: MUSE_EMBER_REPAIR_MODEL,
+                fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
+            });
+        }
         expect(router.resolveTaskConfig('TranscribePage').model).toBe(GEMMA_RASTER_MODEL);
         expect(router.resolveTaskConfig('VerifyExtraction').model).toBe(GEMMA_RASTER_MODEL);
         expect(router.resolveTaskConfig('ClassifyRelevance').model).toBe(GEMMA_RASTER_MODEL);
@@ -125,6 +134,7 @@ describe('TaskRouter', () => {
         const circuitRouted = await router.invokeTask('ExtractDoc', 'doc-after');
         expect(circuitRouted.content).toBe('{"fallback":true}');
         expect(seenModels.filter((m) => m === Z_AI_PRIMARY_MODEL).length).toBe(beforeCount);
+        expect(seenModels[seenModels.length - 1]).toBe(MUSE_EMBER_REPAIR_MODEL);
     });
 
     test('trips HTTP 402 CreditExhaustedLatch with zero retries and zero model fallback', async () => {

@@ -63,42 +63,42 @@ const TASK_ROUTES = Object.freeze({
     }),
     ExtractDoc: Object.freeze({
         model: Z_AI_PRIMARY_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        fallbackModel: MUSE_EMBER_REPAIR_MODEL,
         temperature: 0,
         maxTokens: 16384,
         responseFormat: { type: 'json_object' },
         reasoning: { max_tokens: 1536, exclude: true },
         provider: Z_AI_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
+        fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
     }),
     ExtractTableChunk: Object.freeze({
         model: Z_AI_PRIMARY_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        fallbackModel: MUSE_EMBER_REPAIR_MODEL,
         temperature: 0,
         maxTokens: 16384,
         responseFormat: { type: 'json_object' },
         reasoning: { max_tokens: 1536, exclude: true },
         provider: Z_AI_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
+        fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
     }),
     ExtractProseChunk: Object.freeze({
         model: Z_AI_PRIMARY_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        fallbackModel: MUSE_EMBER_REPAIR_MODEL,
         temperature: 0,
         maxTokens: 8192,
         responseFormat: { type: 'json_object' },
         reasoning: { max_tokens: 1536, exclude: true },
         provider: Z_AI_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
+        fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
     }),
     ExtractAdminNotice: Object.freeze({
         model: Z_AI_PRIMARY_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        fallbackModel: MUSE_EMBER_REPAIR_MODEL,
         temperature: 0,
         maxTokens: 2048,
         responseFormat: { type: 'json_object' },
         provider: Z_AI_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
+        fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
     }),
     VerifyExtraction: Object.freeze({
         model: GEMMA_RASTER_MODEL,
@@ -284,7 +284,7 @@ function createTaskRouter({
             consecutiveZAiFailures += 1;
             if (consecutiveZAiFailures === zAiCircuitThreshold) {
                 logger.agent.warn(
-                    `[TaskRouter] Tripped ${Z_AI_PRIMARY_MODEL} circuit breaker after ${consecutiveZAiFailures} consecutive failures; routing ExtractDoc to ${GEMINI_FLASH_MODEL}.`,
+                    `[TaskRouter] Tripped ${Z_AI_PRIMARY_MODEL} circuit breaker after ${consecutiveZAiFailures} consecutive failures; routing Stage A extraction to ${MUSE_EMBER_REPAIR_MODEL}.`,
                 );
             }
         }
