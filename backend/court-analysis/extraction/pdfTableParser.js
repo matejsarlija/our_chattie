@@ -1,5 +1,6 @@
 'use strict';
 const { validateOib } = require('../utils/oibValidator');
+const { classifyTableKind } = require('./tableKind');
 
 const ROMAN_TABLE = /\bTABELA\s+(IV|III|II|I)\b/i;
 const SCHEDULE_HEADING_RE = /\b(?:tablic[ae]|tabel[ae])\s+ispitanih\s+tra[zž]bina|\bdioben[ia]\s+popis|\bdiobn[ia]\s+popis|\bpopis\s+(?:vjerovnika|tra[zž]bina)\b/i;
@@ -459,6 +460,7 @@ function buildRowAlignedText(text, pageRanges, tableBlocks) {
             }
             retrievalSections.push({
                 tableNumber: block.tableNumber,
+                tableKind: block.tableKind || 'unknown',
                 rowCount: group.length,
                 startIndex: headerRange.startIndex,
                 endIndex: lastRange.endIndex,
@@ -568,8 +570,13 @@ function parsePdfTableBlocks({ text = '', pageRanges = [], pageSpans = [] } = {}
     for (const block of blockMap.values()) {
         const alignment = block.candidateCount ? block.alignedCount / block.candidateCount : 0;
         const fallback = alignment < 0.7;
+        const blockLabels = [...new Set(block.rows.flatMap((row) => (row.cells || []).map((cell) => String(cell?.header || '').trim())).filter(Boolean))];
+        const tableKind = classifyTableKind(blockLabels, block.headerContext || '', {
+            sampleCells: block.rows.slice(0, 5).map((row) => String(row.cells?.[0]?.value || row.rbr || '')),
+        });
         const tableRows = fallback ? [] : block.rows.map((row) => {
             const { _sourceSpans, ...publicRow } = row;
+            publicRow.tableKind = tableKind;
             if (Number.isFinite(row.sourceStartIndex) && Number.isFinite(row.sourceEndIndex)) {
                 publicRow.quote = text.slice(row.sourceStartIndex, row.sourceEndIndex).trim();
             }
@@ -583,6 +590,7 @@ function parsePdfTableBlocks({ text = '', pageRanges = [], pageSpans = [] } = {}
         }
         tableBlocks.push({
             tableNumber: block.tableNumber,
+            tableKind,
             pages: [...new Set(block.pages)],
             candidateRows: block.candidateCount,
             alignedRows: block.alignedCount,
@@ -656,4 +664,20 @@ function parsePdfTableBlocks({ text = '', pageRanges = [], pageSpans = [] } = {}
     };
 }
 
-module.exports = { parsePdfTableBlocks, formatTableRow };
+module.exports = {
+    parsePdfTableBlocks,
+    formatTableRow,
+    // Shared building blocks reused by markdownTableParser.js so OCR pipe
+    // tables produce the exact same output contract as digital (x,y) tables.
+    normalizeText,
+    numberValue,
+    mergeRanges,
+    buildLlmText,
+    buildRowAlignedText,
+    groupTableRows,
+    tableHeaderLine,
+    isplatniRedFromContext,
+    isTotalLine,
+    TOTAL_WORDS,
+    hasCreditorScheduleHeader,
+};

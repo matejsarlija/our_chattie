@@ -73,9 +73,20 @@ function splitTextIntoChunks(text, options = {}) {
             if (newlineIndex >= searchFloor) {
                 end = newlineIndex + 1;
             } else {
-                const spaceIndex = text.lastIndexOf(' ', end);
-                if (spaceIndex >= searchFloor) {
-                    end = spaceIndex + 1;
+                // Prefer a sentence/semicolon boundary over splitting mid-date
+                // ("od 24. | listopada") or mid-clause in long court rulings.
+                const windowSlice = text.slice(searchFloor, end);
+                let sentenceBreak = -1;
+                for (const m of windowSlice.matchAll(/(?:[;!?]|(?<![0-9])(?<!\b(?:br|st|čl|cl|od|dr|mr|sv|ul|k\.o|d\.o\.o|d\.d))\.)\s+/gi)) {
+                    sentenceBreak = searchFloor + m.index + m[0].length;
+                }
+                if (sentenceBreak > searchFloor) {
+                    end = sentenceBreak;
+                } else {
+                    const spaceIndex = text.lastIndexOf(' ', end);
+                    if (spaceIndex >= searchFloor) {
+                        end = spaceIndex + 1;
+                    }
                 }
             }
         }
@@ -102,8 +113,21 @@ function splitTextIntoChunks(text, options = {}) {
         if (end >= text.length) break;
 
         // Next chunk starts `chunkOverlap` chars before this chunk's end,
-        // but always forward from the previous start to guarantee progress.
-        start = Math.max(start + 1, end - chunkOverlap);
+        // snapped forward to a line/word boundary inside the overlap window so
+        // chunks never start mid-word or mid-table-row, while always advancing.
+        let nextStart = Math.max(start + 1, end - chunkOverlap);
+        if (nextStart > start + 1 && nextStart < end && !/\s/.test(text[nextStart - 1])) {
+            const nl = text.indexOf('\n', nextStart);
+            if (nl >= nextStart && nl + 1 < end && (end - (nl + 1)) >= Math.min(40, Math.floor(chunkOverlap / 2))) {
+                nextStart = nl + 1;
+            } else {
+                const ws = text.slice(nextStart, end).search(/\s/);
+                if (ws >= 0 && nextStart + ws + 1 < end) {
+                    nextStart = nextStart + ws + 1;
+                }
+            }
+        }
+        start = nextStart;
     }
 
     return chunks;
@@ -151,6 +175,9 @@ function buildRetrievalChunks(text, options = {}) {
         }
         for (const span of spans) {
             const part = sectionText.slice(span.start, span.end);
+            // Wave 2: section authority — IZREKA chunks are 'operative', OBRAZLOŽENJE
+            // 'recital', ZAGLAVLJE 'header' (null when untagged).
+            const authorityLevel = span.kind === 'izreka' ? 'operative' : span.kind === 'obrazlozenje' ? 'recital' : span.kind === 'header' ? 'header' : null;
             for (const chunk of splitTextIntoChunks(part, {
                 chunkSize: options.chunkSize,
                 chunkOverlap: options.chunkOverlap,
@@ -164,6 +191,7 @@ function buildRetrievalChunks(text, options = {}) {
                         startIndex: chunk.metadata.startIndex + startIndex + span.start,
                         endIndex: chunk.metadata.endIndex + startIndex + span.start,
                         ...(span.kind ? { sectionKind: span.kind } : {}),
+                        ...(authorityLevel ? { authorityLevel } : {}),
                     },
                 });
             }
@@ -184,6 +212,10 @@ function buildRetrievalChunks(text, options = {}) {
                     endIndex,
                     tableNumber: section.tableNumber,
                     rowCount: section.rowCount,
+                    // Wave 2: authoritative schedule/distribution table rows are
+                    // 'operative'; table kind rides along for routing.
+                    tableKind: section.tableKind || 'unknown',
+                    authorityLevel: 'operative',
                 },
             });
             cursor = endIndex;

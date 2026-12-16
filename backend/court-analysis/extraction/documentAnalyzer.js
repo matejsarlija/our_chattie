@@ -34,6 +34,7 @@ const {
 } = require('./pdfText');
 const { preflightClusterDocuments } = require('./pdfPreflight');
 const { parsePdfTableBlocks } = require('./pdfTableParser');
+const { parseMarkdownTableBlocks, hasMarkdownPipeTables } = require('./markdownTableParser');
 const { splitCroatianRuling, remapPageRangesForSplit } = require('./rulingSplitter');
 const { computePageSimHash, compareSimHashOrder, findPageOverlap } = require('./pageSimHash');
 const { canUseAdminFastPath, extractAdminNoticeFastPath } = require('./adminFastPath');
@@ -1420,6 +1421,25 @@ async function analyzeClusterDocuments(input = {}) {
                 text = tableParse.normalizedText;
                 extraction = { ...extraction, text, pageRanges: tableParse.pageRanges };
             }
+            }
+            // Stage T OCR output renders scanned tables as Markdown pipe tables.
+            // For scanned_full / hybrid_mixed docs that the digital (x,y) parser
+            // could not run on (no pageSpans), parse pipe tables deterministically
+            // at $0 so composite scanned PDFs (kerum.pdf, Završni račun.pdf) route
+            // each table with its tableKind instead of sending raw pipes to the LLM.
+            if (!tableParse
+                && (docClass === 'scanned_full' || docClass === 'hybrid_mixed')
+                && hasMarkdownPipeTables(text)) {
+                const mdParse = parseMarkdownTableBlocks({
+                    text,
+                    pageRanges: sourcePageRanges,
+                });
+                if (mdParse.tableRows.length > 0 || mdParse.fallbackBlocks.length > 0) {
+                    tableParse = mdParse;
+                    text = tableParse.normalizedText;
+                    extraction = { ...extraction, text, pageRanges: tableParse.pageRanges };
+                    logger.agent.log(`[Extractor] ${path.basename(file.filePath)}: markdown pipe tables parsed deterministically (${mdParse.tableRows.length} rows, ${mdParse.fallbackBlocks.length} fallback blocks)`);
+                }
             }
             logger.agent.log(`[Extractor] ${path.basename(file.filePath)}: ${summarizeExtraction(extraction, {
                 docId,

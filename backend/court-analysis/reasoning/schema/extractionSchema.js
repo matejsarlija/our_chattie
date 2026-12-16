@@ -557,6 +557,9 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
                 oib,
                 role,
                 quote,
+                // Wave 2: authoritative schedule/distribution table rows are operative
+                authorityLevel: asStringOrNull(raw.authorityLevel) || 'operative',
+                tableKind: asStringOrNull(raw.tableKind),
             });
         }
 
@@ -596,6 +599,8 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
                 claimRegistryNumber: rbr,
                 filingReference,
                 quote,
+                authorityLevel: asStringOrNull(raw.authorityLevel) || 'operative',
+                tableKind: asStringOrNull(raw.tableKind),
             });
         }
 
@@ -622,6 +627,8 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
                 claimRegistryNumber: rbr,
                 filingReference,
                 quote,
+                authorityLevel: asStringOrNull(raw.authorityLevel) || 'operative',
+                tableKind: asStringOrNull(raw.tableKind),
             });
         }
 
@@ -651,6 +658,8 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
                 claimRegistryNumber: rbr,
                 filingReference,
                 quote,
+                authorityLevel: asStringOrNull(raw.authorityLevel) || 'operative',
+                tableKind: asStringOrNull(raw.tableKind),
             });
         }
     }

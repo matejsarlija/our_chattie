@@ -47,6 +47,44 @@ function resolveDecisionDateAcrossChunks(successes) {
     return successes.find(({ value }) => value?.decisionDate)?.value.decisionDate || null;
 }
 
+// Wave 2 — section authority for a merged fact: prefer an explicit
+// fact.authorityLevel, else derive from the segment's section hint
+// ([IZREKA] → operative, [OBRAZLOŽENJE] → recital, else null).
+function authorityLevelForSegment(segment, fact) {
+    if (fact && typeof fact.authorityLevel === 'string' && fact.authorityLevel) return fact.authorityLevel;
+    const hint = String(segment?.sectionHint || '');
+    if (/IZREKA/.test(hint)) return 'operative';
+    if (/OBRAZLOŽENJE/.test(hint)) return 'recital';
+    if (/ZAGLAVLJE/.test(hint)) return 'header';
+    return null;
+}
+
+// Normalized identity for the operative-vs-recital consolidation: same
+// normalized amount + currency + party/reference/event cue within one document.
+function recitalDuplicateKey(fact) {
+    const amount = fact?.amountEur ?? fact?.valueEur ?? fact?.amount ?? fact?.value ?? null;
+    const cents = Number.isFinite(Number(amount)) ? Math.round(Number(amount) * 100) : null;
+    const partyCue = [
+        fact?.recipientName, fact?.recipientOib, fact?.payerName, fact?.payerOib,
+        fact?.creditor, fact?.transferor, fact?.transferorOib, fact?.transferee, fact?.transfereeOib,
+        fact?.claimRegistryNumber, fact?.filingReference, fact?.eventType, fact?.description,
+    ].map((value) => normalizeWhitespace(value || '').toLowerCase()).find(Boolean) || '';
+    return JSON.stringify([cents, String(fact?.currency || '').toUpperCase(), partyCue]);
+}
+
+// Deterministic post-merge consolidation: a [OBRAZLOŽENJE] (recital) amount/
+// event fact that repeats an already-extracted [IZREKA] (operative) holding in
+// the SAME document (normalized amount + currency + party/reference/event cue)
+// is dropped; the operative fact stays canonical with its provenance intact.
+function consolidateOperativeVsRecital(facts) {
+    if (!Array.isArray(facts) || facts.length < 2) return facts;
+    const operativeKeys = new Set(
+        facts.filter((fact) => fact?.authorityLevel === 'operative').map((fact) => recitalDuplicateKey(fact)),
+    );
+    if (operativeKeys.size === 0) return facts;
+    return facts.filter((fact) => !(fact?.authorityLevel === 'recital' && operativeKeys.has(recitalDuplicateKey(fact))));
+}
+
 function buildFactOverlapIdentity(field, fact, quote) {
     const val = fact?.amountEur ?? fact?.amount ?? fact?.value ?? null;
     const cur = fact?.currency || '';
@@ -95,7 +133,10 @@ function mergeAnalysisChunkResults(chunkResults, sourceText = '') {
                     sourceStartIndex: segment.startIndex,
                     sourceEndIndex: segment.endIndex,
                     sourcePages: segment.pageNumbers,
+                    ...(fact?.tableKind ? { tableKind: fact.tableKind } : {}),
                 };
+                const authorityLevel = authorityLevelForSegment(segment, fact);
+                if (authorityLevel) mergedFact.authorityLevel = authorityLevel;
                 merged.push(mergedFact);
                 if (identity) {
                     const prior = seen.get(identity) || [];
@@ -104,7 +145,9 @@ function mergeAnalysisChunkResults(chunkResults, sourceText = '') {
                 }
             }
         }
-        return merged;
+        // Wave 2 document-level consolidation: drop recital facts that repeat
+        // an operative (IZREKA/table) holding of the same document.
+        return consolidateOperativeVsRecital(merged);
     };
 
     const summaries = [...new Set(successes.map(({ value }) => value.summary).filter(Boolean))];
@@ -143,4 +186,6 @@ module.exports = {
     findQuoteIndexInSegmentRange,
     resolveDecisionDateAcrossChunks,
     mergeAnalysisChunkResults,
+    consolidateOperativeVsRecital,
+    authorityLevelForSegment,
 };

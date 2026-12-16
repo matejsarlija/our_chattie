@@ -24,6 +24,9 @@ const { getSharedWorkerPool } = require('./workerPool');
 const { computePageSimHash, findPageOverlap } = require('./pageSimHash');
 
 const DEFAULT_BATCH_WINDOW_PAGES = 15;
+// Legacy default cap kept as a named constant for reference/tests; Wave 2 makes
+// full-PDF OCR the default (resolveMaxDocOcrPages() returns null = no cap
+// unless MAX_DOC_OCR_PAGES / OCR_MAX_PAGES is set explicitly).
 const DEFAULT_MAX_DOC_OCR_PAGES = 60;
 const DEFAULT_MAX_OCR_WINDOW_BYTES = 5 * 1024 * 1024;
 const DEFAULT_PDF_PREFLIGHT_MAX_BYTES = 50 * 1024 * 1024;
@@ -67,12 +70,23 @@ function resolveBatchWindowPages() {
     return Number.isFinite(raw) && raw >= 1 ? Math.min(30, Math.floor(raw)) : DEFAULT_BATCH_WINDOW_PAGES;
 }
 
+// Wave 2: by default ALL pages of a PDF are OCR'd (null = no cap). The old
+// 60-page head/tail truncation only applies when the caller sets
+// MAX_DOC_OCR_PAGES or the legacy OCR_MAX_PAGES env explicitly.
 function resolveMaxDocOcrPages() {
     const maxDoc = Number.parseInt(process.env.MAX_DOC_OCR_PAGES, 10);
     if (Number.isFinite(maxDoc) && maxDoc >= 1) return Math.floor(maxDoc);
     const legacyCap = Number.parseInt(process.env.OCR_MAX_PAGES, 10);
     if (Number.isFinite(legacyCap) && legacyCap >= 1) return Math.floor(legacyCap);
-    return DEFAULT_MAX_DOC_OCR_PAGES;
+    return null;
+}
+
+// Bounded window concurrency for large PDFs (never unbounded parallel
+// windows): 3 in-flight windows for 4+ windows, else sequential.
+function resolveOcrWindowConcurrency(windowCount) {
+    const raw = Number.parseInt(process.env.OCR_WINDOW_CONCURRENCY, 10);
+    if (Number.isFinite(raw)) return Math.max(1, Math.min(4, Math.floor(raw)));
+    return windowCount >= 4 ? 3 : 1;
 }
 
 function resolveOcrMaxPages() {
@@ -191,7 +205,8 @@ function buildContiguousRanges(pageNumbers) {
 
 function selectOcrPages(targetPages, maxPages = resolveMaxDocOcrPages()) {
     const sorted = [...new Set((targetPages || []).filter((p) => Number.isInteger(p) && p >= 1))].sort((a, b) => a - b);
-    if (sorted.length <= maxPages) {
+    // Wave 2: null/Infinity maxPages = full-PDF OCR (no truncation cap).
+    if (maxPages === null || maxPages === undefined || !Number.isFinite(maxPages) || sorted.length <= maxPages) {
         return {
             selectedPages: sorted,
             skippedPageRanges: [],
@@ -747,10 +762,14 @@ async function transcribeDocumentViaStageT({
         const pageMap = cachedTranscript.pageMap || {};
         const pageNums = Object.keys(pageMap).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
         const hasDigitalPages = Boolean(preflightDoc?.digitalPages?.length);
-        const coversSelected = !hasDigitalPages
-            || !cachedTranscript.truncated
+        // Wave 2: a truncated cached transcript only short-circuits when it
+        // actually covers every selected page; otherwise fall through to the
+        // per-page cache so an interrupted run resumes from the exact next
+        // uncached page instead of re-serving the stale partial transcript.
+        const coversSelected = !cachedTranscript.truncated
             || pageNums.length === 0
             || selectedPages.every((p) => Object.hasOwn(pageMap, p) || Object.hasOwn(pageMap, String(p)));
+        void hasDigitalPages;
         if (coversSelected) {
             const pageRanges = pageNums.length > 0
                 ? pageRangesFromStoredTranscript(cachedTranscript.text, pageMap)
@@ -801,15 +820,11 @@ async function transcribeDocumentViaStageT({
     }
 
     const pool = workerPool || getSharedWorkerPool();
-    const windows = await buildSlicedWindows(fileBytes, pendingOcrPages);
     const enginesUsed = new Set();
     let pagesDone = selectedPages.length - pendingOcrPages.length;
     const pagesTotal = selectedPages.length;
     let firstFailure = null;
     const ocrProviderMode = String(process.env.OCR_PROVIDER || 'auto').toLowerCase();
-    const canTryMistral = ocrProviderMode !== 'raster'
-        && !mistralFilesBalanceExhausted
-        && (Boolean(clients.mistralOcr) || Boolean(process.env.OPENROUTER_API_KEY));
 
     const emitOcrProgress = () => {
         const counter = buildStageCounterEvent({
@@ -826,9 +841,14 @@ async function transcribeDocumentViaStageT({
         progressCallback?.(counter);
     };
 
-    for (const window of windows) {
-        throwIfSignalAborted(signal);
+    // Runs the 3 OCR tiers for one sliced window. Per-page transcripts are
+    // cached to SQLite as soon as they arrive, so an interrupted run resumes
+    // from the exact next uncached page.
+    const runWindowTiers = async (window) => {
         let unresolved = [...window.pageNumbers];
+        const canTryMistral = ocrProviderMode !== 'raster'
+            && !mistralFilesBalanceExhausted
+            && (Boolean(clients.mistralOcr) || Boolean(process.env.OPENROUTER_API_KEY));
 
         // Tier 1: or-mistral-ocr on sliced <=15p / <=5MB window
         if (canTryMistral && !mistralFilesBalanceExhausted && unresolved.length > 0) {
@@ -953,6 +973,69 @@ async function transcribeDocumentViaStageT({
                 }
             }
         }
+    };
+
+    // Wave 2 — lazy windowed slicing + bounded window concurrency for large
+    // PDFs: page windows are computed cheaply up front, but each window's PDF
+    // bytes are sliced only when its task starts (never materializing all
+    // window buffers for a 200-page PDF) and released right after the window
+    // completes. At most OCR_WINDOW_CONCURRENCY (default 3 for 4+ windows)
+    // windows run in flight; creditLatch and the abort signal are checked before
+    // every window.
+    const rawWindows = groupIntoPageWindows(pendingOcrPages);
+    const windowConcurrency = resolveOcrWindowConcurrency(rawWindows.length);
+    let srcDoc = null;
+    if (!isPdfJsMocked() && rawWindows.length > 0) {
+        try {
+            srcDoc = await PDFDocument.load(fileBytes, { ignoreEncryption: true });
+        } catch {
+            srcDoc = null; // fall back to whole-file windows below
+        }
+    }
+    const processWindowPages = async (pageWindow) => {
+        creditLatch?.assertNotTripped();
+        throwIfSignalAborted(signal);
+        let windows;
+        if (srcDoc) {
+            const valid = pageWindow.filter((p) => p >= 1 && p <= srcDoc.getPageCount());
+            windows = valid.length > 0
+                ? await slicePdfWindowBytes(srcDoc, valid, resolveMaxOcrWindowBytes())
+                : [];
+        } else {
+            windows = [{ pageNumbers: pageWindow, bytes: Buffer.from(fileBytes) }];
+        }
+        for (const window of windows) {
+            try {
+                await runWindowTiers(window);
+            } finally {
+                window.bytes = null; // release the sliced buffer immediately
+            }
+        }
+    };
+    let windowCursor = 0;
+    let poolFailure = null;
+    const windowWorker = async () => {
+        while (windowCursor < rawWindows.length) {
+            const pageWindow = rawWindows[windowCursor];
+            windowCursor += 1;
+            try {
+                await processWindowPages(pageWindow);
+            } catch (err) {
+                if (signal?.aborted) throw err;
+                if (isCreditExhaustedError(err)) {
+                    creditLatch?.guard(err);
+                    throw err;
+                }
+                poolFailure = poolFailure || err;
+                logger.agent.warn(`[Stage T] OCR window [${pageWindow.join(',')}] failed for ${fileName}: ${err.message}`);
+            }
+        }
+    };
+    const workerCount = Math.max(1, Math.min(windowConcurrency, rawWindows.length));
+    await Promise.all(Array.from({ length: workerCount }, () => windowWorker()));
+    firstFailure = firstFailure || poolFailure;
+    if (srcDoc && typeof srcDoc.destroy === 'function') {
+        try { await srcDoc.destroy(); } catch { /* teardown noise */ }
     }
 
     // Merge digital + OCR pages in exact 1..N order
@@ -1468,6 +1551,7 @@ module.exports = {
     resolveBatchWindowPages,
     resolveMaxDocOcrPages,
     resolveOcrMaxPages,
+    resolveOcrWindowConcurrency,
     resolvePdfMaxBytes,
     resolvePdfHardMaxPages,
     resolveOcrTimeoutMs,

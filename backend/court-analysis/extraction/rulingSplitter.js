@@ -6,6 +6,16 @@ const HEADING_DISPOSITION_STANDALONE = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+)?(?:R\s*J\
 const HEADING_DISPOSITION_INLINE = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+)?(?:R\s*J\s*E\s*[ŠS]\s*E\s*N\s*J\s*E|P\s*R\s*E\s*S\s*U\s*D\s*A|Z\s*A\s*K\s*L\s*J\s*U\s*[ČC]\s*A\s*K)[ \t]+(?=[A-ZČĆĐŠŽ])/u;
 const REASONS = /(?:^|\n)\s*(?:#{1,6}[ \t]+)?(?:O\s*B\s*R\s*A\s*Z\s*L\s*O\s*Ž\s*E\s*N\s*J\s*E|OBRAZLOŽENJE|OBRAZLOZENJE)\s*:?\s*/i;
 
+// Wave 2 — section authority levels: [IZREKA] disposition clauses and
+// authoritative schedule/distribution table rows are 'operative'; the
+// [OBRAZLOŽENJE] reasoning, contract preambles, and party arguments are
+// 'recital'; the caption is 'header'. The tagged text format is unchanged.
+function authorityLevelForSection(type) {
+    if (type === 'izreka') return 'operative';
+    if (type === 'obrazlozenje') return 'recital';
+    return 'header';
+}
+
 function splitCroatianRuling(text) {
     const source = String(text || '').replace(LEGAL_REMEDY, '').trim();
     const obrazlozenje = source.match(REASONS);
@@ -22,21 +32,21 @@ function splitCroatianRuling(text) {
     const izreka = explicitIzreka || headingMatch;
     const sections = [];
     if (!izreka && !obrazlozenje) {
-        return { text: `[ZAGLAVLJE]\n${source}`, sections: [{ type: 'header', text: source }] };
+        return { text: `[ZAGLAVLJE]\n${source}`, sections: [{ type: 'header', authorityLevel: 'header', text: source }] };
     }
     const first = Math.min(...[izreka?.index, obrazlozenje?.index].filter(Number.isFinite));
     const header = source.slice(0, first).trim();
-    if (header) sections.push({ type: 'header', text: header });
+    if (header) sections.push({ type: 'header', authorityLevel: 'header', text: header });
     let dispositionText = '';
     if (izreka) {
         const start = izreka.index + izreka[0].length;
         const end = obrazlozenje && obrazlozenje.index > izreka.index ? obrazlozenje.index : source.length;
         dispositionText = source.slice(start, end).trim();
-        sections.push({ type: 'izreka', text: dispositionText });
+        sections.push({ type: 'izreka', authorityLevel: 'operative', text: dispositionText });
     }
     if (obrazlozenje) {
         const start = obrazlozenje.index + obrazlozenje[0].length;
-        sections.push({ type: 'obrazlozenje', text: source.slice(start).trim() });
+        sections.push({ type: 'obrazlozenje', authorityLevel: 'recital', text: source.slice(start).trim() });
     } else if (izreka && source.slice(izreka.index).trim() && !dispositionText) {
         sections[sections.length - 1].text = source.slice(izreka.index + izreka[0].length).trim();
     }
@@ -92,4 +102,4 @@ function remapPageRangesForSplit(originalText, originalPageRanges, taggedText) {
     }];
 }
 
-module.exports = { splitCroatianRuling, remapPageRangesForSplit };
+module.exports = { splitCroatianRuling, remapPageRangesForSplit, authorityLevelForSection };

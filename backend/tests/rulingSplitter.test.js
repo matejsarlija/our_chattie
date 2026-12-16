@@ -1,6 +1,6 @@
 'use strict';
 
-const { splitCroatianRuling, remapPageRangesForSplit } = require('../court-analysis/extraction/rulingSplitter');
+const { splitCroatianRuling, remapPageRangesForSplit, authorityLevelForSection } = require('../court-analysis/extraction/rulingSplitter');
 
 describe('splitCroatianRuling', () => {
     test('tags heading, disposition, reasons, and removes legal-remedy boilerplate', () => {
@@ -57,6 +57,20 @@ describe('splitCroatianRuling', () => {
         expect(split.sections[0].text).toContain('Rješenje o otvaranju stečajnog postupka');
         expect(split.sections[0].text).toContain('Zaključak o prodaji nekretnine');
         expect(split.sections[0].text).toContain('Rješenje Trgovačkog suda u Splitu broj St-2/2013-1214');
-        expect(split.sections[1]).toEqual({ type: 'izreka', text: 'I. Odbija se prigovor vjerovnika kao neosnovan.' });
+        expect(split.sections[1]).toEqual({ type: 'izreka', authorityLevel: 'operative', text: 'I. Odbija se prigovor vjerovnika kao neosnovan.' });
+    });
+
+    test('Wave 2 — sections carry authorityLevel: izreka=operative, obrazlozenje=recital, header=header', () => {
+        expect(authorityLevelForSection('izreka')).toBe('operative');
+        expect(authorityLevelForSection('obrazlozenje')).toBe('recital');
+        expect(authorityLevelForSection('header')).toBe('header');
+        const result = splitCroatianRuling('Trgovački sud u Splitu\nRJEŠENJE\nIZREKA:\nUsvaja se prijedlog.\nOBRAZLOŽENJE\nNema spornih činjenica.');
+        expect(result.sections.map((s) => [s.type, s.authorityLevel])).toEqual([
+            ['header', 'header'],
+            ['izreka', 'operative'],
+            ['obrazlozenje', 'recital'],
+        ]);
+        // tagged text format is unchanged (prompt/locks stability)
+        expect(result.text).toBe('[ZAGLAVLJE]\nTrgovački sud u Splitu\nRJEŠENJE\n\n[IZREKA]\nUsvaja se prijedlog.\n\n[OBRAZLOŽENJE]\nNema spornih činjenica.');
     });
 });

@@ -11,6 +11,7 @@ const { parseAmount, normalizeCurrency, normalizeDirection } = require('./flow')
 const { convertToEur } = require('./currencyConversion');
 const { buildCanonicalParties, ACCOUNTING_TOTAL_LABEL_RE, extractValidOib } = require('./partyRegistry');
 const { normalizePaymentRank } = require('./paymentRank');
+const { checkAmountAgainstQuote } = require('./grounding');
 
 const EXPLICIT_EUR_MARKER_RE = /(?:\beur(?:a|o|i|ima)?\b|€)/iu;
 const VALUTNA_KLAUZULA_RE = /\bvalutn\w*\s+klauzul\w*/iu;
@@ -238,6 +239,19 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             const sourceAmount = parseAmount(raw.sourceAmount) ?? sanitized.sourceAmount;
             const direction = normalizeDirection(raw.direction) || cleanString(raw.direction);
 
+            // Wave 2 — quote-to-number reinforcement at ledger level: an amount row
+            // marked grounded must still have its numeric value parseable from
+            // its own verbatim quote (100x shifts / OIB-as-amount → false).
+            let grounded = raw.grounded === true;
+            let groundingCode = cleanString(raw.groundingCode);
+            if (grounded && quote) {
+                const amountCheck = checkAmountAgainstQuote(raw);
+                if (!amountCheck.ok) {
+                    grounded = false;
+                    groundingCode = amountCheck.code;
+                }
+            }
+
             pushRow({
                 kind: 'amount',
                 docId: doc.docId,
@@ -275,7 +289,10 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 isplatniRed: sanitizeIsplatniRed(raw.isplatniRed),
                 claimRegistryNumber: cleanString(raw.claimRegistryNumber),
                 filingReference: cleanString(raw.filingReference),
-                grounded: raw.grounded === true,
+                authorityLevel: cleanString(raw.authorityLevel),
+                tableKind: cleanString(raw.tableKind),
+                grounded,
+                groundingCode,
                 sourcePages: Array.isArray(raw.sourcePages) ? [...raw.sourcePages] : [],
                 sourceChunkId: raw.sourceChunkId ?? null,
                 sourceStartIndex: cleanInt(raw.sourceStartIndex),
@@ -372,6 +389,8 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 filingReference: cleanString(raw.filingReference),
                 supersedes: cleanString(raw.supersedes),
                 grounded: raw.grounded === true,
+                authorityLevel: cleanString(raw.authorityLevel),
+                tableKind: cleanString(raw.tableKind),
                 sourcePages: Array.isArray(raw.sourcePages) ? [...raw.sourcePages] : [],
                 sourceChunkId: raw.sourceChunkId ?? null,
                 sourceStartIndex: cleanInt(raw.sourceStartIndex),
@@ -417,6 +436,8 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 },
                 filingReference: cleanString(raw.filingReference) || doc.caseNumber || null,
                 grounded: raw.grounded === true,
+                authorityLevel: cleanString(raw.authorityLevel),
+                tableKind: cleanString(raw.tableKind),
                 sourcePages: Array.isArray(raw.sourcePages) ? [...raw.sourcePages] : [],
                 sourceChunkId: raw.sourceChunkId ?? null,
                 sourceStartIndex: cleanInt(raw.sourceStartIndex),
@@ -470,6 +491,8 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 parties: { affectedParties },
                 filingReference: cleanString(raw.filingReference) || doc.caseNumber || null,
                 grounded: raw.grounded === true,
+                authorityLevel: cleanString(raw.authorityLevel),
+                tableKind: cleanString(raw.tableKind),
                 sourcePages: Array.isArray(raw.sourcePages) ? [...raw.sourcePages] : [],
                 sourceChunkId: raw.sourceChunkId ?? null,
                 sourceStartIndex: cleanInt(raw.sourceStartIndex),

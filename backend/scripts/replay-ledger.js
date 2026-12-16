@@ -406,4 +406,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = { replayRun, DEFAULT_RUN_ID };
+module.exports = { replayRun, reconstructAnalyses, DEFAULT_RUN_ID };

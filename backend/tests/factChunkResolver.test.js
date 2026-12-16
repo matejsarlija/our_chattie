@@ -81,4 +81,82 @@ describe('resolveFactRetrievalChunkIds', () => {
         expect(facts.amounts[0].sourceStartIndex).toBeNull();
         expect(facts.amounts[0].sourceEndIndex).toBeNull();
     });
+
+    describe('Wave 2 — ellipsis, NFKD, token-window, extended anchors', () => {
+        test('ellipsis-split quote ("..." and "…") resolves the ordered fragment span', () => {
+            const source = 'Prefix. Kerum d.o.o., OIB: 66124057408 prijavio je tražbinu od 10.000,00 EUR dana 12.05.2018. kraj.';
+            const chunks = [{ id: 'c1', text: source, metadata: { startIndex: 0, endIndex: source.length } }];
+            const facts = {
+                amounts: [{ quote: 'Kerum d.o.o., OIB: 66124057408 ... tražbinu od 10.000,00 EUR', grounded: true }],
+                propertyFlow: [{ quote: 'OIB: 66124057408 … 10.000,00 EUR dana', grounded: true }],
+            };
+            resolveFactRetrievalChunkIds(facts, chunks, source);
+            for (const field of ['amounts', 'propertyFlow']) {
+                const fact = facts[field][0];
+                expect(fact.sourceChunkId).toBe('c1');
+                expect(fact.sourceStartIndex).toBeLessThan(fact.sourceEndIndex);
+                expect(source.slice(fact.sourceStartIndex, fact.sourceEndIndex)).toContain('66124057408');
+            }
+        });
+
+        test('NFKD symmetric normalization matches superscript m² and typographic dash/quote in source', () => {
+            const source = 'Zemljište od 450 m² na adresi Ulica – „Velika“ 12.';
+            const chunks = [{ id: 'c1', text: source, metadata: { startIndex: 0, endIndex: source.length } }];
+            const facts = { propertyFlow: [{ quote: 'Zemljište od 450 m2 na adresi Ulica - "Velika" 12', grounded: true }] };
+            resolveFactRetrievalChunkIds(facts, chunks, source);
+            expect(facts.propertyFlow[0].sourceChunkId).toBe('c1');
+            expect(source.slice(facts.propertyFlow[0].sourceStartIndex, facts.propertyFlow[0].sourceEndIndex)).toContain('m²');
+        });
+
+        test('token-window fallback resolves a quote that passed the 80% token-overlap grounding check', () => {
+            const source = 'Uvodni dio dokumenta bez spomena. Zatim dolazi: Kerum d.o.o. prijavio tražbinu od 10.000,00 EUR dana 12.05.2018. u stečajnom postupku. Kraj.';
+            const chunks = [{ id: 'c1', text: source, metadata: { startIndex: 0, endIndex: source.length } }];
+            // one token paraphrased → 6/7 tokens overlap ≥ 0.8 → grounded by isQuoteGrounded
+            const facts = { amounts: [{ quote: 'Kerum d.o.o. uplatio tražbinu od 10.000,00 EUR dana 12.05.2018.', grounded: true }] };
+            resolveFactRetrievalChunkIds(facts, chunks, source);
+            expect(facts.amounts[0].sourceChunkId).toBe('c1');
+            const span = source.slice(facts.amounts[0].sourceStartIndex, facts.amounts[0].sourceEndIndex);
+            expect(span).toContain('Kerum d.o.o.');
+            expect(span).toContain('10.000,00');
+        });
+
+        test('propertyFlow / proceduralEvents anchors resolve (transferorOib, affectedParties, filingReference)', () => {
+            const source = 'Tekst bez spomena. Ugovor: COAST d.o.o., OIB 17660229327 ustupa Cesionaru. Predmet St-2/2013-722.';
+            const chunks = [{ id: 'c1', text: source, metadata: { startIndex: 0, endIndex: source.length } }];
+            const facts = {
+                propertyFlow: [{ quote: 'nepostojeći citat zzz', transferor: 'COAST d.o.o.', transferorOib: '17660229327', grounded: true }],
+                proceduralEvents: [{ quote: 'drugi nepostojeći citat yyy', filingReference: 'St-2/2013-722', affectedParties: [{ name: 'COAST d.o.o.', oib: '17660229327' }], grounded: true }],
+            };
+            resolveFactRetrievalChunkIds(facts, chunks, source);
+            expect(facts.propertyFlow[0].sourceChunkId).toBe('c1');
+            expect(source.slice(facts.propertyFlow[0].sourceStartIndex, facts.propertyFlow[0].sourceEndIndex)).toContain('17660229327');
+            expect(facts.proceduralEvents[0].sourceChunkId).toBe('c1');
+            expect(source.slice(facts.proceduralEvents[0].sourceStartIndex, facts.proceduralEvents[0].sourceEndIndex)).toMatch(/St-2\/2013-722|17660229327|COAST/);
+        });
+
+        test('contract invariant: grounded === true && chunks present ⇒ sourceChunkId !== null and 0 <= start < end <= chunk length', () => {
+            const source = `${'x'.repeat(1500)}Kerum d.o.o., OIB: 66124057408, tražbina 10.000,00 EUR ... uplaćeno 5.000,00${'y'.repeat(1500)}`;
+            const chunks = [
+                { id: 'c-a', text: source.slice(0, 1000), metadata: { startIndex: 0, endIndex: 1000 } },
+                { id: 'c-b', text: source.slice(900, 2000), metadata: { startIndex: 900, endIndex: 2000 } },
+                { id: 'c-c', text: source.slice(1900), metadata: { startIndex: 1900, endIndex: source.length } },
+            ];
+            const { isQuoteGrounded } = require('../court-analysis/reasoning/ledger/grounding');
+            const quotes = [
+                'Kerum d.o.o., OIB: 66124057408, tražbina 10.000,00 EUR',
+                'Kerum d.o.o., OIB: 66124057408 ... uplaćeno 5.000,00',
+                'tražbina 10.000,00 EUR ... uplaćeno 5.000,00',
+            ];
+            const facts = { amounts: quotes.map((quote) => ({ quote, grounded: isQuoteGrounded(quote, source) })) };
+            for (const fact of facts.amounts) expect(fact.grounded).toBe(true); // all pass the grounding check
+            resolveFactRetrievalChunkIds(facts, chunks, source);
+            for (const fact of facts.amounts) {
+                expect(fact.sourceChunkId).not.toBeNull();
+                const chunk = chunks.find((c) => c.id === fact.sourceChunkId);
+                expect(fact.sourceStartIndex).toBeGreaterThanOrEqual(0);
+                expect(fact.sourceEndIndex).toBeLessThanOrEqual(chunk.text.length);
+                expect(fact.sourceStartIndex).toBeLessThan(fact.sourceEndIndex);
+            }
+        });
+    });
 });

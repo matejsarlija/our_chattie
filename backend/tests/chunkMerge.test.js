@@ -4,6 +4,7 @@ const {
     findQuoteIndexInSegmentRange,
     resolveDecisionDateAcrossChunks,
     mergeAnalysisChunkResults,
+    consolidateOperativeVsRecital,
 } = require('../court-analysis/extraction/chunkMerge');
 
 describe('chunkMerge', () => {
@@ -72,5 +73,42 @@ describe('chunkMerge', () => {
             { value: { decisionDate: '2018-03-01' } },
             { value: { decisionDate: '2026-05-20' } },
         ])).toBe('2026-05-20');
+    });
+
+    test('Wave 2 — facts from IZREKA segments are tagged authorityLevel=operative, OBRAZLOŽENJE=recital', () => {
+        const segIzreka = { id: 'doc:izreka', startIndex: 0, endIndex: 500, pageNumbers: [1], sectionHint: 'IZREKA' };
+        const segObraz = { id: 'doc:obrazlozenje', startIndex: 500, endIndex: 1000, pageNumbers: [2], sectionHint: 'OBRAZLOŽENJE' };
+        const merged = mergeAnalysisChunkResults([
+            { segment: segIzreka, value: { amounts: [{ description: 'Tražbina A', amount: 100, currency: 'EUR', quote: 'Tražbina A 100 EUR' }] } },
+            { segment: segObraz, value: { amounts: [{ description: 'Tražbina A', amount: 100, currency: 'EUR', quote: 'Tražbina A 100 EUR' }] } },
+        ], 'Tražbina A 100 EUR '.repeat(60));
+        // the recital duplicate of the operative holding is consolidated away
+        expect(merged.amounts).toHaveLength(1);
+        expect(merged.amounts[0].authorityLevel).toBe('operative');
+        expect(merged.amounts[0].sourceChunkId).toBe('doc:izreka');
+    });
+
+    test('Wave 2 — consolidateOperativeVsRecital keeps the operative fact canonical with provenance, drops the recital echo', () => {
+        const facts = [
+            { description: 'Tražbina Kerum', amount: 10000, currency: 'EUR', recipientName: 'Kerum d.o.o.', authorityLevel: 'recital', sourceChunkId: 'seg-obraz', sourceStartIndex: 500, sourceEndIndex: 560 },
+            { description: 'Tražbina Kerum', amount: 10000, currency: 'EUR', recipientName: 'Kerum d.o.o.', authorityLevel: 'operative', sourceChunkId: 'seg-izreka', sourceStartIndex: 100, sourceEndIndex: 160 },
+            { description: 'Druga stavka', amount: 555, currency: 'EUR', authorityLevel: 'recital', sourceChunkId: 'seg-obraz', sourceStartIndex: 600, sourceEndIndex: 640 },
+        ];
+        const out = consolidateOperativeVsRecital(facts);
+        expect(out).toHaveLength(2);
+        const kept = out.find((f) => f.amount === 10000);
+        expect(kept.authorityLevel).toBe('operative');
+        expect(kept.sourceChunkId).toBe('seg-izreka');
+        expect(out.some((f) => f.amount === 555)).toBe(true);
+    });
+
+    test('Wave 2 — recital facts with different amounts or parties are NOT consolidated', () => {
+        const facts = [
+            { description: 'A', amount: 100, currency: 'EUR', authorityLevel: 'operative' },
+            { description: 'A', amount: 200, currency: 'EUR', authorityLevel: 'recital' },
+            { description: 'B', amount: 100, currency: 'EUR', recipientName: 'Drugi d.o.o.', authorityLevel: 'recital' },
+            { description: 'A', amount: 100, currency: 'HRK', authorityLevel: 'recital' },
+        ];
+        expect(consolidateOperativeVsRecital(facts)).toHaveLength(4);
     });
 });

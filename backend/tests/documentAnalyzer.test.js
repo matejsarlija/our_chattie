@@ -716,9 +716,13 @@ describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_c
         expect(laterDoc.pageOverlaps[0]).toMatchObject({ docId: earlierDoc.docId, pageNumber: 1, matchedPageNumber: 1 });
     });
 
-    test('propagates OCR page-cap truncation into degraded:true + ocr-page-cap reasonCode (#4)', async () => {
+    test('propagates OCR page-cap truncation into degraded:true + ocr-page-cap reasonCode (#4, explicit MAX_DOC_OCR_PAGES=60)', async () => {
         const { PDFDocument } = require('pdf-lib');
         const crypto = require('node:crypto');
+        // Wave 2: the 60p head/tail cap is explicit via MAX_DOC_OCR_PAGES
+        // (default is full-PDF OCR with no cap).
+        const prevCap = process.env.MAX_DOC_OCR_PAGES;
+        process.env.MAX_DOC_OCR_PAGES = '60';
         const pdfPath = path.join(tmpDir, 'kerum115.pdf');
         const pdfDoc = await PDFDocument.create();
         for (let i = 0; i < 115; i += 1) pdfDoc.addPage([200, 300]);
@@ -776,13 +780,19 @@ describe('documentAnalyzer Stage T0.5, checkpoints, bisection, closure & bench_c
             }),
         };
 
-        const result = await analyzeClusterDocuments({
-            files: [{ filePath: pdfPath, text: 'kerum.pdf', sourceEntryIndex: 0 }],
-            caseInfo: { participants: [] },
-            sqliteStore,
-            taskRouter: { invokeTask },
-            workerPool: mockWorkerPool,
-        });
+        let result;
+        try {
+            result = await analyzeClusterDocuments({
+                files: [{ filePath: pdfPath, text: 'kerum.pdf', sourceEntryIndex: 0 }],
+                caseInfo: { participants: [] },
+                sqliteStore,
+                taskRouter: { invokeTask },
+                workerPool: mockWorkerPool,
+            });
+        } finally {
+            if (prevCap === undefined) delete process.env.MAX_DOC_OCR_PAGES;
+            else process.env.MAX_DOC_OCR_PAGES = prevCap;
+        }
 
         const item = result.individualAnalyses[0];
         expect(item.error).toBeUndefined();

@@ -97,7 +97,7 @@ describe('Stage T ocrRouter', () => {
         expect(warm.text).toBe(result.text);
     });
 
-    test('caps 80-page scan at 60 pages (40 head + 20 tail) and records skippedPageRanges', async () => {
+    test('explicit MAX_DOC_OCR_PAGES=60 caps an 80-page scan at 40 head + 20 tail with skippedPageRanges', async () => {
         const all80 = Array.from({ length: 80 }, (_, idx) => idx + 1);
         const selection = selectOcrPages(all80, 60);
         expect(selection.truncated).toBe(true);
@@ -117,23 +117,30 @@ describe('Stage T ocrRouter', () => {
             };
         });
 
-        const result = await transcribeDocumentViaStageT({
-            preflightDoc: {
-                filePath: pdfPath,
-                fileName: 'scan80.pdf',
-                docClass: 'scanned_full',
-                pageCount: 80,
-                ocrPages: all80,
-                pageAnalyses: [],
-            },
-            sqliteStore,
-            clients: { mistralOcr },
-        });
+        const prevCap = process.env.MAX_DOC_OCR_PAGES;
+        process.env.MAX_DOC_OCR_PAGES = '60';
+        try {
+            const result = await transcribeDocumentViaStageT({
+                preflightDoc: {
+                    filePath: pdfPath,
+                    fileName: 'scan80.pdf',
+                    docClass: 'scanned_full',
+                    pageCount: 80,
+                    ocrPages: all80,
+                    pageAnalyses: [],
+                },
+                sqliteStore,
+                clients: { mistralOcr },
+            });
 
-        expect(result.pages).toBe(60);
-        expect(result.truncated).toBe(true);
-        expect(result.skippedPageRanges).toEqual([{ from: 41, to: 60 }]);
-        expect(result.reasonCode).toBe('ocr-page-cap');
+            expect(result.pages).toBe(60);
+            expect(result.truncated).toBe(true);
+            expect(result.skippedPageRanges).toEqual([{ from: 41, to: 60 }]);
+            expect(result.reasonCode).toBe('ocr-page-cap');
+        } finally {
+            if (prevCap === undefined) delete process.env.MAX_DOC_OCR_PAGES;
+            else process.env.MAX_DOC_OCR_PAGES = prevCap;
+        }
     });
 
     test('merges hybrid_mixed digital pages 1-3 with OCR pages 4-12 in exact 1..12 order', async () => {
@@ -330,10 +337,12 @@ describe('Stage T ocrRouter', () => {
         expect(geminiRaster).not.toHaveBeenCalled();
     });
 
-    test('injects an [OCR TRUNCATED] boundary marker at the head/tail gap of a >60p scan (#4)', async () => {
+    test('injects an [OCR TRUNCATED] boundary marker at the head/tail gap when MAX_DOC_OCR_PAGES caps a >60p scan (#4)', async () => {
         const all80 = Array.from({ length: 80 }, (_, idx) => idx + 1);
         const pdfPath = path.join(tmpDir, 'scan80-marker.pdf');
         fs.writeFileSync(pdfPath, await createBlankPdfBuffer(80));
+        const prevCap = process.env.MAX_DOC_OCR_PAGES;
+        process.env.MAX_DOC_OCR_PAGES = '60';
         const mistralOcr = jest.fn(async (messages) => {
             const dataUrl = messages[0].content.find((p) => p.type === 'file').file.file_data;
             const subPdf = await PDFDocument.load(Buffer.from(dataUrl.replace(/^data:application\/pdf;base64,/, ''), 'base64'));
@@ -343,18 +352,24 @@ describe('Stage T ocrRouter', () => {
             };
         });
 
-        const result = await transcribeDocumentViaStageT({
-            preflightDoc: {
-                filePath: pdfPath,
-                fileName: 'scan80-marker.pdf',
-                docClass: 'scanned_full',
-                pageCount: 80,
-                ocrPages: all80,
-                pageAnalyses: [],
-            },
-            sqliteStore,
-            clients: { mistralOcr },
-        });
+        let result;
+        try {
+            result = await transcribeDocumentViaStageT({
+                preflightDoc: {
+                    filePath: pdfPath,
+                    fileName: 'scan80-marker.pdf',
+                    docClass: 'scanned_full',
+                    pageCount: 80,
+                    ocrPages: all80,
+                    pageAnalyses: [],
+                },
+                sqliteStore,
+                clients: { mistralOcr },
+            });
+        } finally {
+            if (prevCap === undefined) delete process.env.MAX_DOC_OCR_PAGES;
+            else process.env.MAX_DOC_OCR_PAGES = prevCap;
+        }
 
         expect(result.truncated).toBe(true);
         expect(result.skippedPageRanges).toEqual([{ from: 41, to: 60 }]);
@@ -554,5 +569,139 @@ describe('Stage T ocrRouter', () => {
         expect(res2.ocrEngine).toBe('gemma-raster');
         expect(res2.text).toContain('Gemma doc2 page 1');
         expect(res2.text).toContain('Gemma doc2 page 2');
+    });
+
+    test('Wave 2 — default (no env cap) OCRs ALL pages of an 80-page scan, no truncation', async () => {
+        const all80 = Array.from({ length: 80 }, (_, idx) => idx + 1);
+        expect(selectOcrPages(all80).truncated).toBe(false);
+        expect(selectOcrPages(all80).selectedPages).toHaveLength(80);
+        expect(selectOcrPages(all80, null).selectedPages).toHaveLength(80);
+        expect(selectOcrPages(all80, Infinity).truncated).toBe(false);
+
+        const pdfPath = path.join(tmpDir, 'scan80-full.pdf');
+        fs.writeFileSync(pdfPath, await createBlankPdfBuffer(80));
+        const windowLengths = [];
+        const mistralOcr = jest.fn(async (messages) => {
+            const dataUrl = messages[0].content.find((p) => p.type === 'file').file.file_data;
+            const subPdf = await PDFDocument.load(Buffer.from(dataUrl.replace(/^data:application\/pdf;base64,/, ''), 'base64'));
+            const count = subPdf.getPageCount();
+            windowLengths.push(count);
+            const offset = windowLengths.slice(0, -1).reduce((a, b) => a + b, 0);
+            return {
+                content: Array.from({ length: count }, (_, idx) => `=== STRANICA ${idx + 1} ===\nStranica ${offset + idx + 1}`).join('\n'),
+            };
+        });
+
+        const result = await transcribeDocumentViaStageT({
+            preflightDoc: {
+                filePath: pdfPath,
+                fileName: 'scan80-full.pdf',
+                docClass: 'scanned_full',
+                pageCount: 80,
+                ocrPages: all80,
+                pageAnalyses: [],
+            },
+            sqliteStore,
+            clients: { mistralOcr },
+        });
+
+        expect(windowLengths).toEqual([15, 15, 15, 15, 15, 5]);
+        expect(result.error).toBeNull();
+        expect(result.pages).toBe(80);
+        expect(result.truncated).toBe(false);
+        expect(result.skippedPageRanges).toEqual([]);
+        expect(result.reasonCode ?? null).toBeNull();
+        expect(result.text).toContain('Stranica 80');
+        expect(result.pageRanges).toHaveLength(80);
+    });
+
+    test('Wave 2 — per-page SQLite resume: a mid-document failure keeps completed pages and resumes from the next uncached page', async () => {
+        const all45 = Array.from({ length: 45 }, (_, idx) => idx + 1);
+        const pdfPath = path.join(tmpDir, 'scan45.pdf');
+        fs.writeFileSync(pdfPath, await createBlankPdfBuffer(45));
+
+        let call = 0;
+        let okWindows = 0;
+        const sentPages = [];
+        const mistralOcr = jest.fn(async (messages) => {
+            call += 1;
+            const dataUrl = messages[0].content.find((p) => p.type === 'file').file.file_data;
+            const subPdf = await PDFDocument.load(Buffer.from(dataUrl.replace(/^data:application\/pdf;base64,/, ''), 'base64'));
+            const count = subPdf.getPageCount();
+            sentPages.push(count);
+            if (call === 3) throw new Error('transient upstream 503 on window 3');
+            okWindows += 1;
+            const offset = (okWindows - 1) * 15;
+            return {
+                content: Array.from({ length: count }, (_, idx) => `=== STRANICA ${idx + 1} ===\nStranica ${offset + idx + 1}`).join('\n'),
+            };
+        });
+
+        const preflightDoc = {
+            filePath: pdfPath,
+            fileName: 'scan45.pdf',
+            docClass: 'scanned_full',
+            pageCount: 45,
+            ocrPages: all45,
+            pageAnalyses: [],
+        };
+        const first = await transcribeDocumentViaStageT({ preflightDoc, sqliteStore, clients: { mistralOcr } });
+        expect(sentPages).toEqual([15, 15, 15]);
+        // windows 1-2 cached (30 pages), window 3 failed → partial keeps 30 pages
+        expect(first.pages).toBe(30);
+        expect(first.truncated).toBe(true);
+        expect(first.error).toBe('ocr-partial');
+
+        // Resume: only the uncached pages 31-45 are sent to OCR
+        resetOcrPageCacheForTests();
+        const second = await transcribeDocumentViaStageT({ preflightDoc, sqliteStore, clients: { mistralOcr } });
+        expect(sentPages).toEqual([15, 15, 15, 15]);
+        expect(second.pages).toBe(45);
+        expect(second.truncated).toBe(false);
+        expect(second.error).toBeNull();
+        expect(second.text).toContain('Stranica 45');
+        expect(second.pageRanges).toHaveLength(45);
+        const crypto = require('node:crypto');
+        const contentHash = crypto.createHash('sha256').update(fs.readFileSync(pdfPath)).digest('hex');
+        const stored = sqliteStore.getOcrTranscript({ contentHash });
+        expect(stored.text).toBe(second.text);
+    });
+
+    test('Wave 2 — bounded window concurrency: at most 3 windows in flight on a 90-page scan, and windows run in parallel', async () => {
+        const all90 = Array.from({ length: 90 }, (_, idx) => idx + 1);
+        const pdfPath = path.join(tmpDir, 'scan90.pdf');
+        fs.writeFileSync(pdfPath, await createBlankPdfBuffer(90));
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const mistralOcr = jest.fn(async (messages) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            const dataUrl = messages[0].content.find((p) => p.type === 'file').file.file_data;
+            const subPdf = await PDFDocument.load(Buffer.from(dataUrl.replace(/^data:application\/pdf;base64,/, ''), 'base64'));
+            const count = subPdf.getPageCount();
+            inFlight -= 1;
+            return {
+                content: Array.from({ length: count }, (_, idx) => `=== STRANICA ${idx + 1} ===\nS${idx + 1}`).join('\n'),
+            };
+        });
+
+        const result = await transcribeDocumentViaStageT({
+            preflightDoc: {
+                filePath: pdfPath,
+                fileName: 'scan90.pdf',
+                docClass: 'scanned_full',
+                pageCount: 90,
+                ocrPages: all90,
+                pageAnalyses: [],
+            },
+            sqliteStore,
+            clients: { mistralOcr },
+        });
+
+        expect(result.pages).toBe(90);
+        expect(mistralOcr).toHaveBeenCalledTimes(6);
+        expect(maxInFlight).toBeGreaterThan(1);
+        expect(maxInFlight).toBeLessThanOrEqual(3);
     });
 });
