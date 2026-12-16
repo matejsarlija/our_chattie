@@ -111,6 +111,7 @@ export default function PipelinePhases({ stages, isErrored = false, runStatus, c
       return 'pending';
     }
     if (members.some((member) => member.active)) return 'active';
+    if (phase.key === 'conclusion') return 'pending';
     if (members.every((member) => member.completed)) return 'done';
     return 'pending';
   };
@@ -232,7 +233,11 @@ export default function PipelinePhases({ stages, isErrored = false, runStatus, c
                   {String(index + 1).padStart(2, '0')} {stage?.key} · {stage?.label}
                 </span>
                 <span aria-hidden="true">
-                  {stage?.completed || (isTerminalSuccess && stage?.active) ? '✓' : stage?.active && !isRunTerminal ? '◐' : '·'}
+                  {(stage?.key === 'complete' ? isTerminalSuccess : (stage?.completed || (isTerminalSuccess && stage?.active)))
+                    ? '✓'
+                    : stage?.active && !isRunTerminal
+                      ? '◐'
+                      : '·'}
                 </span>
               </li>
             ))}

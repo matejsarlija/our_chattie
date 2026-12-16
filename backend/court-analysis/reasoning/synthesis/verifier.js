@@ -44,7 +44,35 @@ const VERIFIER_FINDINGS_PER_CALL = 8;
 const VERIFIER_REASON_MAX_CHARS = 160;
 const VERIFIER_EVIDENCE_CHAR_BUDGET = 24000;
 const VERIFIER_TOKEN_MIN_LENGTH = 3;
-const VERIFIER_CHUNK_EXCERPT_CHARS = 1600;
+const VERIFIER_CHUNK_EXCERPT_CHARS = 4000;
+const VERIFIER_SELECT_CHUNK_CAP = 3600;
+const IDENTIFIER_REF_RE = /\b[A-ZČĆŽŠĐ]{1,5}\s*-\s*\d+\/\d{2,4}(?:-\d+)?\b/gu;
+
+function extractIdentifierRefs(text) {
+    return [...new Set(String(text || '').match(IDENTIFIER_REF_RE) || [])]
+        .map((ref) => ref.replace(/\s+/g, ''));
+}
+
+function buildWindowedExcerpt(fullText, findingTerms = [], maxChars = VERIFIER_SELECT_CHUNK_CAP) {
+    const text = String(fullText || '').trim();
+    if (text.length <= maxChars) return text;
+    const lower = text.toLowerCase();
+    let bestIdx = -1;
+    for (const term of findingTerms) {
+        const needle = String(term || '').trim().toLowerCase();
+        if (needle.length < 3) continue;
+        const idx = lower.indexOf(needle);
+        if (idx !== -1) {
+            bestIdx = idx;
+            break;
+        }
+    }
+    if (bestIdx === -1) return text.slice(0, maxChars);
+    const start = Math.max(0, bestIdx - Math.floor(maxChars / 2));
+    const end = Math.min(text.length, start + maxChars);
+    const adjustedStart = Math.max(0, end - maxChars);
+    return text.slice(adjustedStart, end);
+}
 const HRK_TO_EUR_RATE = 7.53450;
 const NARRATIVE_OUTLIER_RATIO = 2.5;
 const NARRATIVE_AMOUNT_RE = /(\d[\d.\s\u00A0]*(?:,\d+)?)\s*(milijard[aeiou]?|mlrd\.?|milijun[aeiou]?|mil\.?|tisu[cć][aeiou]?|tis\.?)?\s*(EUR\b|eura?\b|HRK\b|kun[ae]?\b|kn\b|€)/giu;
@@ -110,6 +138,60 @@ function parseFindingNumberToken(raw) {
     return Number.isFinite(num) ? num : null;
 }
 
+function extractFindingDates(text) {
+    const normalizedFindingDates = normalizeCroatianDates(text);
+    const dateCandidates = [
+        ...(normalizedFindingDates.match(/\b\d{4}-\d{2}-\d{2}\b/g) || []),
+        ...((normalizedFindingDates.match(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g) || []).map((d) => {
+            const m = d.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+            return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : d;
+        })),
+    ];
+    return [...new Set(dateCandidates)];
+}
+
+function isDatePresentInText(text, isoDate) {
+    const norm = normalizeCroatianDates(text);
+    if (norm.includes(isoDate)) return true;
+    const [y, m, d] = String(isoDate || '').split('-');
+    if (!y || !m || !d) return false;
+    const hrShort = `${Number(d)}.${Number(m)}.${y}`;
+    const hrPadded = `${d}.${m}.${y}`;
+    return norm.includes(hrShort) || norm.includes(hrPadded);
+}
+
+const COURT_ATTRIBUTION_RULES = [
+    {
+        findingRe: /\b(?:vts(?:-[a-z]+)?|visok[a-zčćžšđ]*\s+trgova[cč]k[a-zčćžšđ]*)\b/iu,
+        candidateRe: /\b(?:vts|visok[a-zčćžšđ]*\s+trgova[cč]k)/iu,
+    },
+    {
+        findingRe: /\bvrhovn[a-zčćžšđ]*\s+sud[a-zčćžšđ]*\b/iu,
+        candidateRe: /\bvrhovn[a-zčćžšđ]*\s+sud/iu,
+    },
+    {
+        findingRe: /\bustavn[a-zčćžšđ]*\s+sud[a-zčćžšđ]*\b/iu,
+        candidateRe: /\bustavn[a-zčćžšđ]*\s+sud/iu,
+    },
+];
+
+function hasCompatibleCourtAttribution(findingText, candidateText) {
+    const finding = String(findingText || '');
+    const candidate = String(candidateText || '');
+    for (const rule of COURT_ATTRIBUTION_RULES) {
+        if (rule.findingRe.test(finding) && !rule.candidateRe.test(candidate)) {
+            return false;
+        }
+    }
+    if (/\bpovrv\s*-\s*\d+\/\d+/iu.test(finding)
+        && /\b(?:vts(?:-[a-z]+)?|visok[a-zčćžšđ]*\s+trgova[cč]k[a-zčćžšđ]*)\b/iu.test(finding)) {
+        if (!/(?:vts|visok[a-zčćžšđ]*\s+trgova[cč]k)[^.\n]{0,40}povrv\s*-\s*\d+\/\d+/iu.test(candidate)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function verifyAgainstCitedChunks(finding, text, findingTokens, resolvedChunksById) {
     if (!resolvedChunksById || resolvedChunksById.size === 0) return null;
     const citations = Array.isArray(finding?.citations) ? finding.citations : [];
@@ -118,27 +200,14 @@ function verifyAgainstCitedChunks(finding, text, findingTokens, resolvedChunksBy
         .filter(Boolean);
     if (chunks.length === 0) return null;
 
-    const normalizedFindingDates = normalizeCroatianDates(text);
     const findingOibs = [...new Set(text.match(/\b\d{11}\b/g) || [])];
-    const textWithoutDatesOrOibs = normalizedFindingDates
-        .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
-        .replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ' ')
-        .replace(/\b\d{11}\b/g, ' ');
-    const rawNumMatches = textWithoutDatesOrOibs.match(/\b\d{1,3}(?:[.\s]\d{3})+(?:,\d{1,2})?\b|\b\d+(?:,\d{1,2}|\.\d{1,2})\b|\b\d{4,}\b/g) || [];
-    const findingNumbers = [...new Set(rawNumMatches.map(parseFindingNumberToken).filter((n) => n !== null && n > 0))];
-
-    const dateCandidates = [
-        ...(normalizedFindingDates.match(/\b\d{4}-\d{2}-\d{2}\b/g) || []),
-        ...((normalizedFindingDates.match(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g) || []).map((d) => {
-            const m = d.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-            return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : d;
-        })),
-    ];
-    const findingDates = [...new Set(dateCandidates)];
+    const findingRefs = extractIdentifierRefs(text);
+    const findingNumbers = extractFindingNumbers(text);
+    const findingDates = extractFindingDates(text);
 
     for (const chunk of chunks) {
-        const excerpt = chunk.excerpt || String(chunk.text || '').slice(0, VERIFIER_CHUNK_EXCERPT_CHARS);
-        const chunkNormDates = normalizeCroatianDates(excerpt);
+        const excerpt = String(chunk.fullText || chunk.text || chunk.excerpt || '');
+        const compactExcerpt = excerpt.replace(/\s+/g, '').toLowerCase();
         const chunkTokens = matchTokens(excerpt);
         let overlapCount = 0;
         for (const token of findingTokens) {
@@ -146,17 +215,15 @@ function verifyAgainstCitedChunks(finding, text, findingTokens, resolvedChunksBy
         }
         if (overlapCount < 2) continue;
 
+        if (!hasCompatibleCourtAttribution(text, excerpt)) continue;
+
+        const allRefsMatch = findingRefs.every((ref) => compactExcerpt.includes(ref.toLowerCase()));
+        if (!allRefsMatch) continue;
+
         const allOibsMatch = findingOibs.every((oib) => excerpt.includes(oib));
         if (!allOibsMatch) continue;
 
-        const allDatesMatch = findingDates.every((isoDate) => {
-            if (chunkNormDates.includes(isoDate)) return true;
-            const [y, m, d] = isoDate.split('-');
-            if (!y || !m || !d) return false;
-            const hrShort = `${Number(d)}.${Number(m)}.${y}`;
-            const hrPadded = `${d}.${m}.${y}`;
-            return chunkNormDates.includes(hrShort) || chunkNormDates.includes(hrPadded);
-        });
+        const allDatesMatch = findingDates.every((isoDate) => isDatePresentInText(excerpt, isoDate));
         if (!allDatesMatch) continue;
 
         const allNumbersMatch = findingNumbers.every((num) => (
@@ -165,6 +232,7 @@ function verifyAgainstCitedChunks(finding, text, findingTokens, resolvedChunksBy
         if (!allNumbersMatch) continue;
 
         const hasConcreteAnchor = findingOibs.length > 0
+            || findingRefs.length > 0
             || findingDates.length > 0
             || findingNumbers.length > 0
             || overlapCount >= 4;
@@ -182,6 +250,7 @@ const DIGEST_SUPPORT_RATIO = 0.5;
 
 function extractFindingNumbers(text) {
     const textWithoutDatesOrOibs = normalizeCroatianDates(String(text || ''))
+        .replace(IDENTIFIER_REF_RE, ' ')
         .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
         .replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ' ')
         .replace(/\b\d{11}\b/g, ' ');
@@ -283,12 +352,39 @@ function tryDeterministicVerify(finding, evidencePackage, resolvedChunksById = n
     const ledger = Array.isArray(evidencePackage?.factLedger) ? evidencePackage.factLedger : [];
     const flows = Array.isArray(evidencePackage?.flows?.entries) ? evidencePackage.flows.entries : [];
     const candidates = [...ledger, ...flows].filter((row) => row && row.grounded === true);
+    const findingRefs = extractIdentifierRefs(text);
+    const findingDates = extractFindingDates(text);
+    const findingNums = extractFindingNumbers(text);
+    const normalizedFindingDates = normalizeCroatianDates(text);
 
     for (const row of candidates) {
+        const rowText = [row.quote, row.description].filter(Boolean).join(' ');
+        const rowCompact = rowText.replace(/\s+/g, '').toLowerCase();
+        const rowRefs = new Set(
+            [row.filingReference, ...(Array.isArray(row.references) ? row.references : [])]
+                .filter(Boolean)
+                .map((r) => String(r).replace(/\s+/g, '').toLowerCase()),
+        );
+        const allRefsMatched = findingRefs.every((ref) => {
+            const lowerRef = ref.toLowerCase();
+            return rowRefs.has(lowerRef) || rowCompact.includes(lowerRef);
+        });
+        if (!allRefsMatched) continue;
+        if (!hasCompatibleCourtAttribution(text, rowText)) continue;
+
         const val = Number.isFinite(row.valueEur) ? row.valueEur : row.value;
         const sourceVal = Number.isFinite(row.sourceAmount) ? row.sourceAmount : null;
         const valMatches = (Number.isFinite(val) && val > 0 && normalizeNumString(val).some((s) => text.includes(s)))
             || (Number.isFinite(sourceVal) && sourceVal > 0 && normalizeNumString(sourceVal).some((s) => text.includes(s)));
+        const allNumsMatched = findingNums.length === 0 || findingNums.every((n) => (
+            (Number.isFinite(val) && Math.abs(val - n) < 0.01)
+            || (Number.isFinite(sourceVal) && Math.abs(sourceVal - n) < 0.01)
+            || normalizeNumString(n).some((s) => rowText.includes(s))
+        ));
+        const allDatesMatched = findingDates.length === 0 || findingDates.every((isoDate) => (
+            (typeof row.date === 'string' && normalizeCroatianDates(row.date).includes(isoDate))
+            || isDatePresentInText(rowText, isoDate)
+        ));
 
         const rowDocId = row.docId || row.doc?.docId || row.sourceId || null;
         const docCited = rowDocId && citedDocIds.has(String(rowDocId).trim().toLowerCase());
@@ -298,22 +394,21 @@ function tryDeterministicVerify(finding, evidencePackage, resolvedChunksById = n
         const partyTokens = party ? [...matchTokens(party)] : [];
         const partyMatches = partyTokens.length > 0 && partyTokens.some((t) => normFinding.includes(t));
 
-        if (valMatches && (oibMatches || partyMatches || docCited || (!oib && !party))) {
+        if (valMatches && allNumsMatched && allDatesMatched && (oibMatches || partyMatches || docCited || (!oib && !party))) {
             return {
                 verificationStatus: 'verified_deterministic',
                 verificationNote: 'Potvrđeno determinističkom provjerom izravno iz potvrđenog zapisa.',
             };
         }
 
-        // Grounded date/party/procedural single-fact match
-        const normalizedFindingDates = normalizeCroatianDates(text);
+        // Grounded date/party/procedural single-fact match (only when no unverified numeric figures are asserted)
         const dateMatches = typeof row.date === 'string'
             && row.date.length >= 8
             && normalizedFindingDates.includes(normalizeCroatianDates(row.date));
         const refMatches = typeof row.filingReference === 'string' && row.filingReference.length >= 4 && normFinding.includes(row.filingReference.toLowerCase());
         const descTokens = [...matchTokens(row.description || '')];
         const descOverlap = descTokens.filter((t) => findingTokens.has(t)).length;
-        if ((dateMatches || refMatches) && (partyMatches || oibMatches || docCited) && descOverlap >= 2) {
+        if (findingNums.length === 0 && (dateMatches || refMatches) && allDatesMatched && (partyMatches || oibMatches || docCited) && descOverlap >= 2) {
             return {
                 verificationStatus: 'verified_deterministic',
                 verificationNote: 'Potvrđeno determinističkom provjerom izravno iz potvrđenog zapisa.',
@@ -417,6 +512,15 @@ function selectEvidenceForBatch(pool, findings, budget = VERIFIER_EVIDENCE_CHAR_
             seen.add(citation.text);
         }
     };
+    const batchTerms = [];
+    for (const finding of findings) {
+        for (const ref of extractIdentifierRefs(finding?.text)) batchTerms.push(ref);
+        const nums = String(finding?.text || '').match(/\b\d{1,3}(?:[.\s]\d{3})+(?:,\d{1,2})?\b/g) || [];
+        for (const n of nums) batchTerms.push(n);
+        for (const token of matchTokens(finding?.text)) {
+            if (token.length >= 5) batchTerms.push(token);
+        }
+    }
     for (const finding of findings) {
         for (const citation of finding?.citations || []) {
             if (!citation || typeof citation !== 'object') continue;
@@ -427,9 +531,15 @@ function selectEvidenceForBatch(pool, findings, budget = VERIFIER_EVIDENCE_CHAR_
             if (resolvedChunk) {
                 const fileName = resolvedChunk.fileName || citation.fileName || null;
                 const label = fileName ? `${chunkId} | ${fileName}` : chunkId;
+                const baseText = resolvedChunk.fullText || resolvedChunk.text || resolvedChunk.excerpt || '';
+                let excerpt = buildWindowedExcerpt(baseText, batchTerms, VERIFIER_SELECT_CHUNK_CAP);
+                const citationText = String(citation.text || '').trim();
+                if (citationText && !excerpt.includes(citationText)) {
+                    excerpt = `${excerpt}\n[Citirani isječak] ${citationText}`;
+                }
                 pushCitation({
-                    line: `[Citation ${label}] ${resolvedChunk.excerpt}`,
-                    text: resolvedChunk.excerpt,
+                    line: `[Citation ${label}] ${excerpt}`,
+                    text: excerpt,
                 });
                 continue;
             }
@@ -439,6 +549,27 @@ function selectEvidenceForBatch(pool, findings, budget = VERIFIER_EVIDENCE_CHAR_
                 line: `[Citation ${citation.source || citation.sourceId || citation.docId || ''}] ${text}`,
                 text,
             });
+        }
+        const findingRefs = extractIdentifierRefs(finding?.text);
+        if (findingRefs.length > 0 && resolvedChunksById) {
+            const docIds = new Set(
+                (finding.citations || [])
+                    .map((c) => (c?.chunkId && resolvedChunksById.get(c.chunkId.trim())?.docId) || c?.docId)
+                    .filter(Boolean),
+            );
+            for (const [sibId, sibChunk] of resolvedChunksById.entries()) {
+                if (!sibChunk?.docId || !docIds.has(sibChunk.docId)) continue;
+                const sibText = sibChunk.fullText || sibChunk.text || sibChunk.excerpt || '';
+                const sibCompact = sibText.replace(/\s+/g, '');
+                if (findingRefs.some((ref) => sibCompact.includes(ref))) {
+                    const label = sibChunk.fileName ? `${sibId} | ${sibChunk.fileName}` : sibId;
+                    const excerpt = buildWindowedExcerpt(sibText, findingRefs, VERIFIER_SELECT_CHUNK_CAP);
+                    pushCitation({
+                        line: `[Citation ${label}] ${excerpt}`,
+                        text: excerpt,
+                    });
+                }
+            }
         }
     }
 
@@ -641,11 +772,48 @@ async function verifyReport(report, evidencePackage, options = {}) {
                     if (chunk && typeof chunk.text === 'string' && chunk.text.trim()) {
                         resolvedChunksById.set(chunkId, {
                             ...chunk,
+                            fullText: chunk.text.trim(),
                             excerpt: chunk.text.trim().slice(0, VERIFIER_CHUNK_EXCERPT_CHARS),
                         });
                     }
                 } catch {
                     // Non-fatal chunk lookup
+                }
+            }
+        }
+    }
+
+    // Look up sibling chunks of the same docId when a finding cites identifier refs missing from the primary chunk
+    if (options.sqliteStore && options.runId) {
+        const fetchedDocIds = new Set();
+        for (const finding of allFindings) {
+            const refs = extractIdentifierRefs(finding?.text);
+            if (refs.length === 0) continue;
+            for (const citation of Array.isArray(finding?.citations) ? finding.citations : []) {
+                const chunkId = typeof citation?.chunkId === 'string' ? citation.chunkId.trim() : null;
+                const primary = chunkId ? resolvedChunksById.get(chunkId) : null;
+                const docId = primary?.docId || citation?.docId || null;
+                if (!docId || fetchedDocIds.has(docId)) continue;
+                const primaryCompact = String(primary?.fullText || primary?.text || '').replace(/\s+/g, '');
+                if (primary && refs.every((ref) => primaryCompact.includes(ref))) continue;
+                fetchedDocIds.add(docId);
+                try {
+                    const sibResult = typeof options.sqliteStore.getRunChunksByDoc === 'function'
+                        ? { chunks: options.sqliteStore.getRunChunksByDoc({ runId: options.runId, docId }) }
+                        : (typeof options.sqliteStore.searchRunChunks === 'function'
+                            ? options.sqliteStore.searchRunChunks({ runId: options.runId, query: '', docId, limit: 20, includeText: true })
+                            : null);
+                    for (const sib of sibResult?.chunks || []) {
+                        if (!sib?.chunkId || resolvedChunksById.has(sib.chunkId)) continue;
+                        if (typeof sib.text !== 'string' || !sib.text.trim()) continue;
+                        resolvedChunksById.set(sib.chunkId, {
+                            ...sib,
+                            fullText: sib.text.trim(),
+                            excerpt: sib.text.trim().slice(0, VERIFIER_CHUNK_EXCERPT_CHARS),
+                        });
+                    }
+                } catch {
+                    // Non-fatal sibling chunk lookup
                 }
             }
         }
@@ -814,6 +982,7 @@ async function verifyReport(report, evidencePackage, options = {}) {
     }
 
     const verifiedByPosition = new Map();
+    const contradictedWarnings = [];
     verifiableEntries.forEach(({ finding }, index) => {
         if (failedPositions.has(index)) {
             verifiedByPosition.set(index, {
@@ -859,6 +1028,11 @@ async function verifyReport(report, evidencePackage, options = {}) {
                 reason: result.reason,
                 source: 'verification',
                 kind: 'verification',
+            });
+            contradictedWarnings.push({
+                type: 'contradicted_finding',
+                severity: 'high',
+                message: `Proturječnost u nalazu: ${String(finding.text || '').slice(0, 140)}${result.reason ? ` (${result.reason})` : ''}`,
             });
             verifiedByPosition.set(index, {
                 ...finding,
@@ -908,7 +1082,8 @@ async function verifyReport(report, evidencePackage, options = {}) {
     }
 
     const totalAttempted = verifiableEntries.length + deterministicByOriginalIndex.size;
-    for (const warning of sanity.warnings) {
+    const narrativeWarnings = [...sanity.warnings, ...contradictedWarnings];
+    for (const warning of narrativeWarnings) {
         if (!openQuestions.includes(warning.message)) {
             openQuestions.push(warning.message);
         }
@@ -927,7 +1102,7 @@ async function verifyReport(report, evidencePackage, options = {}) {
                 verifiedCount: totalAttempted - failedCount,
                 deterministicVerifiedCount: deterministicByOriginalIndex.size,
                 failedCount,
-                narrativeWarnings: sanity.warnings,
+                narrativeWarnings,
                 durationMs: Date.now() - verifyStartedAt,
             },
         },

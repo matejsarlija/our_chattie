@@ -221,7 +221,7 @@ function isMixedCurrencyHrkEurRepresentation(groupEntries, values) {
     });
     if (!corroborated) {
         const rawAmounts = groupEntries
-            .map((e) => Number(e?.amount))
+            .map((e) => Number(e?.value ?? e?.sourceAmount ?? e?.amount))
             .filter((n) => Number.isFinite(n) && n > 0);
         if (
             rawCurrencies.has('EUR')
@@ -241,7 +241,7 @@ function isMixedCurrencyHrkEurRepresentation(groupEntries, values) {
         const eff = effectiveFlowValue(entry);
         if (!Number.isFinite(eff) || eff <= 0) return true;
         if (Math.abs(eff - targetEur) / Math.max(eff, targetEur) <= DIVERGENCE_RATIO_THRESHOLD - 1 + HRK_EUR_PAIR_TOL) return true;
-        const raw = Number(entry?.amount);
+        const raw = Number(entry?.value ?? entry?.sourceAmount ?? entry?.amount);
         return entry?.currency === 'HRK' && Number.isFinite(raw) && Math.abs(raw - targetEur) / Math.max(raw, targetEur) <= HRK_EUR_PAIR_TOL;
     });
 }

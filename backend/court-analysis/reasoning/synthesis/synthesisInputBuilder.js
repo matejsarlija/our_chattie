@@ -311,8 +311,18 @@ function applyBudgetTiers(claims, retrieval) {
     return sized;
 }
 
-function buildSynthesisInput(clusterEvidencePackage, retrieval) {
-    const normalizedEvidence = normalizeReasoningEvidence(clusterEvidencePackage);
+function buildSynthesisInput(clusterEvidencePackage, retrieval, options = {}) {
+    const skipLegacyClaims = Boolean(options.skipLegacyClaims || retrieval?.metrics?.skippedForCloyster);
+    const normalizedEvidence = skipLegacyClaims
+        ? {
+            caseNumber: clusterEvidencePackage?.primaryCaseNumber || clusterEvidencePackage?.clusterId || null,
+            query: clusterEvidencePackage?.query || null,
+            coverage: clusterEvidencePackage?.coverage || null,
+            reconciliation: clusterEvidencePackage?.reconciliation || null,
+            canonicalParties: clusterEvidencePackage?.canonicalParties || [],
+            meta: clusterEvidencePackage?.meta || {},
+        }
+        : normalizeReasoningEvidence(clusterEvidencePackage);
     const computedDigest = buildCreditorDigest(clusterEvidencePackage);
     const creditorDigest = hasCreditorDigestData(computedDigest)
         ? computedDigest
@@ -320,6 +330,22 @@ function buildSynthesisInput(clusterEvidencePackage, retrieval) {
             ? clusterEvidencePackage.creditorDigest
             : computedDigest);
     const proceduralOutcomes = buildProceduralOutcomesDigest(clusterEvidencePackage);
+
+    if (skipLegacyClaims) {
+        return {
+            ...(normalizedEvidence || {}),
+            timeline: [],
+            claims: [],
+            creditorDigest,
+            proceduralOutcomes,
+            meta: {
+                ...(normalizedEvidence?.meta || {}),
+                creditorDigest,
+                proceduralOutcomes,
+                retrieval,
+            },
+        };
+    }
 
     // Drop mechanical document-* inventory items before merging
     const baseClaims = (normalizedEvidence?.claims || []).filter((c) => !String(c?.id || '').startsWith('document-'));

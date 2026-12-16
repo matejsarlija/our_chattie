@@ -56,7 +56,7 @@ function countsMap(rows, keyField = 'key') {
     return out;
 }
 
-function collectDiagnostics(db, runId, { coverageData, report, evidencePackage }) {
+function collectDiagnostics(db, runId, { coverageData, report, evidencePackage, result }) {
     const hasRunDocs = tableExists(db, 'run_documents');
     const hasEdges = tableExists(db, 'document_edges');
     const hasFactParties = tableExists(db, 'run_fact_parties');
@@ -97,6 +97,7 @@ function collectDiagnostics(db, runId, { coverageData, report, evidencePackage }
             JOIN run_documents d ON d.run_id = c.run_id AND d.doc_id = c.doc_id
             WHERE c.run_id = ?
               AND json_extract(d.snapshot_json, '$.docLane') = 'court_ruling'
+              AND LOWER(COALESCE(json_extract(d.snapshot_json, '$.fileName'), c.file_name, '')) NOT LIKE '%.docx'
               AND (c.page_numbers_json IS NULL OR c.page_numbers_json = '[]' OR c.page_numbers_json = '')
         `).get(runId)?.count || 0)
         : 0;
@@ -125,6 +126,11 @@ function collectDiagnostics(db, runId, { coverageData, report, evidencePackage }
         SELECT COUNT(*) AS count
         FROM run_facts
         WHERE run_id = ? AND source_chunk_id IS NULL
+    `).get(runId)?.count || 0;
+    const groundedNullChunkFacts = db.prepare(`
+        SELECT COUNT(*) AS count
+        FROM run_facts
+        WHERE run_id = ? AND source_chunk_id IS NULL AND grounded = 1
     `).get(runId)?.count || 0;
 
     // 3. Grounding by kind
@@ -287,6 +293,34 @@ function collectDiagnostics(db, runId, { coverageData, report, evidencePackage }
     const severityOrder = { high: 0, medium: 1, info: 2 };
     anomalies.sort((a, b) => (severityOrder[a.severity] ?? 9) - (severityOrder[b.severity] ?? 9) || (b.count - a.count));
 
+    const creditorDigest = result?.creditorDigest || evidencePackage?.creditorDigest || report?.creditorDigest || null;
+    const topCreditors = Array.isArray(creditorDigest?.topCreditors) ? creditorDigest.topCreditors : [];
+    const maxSingleCreditorEur = topCreditors.length > 0
+        ? Math.max(...topCreditors.map((c) => (Number.isFinite(Number(c?.totalEur)) ? Number(c.totalEur) : 0)))
+        : null;
+    const byIsplatniRed = Array.isArray(creditorDigest?.byIsplatniRed) ? creditorDigest.byIsplatniRed : [];
+    const totalByRedEur = byIsplatniRed.reduce((sum, row) => sum + (Number.isFinite(Number(row?.totalEur)) ? Number(row.totalEur) : 0), 0);
+    const neklasificiranoEur = byIsplatniRed
+        .filter((row) => String(row?.isplatniRed || '').trim().toLowerCase() === 'neklasificirano')
+        .reduce((sum, row) => sum + (Number.isFinite(Number(row?.totalEur)) ? Number(row.totalEur) : 0), 0);
+    const neklasificiranoSharePct = totalByRedEur > 0
+        ? Number(((neklasificiranoEur / totalByRedEur) * 100).toFixed(2))
+        : null;
+    const cessionChainsCount = Array.isArray(creditorDigest?.cessionChains) ? creditorDigest.cessionChains.length : 0;
+
+    const repairTraceStats = tableExists(db, 'llm_traces')
+        ? db.prepare(`
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN finish_reason = 'length' THEN 1 ELSE 0 END) AS lengthCapped
+            FROM llm_traces
+            WHERE run_id = ? AND task_type IN ('FieldRepair', 'FullRepair')
+        `).get(runId)
+        : { total: 0, lengthCapped: 0 };
+    const repairTotal = repairTraceStats?.total || 0;
+    const repairLengthCapRate = repairTotal > 0
+        ? Number(((repairTraceStats.lengthCapped || 0) / repairTotal).toFixed(4))
+        : null;
+
     return {
         laneBreakdown: {
             documentsByLane,
@@ -300,6 +334,14 @@ function collectDiagnostics(db, runId, { coverageData, report, evidencePackage }
             docsWithZeroChunks,
             orphanCrossDocFacts,
             nullChunkIdFacts,
+            groundedNullChunkFacts,
+        },
+        ledgerHealth: {
+            maxSingleCreditorEur,
+            neklasificiranoSharePct,
+            cessionChainsCount,
+            repairLengthCapRate,
+            groundedNullChunkFacts,
         },
         groundingByKind,
         graphHealth: {
@@ -382,7 +424,7 @@ function inspectRun({ runId, latest, dbPath }) {
             reason: conflict?.reason || null,
         }));
 
-        const diagnostics = collectDiagnostics(db, run.id, { coverageData, report, evidencePackage });
+        const diagnostics = collectDiagnostics(db, run.id, { coverageData, report, evidencePackage, result });
 
         return {
             run: {

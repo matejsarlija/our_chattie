@@ -96,7 +96,10 @@ const TASK_ROUTES = Object.freeze({
         fallbackModel: MUSE_EMBER_REPAIR_MODEL,
         temperature: 0,
         maxTokens: 2048,
+        fallbackMaxTokens: 3584,
+        fallbackReasoning: { max_tokens: 1536, exclude: true },
         responseFormat: { type: 'json_object' },
+        reasoning: { max_tokens: 1536, exclude: true },
         provider: Z_AI_PROVIDER_PREF,
         fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
     }),
@@ -111,17 +114,22 @@ const TASK_ROUTES = Object.freeze({
     }),
     VerifyFindings: Object.freeze({
         model: MUSE_EMBER_REPAIR_MODEL,
-        fallbackModel: null,
+        fallbackModel: GEMINI_FLASH_MODEL,
         temperature: 0.1,
-        maxTokens: 8192,
+        maxTokens: 12288,
+        fallbackMaxTokens: 8192,
+        reasoning: { max_tokens: 2048, exclude: true },
+        fallbackReasoning: null,
         responseFormat: { type: 'json_object' },
         provider: MUSE_EMBER_PROVIDER_PREF,
+        fallbackProvider: GEMINI_PROVIDER_PREF,
     }),
     SynthesizeCase: Object.freeze({
         model: MUSE_EMBER_REPAIR_MODEL,
         fallbackModel: null,
         temperature: 0.2,
         maxTokens: 24576,
+        reasoning: { max_tokens: 3072, exclude: true },
         responseFormat: { type: 'json_object' },
         provider: MUSE_EMBER_PROVIDER_PREF,
     }),
@@ -129,16 +137,21 @@ const TASK_ROUTES = Object.freeze({
         model: MUSE_EMBER_REPAIR_MODEL,
         fallbackModel: null,
         temperature: 0.2,
-        maxTokens: 16384,
+        maxTokens: 20480,
+        reasoning: { max_tokens: 3072, exclude: true },
         provider: MUSE_EMBER_PROVIDER_PREF,
     }),
     VerifyReport: Object.freeze({
         model: MUSE_EMBER_REPAIR_MODEL,
-        fallbackModel: null,
+        fallbackModel: GEMINI_FLASH_MODEL,
         temperature: 0.1,
-        maxTokens: 8192,
+        maxTokens: 12288,
+        fallbackMaxTokens: 8192,
+        reasoning: { max_tokens: 2048, exclude: true },
+        fallbackReasoning: null,
         responseFormat: { type: 'json_object' },
         provider: MUSE_EMBER_PROVIDER_PREF,
+        fallbackProvider: GEMINI_PROVIDER_PREF,
     }),
     ClassifyRelevance: Object.freeze({
         model: GEMMA_RASTER_MODEL,
@@ -159,22 +172,26 @@ const TASK_ROUTES = Object.freeze({
         fallbackProvider: GEMINI_PROVIDER_PREF,
     }),
     FieldRepair: Object.freeze({
-        model: MUSE_EMBER_REPAIR_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        model: GEMINI_FLASH_MODEL,
+        fallbackModel: MUSE_EMBER_REPAIR_MODEL,
         temperature: 0,
         maxTokens: 4096,
+        fallbackMaxTokens: 6144,
+        fallbackReasoning: { max_tokens: 1024, exclude: true },
         responseFormat: { type: 'json_object' },
-        provider: MUSE_EMBER_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
+        provider: GEMINI_PROVIDER_PREF,
+        fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
     }),
     FullRepair: Object.freeze({
-        model: MUSE_EMBER_REPAIR_MODEL,
-        fallbackModel: GEMINI_FLASH_MODEL,
+        model: GEMINI_FLASH_MODEL,
+        fallbackModel: MUSE_EMBER_REPAIR_MODEL,
         temperature: 0,
         maxTokens: 8192,
+        fallbackMaxTokens: 12288,
+        fallbackReasoning: { max_tokens: 1536, exclude: true },
         responseFormat: { type: 'json_object' },
-        provider: MUSE_EMBER_PROVIDER_PREF,
-        fallbackProvider: GEMINI_PROVIDER_PREF,
+        provider: GEMINI_PROVIDER_PREF,
+        fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
     }),
 });
 
@@ -245,9 +262,21 @@ function createTaskRouter({
         }
         let model = overrides.model || route.model;
         let provider = overrides.provider || route.provider;
+        let maxTokens = overrides.maxTokens ?? route.maxTokens;
+        let reasoning = overrides.reasoning !== undefined ? overrides.reasoning : route.reasoning;
         if (model === Z_AI_PRIMARY_MODEL && isZAiCircuitOpen() && route.fallbackModel) {
             model = route.fallbackModel;
             provider = route.fallbackProvider || GEMINI_PROVIDER_PREF;
+            if (overrides.maxTokens === undefined && route.fallbackMaxTokens !== undefined) {
+                maxTokens = route.fallbackMaxTokens;
+            }
+            if (overrides.reasoning === undefined) {
+                if (route.fallbackReasoning !== undefined) {
+                    reasoning = route.fallbackReasoning;
+                } else if (model.startsWith('meta/')) {
+                    reasoning = { max_tokens: 1536, exclude: true };
+                }
+            }
         }
         const plugins = overrides.plugins !== undefined ? overrides.plugins : route.plugins;
         const poolKey = overrides.poolKey || poolKeyForModel(model, plugins);
@@ -256,10 +285,12 @@ function createTaskRouter({
             model,
             fallbackModel: overrides.fallbackModel !== undefined ? overrides.fallbackModel : route.fallbackModel,
             fallbackProvider: route.fallbackProvider || GEMINI_PROVIDER_PREF,
+            fallbackMaxTokens: overrides.fallbackMaxTokens ?? route.fallbackMaxTokens ?? null,
+            fallbackReasoning: overrides.fallbackReasoning !== undefined ? overrides.fallbackReasoning : route.fallbackReasoning,
             temperature: overrides.temperature ?? route.temperature,
-            maxTokens: overrides.maxTokens ?? route.maxTokens,
+            maxTokens,
             responseFormat: overrides.responseFormat !== undefined ? overrides.responseFormat : route.responseFormat,
-            reasoning: overrides.reasoning !== undefined ? overrides.reasoning : route.reasoning,
+            reasoning,
             provider,
             plugins,
             tools: overrides.tools !== undefined ? overrides.tools : route.tools,
@@ -294,6 +325,8 @@ function createTaskRouter({
         config,
         model,
         provider,
+        maxTokens = config.maxTokens,
+        reasoning = config.reasoning,
         input,
         ignoredProviders,
         docHash,
@@ -313,9 +346,9 @@ function createTaskRouter({
             const client = clientFactory({
                 model,
                 temperature: config.temperature,
-                maxTokens: config.maxTokens,
+                maxTokens,
                 responseFormat: config.responseFormat,
-                reasoning: config.reasoning,
+                reasoning: reasoning ?? undefined,
                 provider: activeProvider,
                 plugins: config.plugins,
                 tools: config.tools,
@@ -376,10 +409,12 @@ function createTaskRouter({
         } = options;
 
         try {
-            return await invokeSingleModel({
+            const response = await invokeSingleModel({
                 config,
                 model: config.model,
                 provider: config.provider,
+                maxTokens: config.maxTokens,
+                reasoning: config.reasoning,
                 input,
                 ignoredProviders,
                 docHash,
@@ -390,6 +425,17 @@ function createTaskRouter({
                 signal,
                 retryOptions,
             });
+            const finishReason = response?.response_metadata?.finish_reason ?? null;
+            const hasContent = typeof response?.content === 'string'
+                ? response.content.trim().length > 0
+                : Boolean(response?.content);
+            const hasToolCalls = Array.isArray(response?.tool_calls) && response.tool_calls.length > 0;
+            if (finishReason === 'length' && !hasContent && !hasToolCalls) {
+                const emptyCapErr = new Error(`${taskType} primary ${config.model} hit length cap with empty content`);
+                emptyCapErr.code = 'ERR_EMPTY_LENGTH_CAP';
+                throw emptyCapErr;
+            }
+            return response;
         } catch (err) {
             if (signal?.aborted || isCreditExhaustedError(err)) {
                 throw err;
@@ -400,10 +446,18 @@ function createTaskRouter({
                 logger.agent.warn(
                     `[TaskRouter] ${taskType} primary ${config.model} failed (${err.message}); falling back to ${config.fallbackModel}.`,
                 );
+                const fallbackMaxTokens = config.fallbackMaxTokens ?? config.maxTokens;
+                const fallbackReasoning = config.fallbackReasoning !== undefined
+                    ? config.fallbackReasoning
+                    : (String(config.fallbackModel || '').startsWith('meta/')
+                        ? (config.reasoning || { max_tokens: 1536, exclude: true })
+                        : config.reasoning);
                 return invokeSingleModel({
                     config,
                     model: config.fallbackModel,
                     provider: config.fallbackProvider,
+                    maxTokens: fallbackMaxTokens,
+                    reasoning: fallbackReasoning,
                     input,
                     ignoredProviders,
                     docHash,

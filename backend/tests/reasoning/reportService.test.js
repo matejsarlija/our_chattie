@@ -104,7 +104,11 @@ describe('reasoning reportService', () => {
             })
         ]));
         expect(onStage).toHaveBeenCalledWith(expect.objectContaining({ step: 'verifying' }));
-        expect(mockVerifyReport).toHaveBeenCalledWith(synthesizedReport, synthesisEvidence, expect.any(Object));
+        expect(mockVerifyReport).toHaveBeenCalledWith(
+            synthesizedReport,
+            expect.objectContaining(synthesisEvidence),
+            expect.any(Object),
+        );
     });
 
     test('M-09: finding citations link back to the retrieval query that surfaced them', async () => {

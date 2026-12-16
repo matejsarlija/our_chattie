@@ -41,7 +41,7 @@ async function generateClusterReport(clusterEvidencePackage, options = {}) {
         sourceTypes: retrieval?.metrics?.sourceTypeCounts || null,
     });
 
-    const reasoningEvidence = buildSynthesisInput(clusterEvidencePackage, retrieval);
+    const reasoningEvidence = buildSynthesisInput(clusterEvidencePackage, retrieval, { skipLegacyClaims: useCloyster });
     logger.info('reportService.synthesize', 'Synthesis input built', {
         runId,
         timeline: Array.isArray(reasoningEvidence?.timeline) ? reasoningEvidence.timeline.length : 0,
@@ -81,7 +81,18 @@ async function generateClusterReport(clusterEvidencePackage, options = {}) {
         message: 'Provjeravam nalaze prema dokazima...'
     });
 
-    const verifiedReportRaw = await verifyReport(report, reasoningEvidence, {
+    const verificationEvidence = clusterEvidencePackage
+        ? {
+            ...reasoningEvidence,
+            factLedger: clusterEvidencePackage.factLedger || reasoningEvidence?.factLedger || [],
+            flows: clusterEvidencePackage.flows || reasoningEvidence?.flows || [],
+            analyses: clusterEvidencePackage.analyses || reasoningEvidence?.analyses || [],
+            chunks: clusterEvidencePackage.chunks || reasoningEvidence?.chunks || [],
+            reconciliation: clusterEvidencePackage.reconciliation ?? reasoningEvidence?.reconciliation ?? null,
+        }
+        : reasoningEvidence;
+
+    const verifiedReportRaw = await verifyReport(report, verificationEvidence, {
         tracker: options.tracker,
         onUsage: options.onUsage,
         signal: options.signal,
@@ -108,7 +119,10 @@ async function generateClusterReport(clusterEvidencePackage, options = {}) {
 
     // M-09 — each finding citation links back to the retrieval query
     // that surfaced it (raw retrieval: full match score/reasons).
-    const annotatedFindings = annotateFindingsWithRetrieval(verifiedReport?.findings, retrieval);
+    const skipRetrievalAnnotation = Boolean(retrieval?.metrics?.skippedForCloyster);
+    const annotatedFindings = skipRetrievalAnnotation
+        ? (verifiedReport?.findings || [])
+        : annotateFindingsWithRetrieval(verifiedReport?.findings, retrieval);
     // T1-1 — machine-readable conclusion contract: what this report's
     // evidence can and cannot support. Pure function over the evidence
     // package; never throws (a missing contract must not fail a run).
@@ -136,7 +150,11 @@ async function generateClusterReport(clusterEvidencePackage, options = {}) {
         ...verifiedReport,
         findings: annotatedFindings,
         ...(Array.isArray(verifiedReport?.verifiedFindings)
-            ? { verifiedFindings: annotateFindingsWithRetrieval(verifiedReport.verifiedFindings, retrieval) }
+            ? {
+                verifiedFindings: skipRetrievalAnnotation
+                    ? verifiedReport.verifiedFindings
+                    : annotateFindingsWithRetrieval(verifiedReport.verifiedFindings, retrieval),
+            }
             : {}),
         meta: {
             ...(verifiedReport?.meta || {}),

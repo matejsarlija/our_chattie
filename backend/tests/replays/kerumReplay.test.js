@@ -16,17 +16,9 @@ describe('Kerum production replay: report-quality acceptance criteria', () => {
         )).toBe(true);
     });
 
-    test('describes a cross-currency contradiction with both source-stated amounts', () => {
+    test('suppresses mixed-currency HRK/EUR mislabeling (355.13M HRK vs 355.13M EUR)', () => {
         const result = reconcileFlows(collectFlows(replay.analyses));
-        const [conflict] = result.conflicts;
-
-        expect(result.conflicts).toHaveLength(1);
-        expect(conflict).toEqual(expect.objectContaining({ kind: 'arithmetic' }));
-        // A EUR-normalized comparison is useful, but reporting both values as
-        // EUR hides the actual evidence and makes manual review impossible.
-        expect(conflict.finding).toContain('355,134,652.87 HRK');
-        expect(conflict.finding).toContain('≈ 47,134,468.49 EUR');
-        expect(conflict.finding).toContain('355,134,652 EUR');
+        expect(result.conflicts).toHaveLength(0);
     });
 
     test('TR-1: no same-document totals leak into the user-facing question list', () => {

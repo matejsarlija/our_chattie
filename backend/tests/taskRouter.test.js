@@ -48,27 +48,39 @@ describe('TaskRouter', () => {
         });
         expect(router.resolveTaskConfig('VerifyReport')).toMatchObject({
             model: MUSE_EMBER_REPAIR_MODEL,
-            fallbackModel: null,
+            fallbackModel: GEMINI_FLASH_MODEL,
+            maxTokens: 12288,
+            fallbackMaxTokens: 8192,
+            reasoning: { max_tokens: 2048, exclude: true },
             provider: MUSE_EMBER_PROVIDER_PREF,
+            fallbackProvider: GEMINI_PROVIDER_PREF,
         });
         expect(router.resolveTaskConfig('VerifyFindings')).toMatchObject({
             model: MUSE_EMBER_REPAIR_MODEL,
-            fallbackModel: null,
+            fallbackModel: GEMINI_FLASH_MODEL,
+            maxTokens: 12288,
+            fallbackMaxTokens: 8192,
+            reasoning: { max_tokens: 2048, exclude: true },
             provider: MUSE_EMBER_PROVIDER_PREF,
+            fallbackProvider: GEMINI_PROVIDER_PREF,
         });
         expect(router.resolveTaskConfig('FieldRepair')).toMatchObject({
-            model: MUSE_EMBER_REPAIR_MODEL,
-            fallbackModel: GEMINI_FLASH_MODEL,
+            model: GEMINI_FLASH_MODEL,
+            fallbackModel: MUSE_EMBER_REPAIR_MODEL,
             maxTokens: 4096,
-            provider: MUSE_EMBER_PROVIDER_PREF,
-            fallbackProvider: GEMINI_PROVIDER_PREF,
+            fallbackMaxTokens: 6144,
+            fallbackReasoning: { max_tokens: 1024, exclude: true },
+            provider: GEMINI_PROVIDER_PREF,
+            fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
         });
         expect(router.resolveTaskConfig('FullRepair')).toMatchObject({
-            model: MUSE_EMBER_REPAIR_MODEL,
-            fallbackModel: GEMINI_FLASH_MODEL,
+            model: GEMINI_FLASH_MODEL,
+            fallbackModel: MUSE_EMBER_REPAIR_MODEL,
             maxTokens: 8192,
-            provider: MUSE_EMBER_PROVIDER_PREF,
-            fallbackProvider: GEMINI_PROVIDER_PREF,
+            fallbackMaxTokens: 12288,
+            fallbackReasoning: { max_tokens: 1536, exclude: true },
+            provider: GEMINI_PROVIDER_PREF,
+            fallbackProvider: MUSE_EMBER_PROVIDER_PREF,
         });
     });
 
@@ -237,6 +249,44 @@ describe('TaskRouter', () => {
 
             expect(router.resolveTaskConfig('ExtractDoc').model).toBe(Z_AI_PRIMARY_MODEL);
             expect(router.resolveTaskConfig('TranscribePage').model).toBe(GEMMA_RASTER_MODEL);
+        });
+
+        test('falls back from gemini-3.1-flash-lite to meta/muse-ember with fallbackMaxTokens and fallbackReasoning when primary hits length cap with empty content', async () => {
+            const seen = [];
+            const router = createTaskRouter({
+                poolRegistry: createProviderPoolRegistry(),
+                clientFactory: ({ model, maxTokens, reasoning, provider }) => {
+                    seen.push({ model, maxTokens, reasoning, provider });
+                    return {
+                        invoke: async () => {
+                            if (model === GEMINI_FLASH_MODEL) {
+                                return {
+                                    content: '   ',
+                                    response_metadata: { finish_reason: 'length' },
+                                };
+                            }
+                            return {
+                                content: '{"ok":true}',
+                                response_metadata: { finish_reason: 'stop' },
+                            };
+                        },
+                    };
+                },
+            });
+
+            const res = await router.invokeTask('FullRepair', [{ role: 'user', content: 'repair' }]);
+            expect(res.content).toBe('{"ok":true}');
+            expect(seen).toHaveLength(2);
+            expect(seen[0]).toMatchObject({
+                model: GEMINI_FLASH_MODEL,
+                maxTokens: 8192,
+                reasoning: undefined,
+            });
+            expect(seen[1]).toMatchObject({
+                model: MUSE_EMBER_REPAIR_MODEL,
+                maxTokens: 12288,
+                reasoning: { max_tokens: 1536, exclude: true },
+            });
         });
 
         test('keeps data_collection deny for non-:free STAGE2_MODEL_OVERRIDE while dropping Google-only order', () => {

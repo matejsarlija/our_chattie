@@ -50,6 +50,7 @@ const {
     resolveTokenBudget,
     analyzeCompletionTelemetry,
     bisectSegmentOnNewline,
+    hasUnclosedJsonStructure,
 } = require('../../llm/tokenBudgetPolicy');
 const usageModule = require('../../llm/usage');
 const { trackUsageInvoke } = usageModule;
@@ -675,17 +676,22 @@ async function analyzeClusterDocuments(input = {}) {
         return modelContentToText(response?.content);
     };
 
-    const validateAndRepairSegment = async (response, segment, file, docHash) => {
+    const validateAndRepairSegment = async (response, segment, file, docHash, budget = null) => {
         let repaired = false;
         let validated = validateExtraction(extractJsonBlock(response?.content));
+        const initialGaps = Array.isArray(validated.gaps) ? [...validated.gaps] : [];
         const rootUnparseable = !validated.value;
+        const finishReason = response?.response_metadata?.finish_reason ?? null;
+        const validEmptyStop = !rootUnparseable && finishReason === 'stop' && !hasUsableExtraction(validated.value);
 
-        if (rootUnparseable || !hasUsableExtraction(validated.value)) {
+        if (!validEmptyStop && (rootUnparseable || !hasUsableExtraction(validated.value))) {
             repaired = true;
             logger.agent.warn(outputCapWarning('analysis', {
                 fileName: file?.text || path.basename(file?.filePath || ''),
                 segmentId: segment?.id,
                 runId,
+                maxTokens: budget?.maxTokens ?? null,
+                finishReason,
             }));
             try {
                 const repairContent = await invokeRepair(
@@ -768,6 +774,42 @@ async function analyzeClusterDocuments(input = {}) {
             }
         }
 
+        if (response?.traceId && sqliteStore?.updateLlmTraceValidation) {
+            try {
+                let groundingStats = null;
+                if (validated.value) {
+                    applyGroundingToAnalysis(validated.value, segment.text);
+                    const byKind = {};
+                    let total = 0;
+                    let grounded = 0;
+                    for (const key of ['documentParties', 'amounts', 'propertyFlow', 'proceduralEvents']) {
+                        const entries = Array.isArray(validated.value[key]) ? validated.value[key] : [];
+                        const kindGrounded = entries.filter((e) => e?.grounded === true).length;
+                        total += entries.length;
+                        grounded += kindGrounded;
+                        if (entries.length > 0) {
+                            byKind[key] = { total: entries.length, grounded: kindGrounded };
+                        }
+                    }
+                    groundingStats = { total, grounded, ungrounded: total - grounded, byKind };
+                }
+                const effectiveGaps = initialGaps.length > 0
+                    ? initialGaps
+                    : (Array.isArray(validated.gaps) ? validated.gaps : []);
+                const validationErrors = effectiveGaps.length > 0
+                    ? effectiveGaps
+                    : (rootUnparseable ? [{ field: 'root', code: 'unparseable', detail: 'Initial segment output was not valid JSON' }] : null);
+                if (validationErrors || groundingStats) {
+                    sqliteStore.updateLlmTraceValidation(response.traceId, {
+                        validationErrors,
+                        groundingStats,
+                    });
+                }
+            } catch {
+                // Non-fatal trace telemetry update
+            }
+        }
+
         return {
             value: validated.value,
             gaps: validated.gaps,
@@ -823,7 +865,8 @@ async function analyzeClusterDocuments(input = {}) {
 
         const telemetry = analyzeCompletionTelemetry(response, { budget });
         const parsedRoot = extractJsonBlock(response?.content);
-        if ((telemetry.isTruncated || !parsedRoot) && telemetry.hitLengthCap) {
+        const looksTruncatedMidJson = !parsedRoot && hasUnclosedJsonStructure(response?.content);
+        if ((telemetry.isTruncated || !parsedRoot) && (telemetry.hitLengthCap || looksTruncatedMidJson)) {
             const bisectedChildren = bisectSegmentOnNewline(segment);
             if (bisectedChildren) {
                 const subResults = [];
@@ -846,7 +889,7 @@ async function analyzeClusterDocuments(input = {}) {
             }
         }
 
-        const segResult = await validateAndRepairSegment(response, segment, file, docHash);
+        const segResult = await validateAndRepairSegment(response, segment, file, docHash, budget);
         const isUsableCheckpoint = hasUsableExtraction(segResult.value) && !segResult.assignmentCueGap;
         if (checkpointKey && sqliteStore?.putSegmentCheckpoint && isUsableCheckpoint) {
             try {
@@ -996,7 +1039,11 @@ async function analyzeClusterDocuments(input = {}) {
     };
 
     const emitHeartbeat = () => {
-        const oldestActive = activeFiles.values().next().value || null;
+        const activeList = [...activeFiles.values()];
+        const latestActive = activeList[activeList.length - 1] || null;
+        const currentFileDisplay = activeList.length > 1 && latestActive?.fileName
+            ? `${latestActive.fileName} (+${activeList.length - 1})`
+            : (latestActive?.fileName || null);
         progressCallback?.({
             step: 'analyzing',
             kind: 'heartbeat',
@@ -1005,9 +1052,9 @@ async function analyzeClusterDocuments(input = {}) {
                 done: batchCounters.done,
                 failed: batchCounters.failed,
                 total,
-                currentFile: oldestActive?.fileName || null,
-                caseNumber: oldestActive?.caseNumber || null,
-                entryTitle: oldestActive?.entryTitle || null,
+                currentFile: currentFileDisplay,
+                caseNumber: latestActive?.caseNumber || null,
+                entryTitle: latestActive?.entryTitle || null,
                 inFlightCount: activeFiles.size,
             },
         });

@@ -49,6 +49,7 @@ function applyPre2023HrkSanitizer({
     description,
     effectiveDate,
     docDate = null,
+    docMajorityEur = false,
 }) {
     const upperCurrency = currency ? currency.toUpperCase() : null;
     let nextCurrency = currency;
@@ -57,14 +58,27 @@ function applyPre2023HrkSanitizer({
     let sourceCurrency = upperCurrency || null;
     let sourceAmount = rawValue;
 
+    const hasExplicitHrk = Boolean(quote && EXPLICIT_HRK_MARKER_RE.test(quote));
+    const effectivePost2023 = Boolean((docDate && docDate >= '2023-01-01') || (!docDate && effectiveDate && effectiveDate >= '2023-01-01'));
     if (
+        effectivePost2023
+        && docMajorityEur
+        && upperCurrency === 'HRK'
+        && rawValue !== null
+        && rawValue > 0
+        && Boolean(quote)
+        && !hasExplicitHrk
+    ) {
+        nextCurrency = 'EUR';
+        valueEur = rawValue;
+        sourceAmount = rawValue;
+    } else if (
         effectiveDate
         && effectiveDate < '2023-01-01'
         && rawValue !== null
         && rawValue > 0
         && (upperCurrency === 'EUR' || upperCurrency === null)
     ) {
-        const hasExplicitHrk = Boolean(quote && EXPLICIT_HRK_MARKER_RE.test(quote));
         const hasExplicitEur = Boolean(
             (quote && EXPLICIT_EUR_MARKER_RE.test(quote))
             || (!hasExplicitHrk && description && EXPLICIT_EUR_MARKER_RE.test(description))
@@ -164,7 +178,12 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             rows.push(row);
         };
 
-        for (const raw of Array.isArray(analysis?.amounts) ? analysis.amounts : []) {
+        const rawAmountsForMajority = Array.isArray(analysis?.amounts) ? analysis.amounts : [];
+        const currencyTaggedRows = rawAmountsForMajority.filter((r) => r && typeof r === 'object' && cleanString(r.currency));
+        const eurTaggedCount = currencyTaggedRows.filter((r) => normalizeCurrency(cleanString(r.currency)) === 'EUR').length;
+        const docMajorityEur = currencyTaggedRows.length >= 5 && (eurTaggedCount / currencyTaggedRows.length) >= 0.6;
+
+        for (const raw of rawAmountsForMajority) {
             if (!raw || typeof raw !== 'object') continue;
             const description = cleanString(raw.description);
             const payerName = cleanString(raw.payerName);
@@ -209,6 +228,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 description,
                 effectiveDate,
                 docDate,
+                docMajorityEur,
             });
             const value = rawValue;
             const currency = sanitized.currency;
@@ -305,6 +325,7 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
                 description: propDesc,
                 effectiveDate: propDate,
                 docDate: propDocDate,
+                docMajorityEur,
             });
             const currency = sanitizedProp.currency;
             const valueEur = sanitizedProp.valueEur;

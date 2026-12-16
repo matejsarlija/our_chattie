@@ -2180,6 +2180,18 @@ CREATE INDEX IF NOT EXISTS idx_document_edges_type_from ON document_edges(run_id
         );
       return id;
     },
+    updateLlmTraceValidation(traceId, { validationErrors = null, groundingStats = null } = {}) {
+      if (!traceId) return false;
+      const result = db.prepare(`UPDATE llm_traces
+        SET validation_errors_json = COALESCE(?, validation_errors_json),
+            grounding_stats_json = COALESCE(?, grounding_stats_json)
+        WHERE id = ?`).run(
+        stringify(validationErrors),
+        stringify(groundingStats),
+        traceId,
+      );
+      return (result.changes || 0) > 0;
+    },
     pruneOldLlmTraces({ retentionDays = 30 } = {}) {
       const days = Math.max(1, Number(retentionDays) || 30);
       const cutoff = new Date(Date.now() - days * 86400 * 1000).toISOString();

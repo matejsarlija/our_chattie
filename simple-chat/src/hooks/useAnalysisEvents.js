@@ -147,10 +147,14 @@ export function useAnalysisEvents(events) {
     const reachedStages = new Set(normalized.map((event) => event.stage));
     const current = normalized[normalized.length - 1]?.stage || 'queued';
 
+    const verifyingReached = reachedStages.has('verifying') || STEP_ORDER.indexOf(current) > STEP_ORDER.indexOf('verifying');
     const stages = STEP_ORDER.map((key) => {
       const currentIndex = STEP_ORDER.indexOf(current);
       const stageIndex = STEP_ORDER.indexOf(key);
-      const completed = reachedStages.has(key) || stageIndex < currentIndex;
+      let completed = reachedStages.has(key) || stageIndex < currentIndex;
+      if (key === 'complete' && (!verifyingReached || current !== 'complete')) {
+        completed = false;
+      }
       const active = key === current;
 
       return {

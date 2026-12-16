@@ -103,9 +103,21 @@ export default function AnalysisActivityLog({ activity = [], isRunning = false, 
   if (!activity.length) return null;
 
   const latestCounts = [...activity].reverse().find((item) => item.total != null) || {};
-  const latestWithCurrentFile = [...activity].reverse().find((item) => item.currentFile);
+  const latestWithCurrentFileIdx = (() => {
+    for (let i = activity.length - 1; i >= 0; i -= 1) {
+      if (activity[i]?.currentFile) return i;
+    }
+    return -1;
+  })();
+  const latestWithCurrentFile = latestWithCurrentFileIdx >= 0 ? activity[latestWithCurrentFileIdx] : null;
   const latestActivity = activity[activity.length - 1];
-  const activeFileLabel = isRunning && latestWithCurrentFile
+  const wasCurrentFileFinishedAfterHeartbeat = Boolean(
+    latestWithCurrentFile
+    && activity.slice(latestWithCurrentFileIdx + 1).some(
+      (item) => item.kind === 'file' && item.fileName && latestWithCurrentFile.currentFile.startsWith(item.fileName),
+    ),
+  );
+  const activeFileLabel = isRunning && latestWithCurrentFile && !wasCurrentFileFinishedAfterHeartbeat
     ? [
         latestWithCurrentFile.caseNumber,
         latestWithCurrentFile.entryTitle && latestWithCurrentFile.entryTitle !== latestWithCurrentFile.currentFile

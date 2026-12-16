@@ -205,7 +205,7 @@ describe('validateExtraction', () => {
             amounts: [
                 { amount: 100, currency: 'EUR' },
                 { description: '  ', amount: 5 },
-                { description: 'Dobra tražbina', amount: 'not-a-number', currency: 'USD', direction: 'bogus', payerOib: '123', quote: 42 }
+                { description: 'Dobra tražbina', amount: 'not-a-number', currency: 'XYZ', direction: 'bogus', payerOib: '123', quote: 42 }
             ]
         });
 

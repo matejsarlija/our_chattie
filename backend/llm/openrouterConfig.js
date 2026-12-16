@@ -51,8 +51,9 @@ function createOpenRouterRoleClient(role, options = {}) {
 }
 
 function outputCapWarning(role, context = {}) {
-    const cap = resolveRoleConfig(role).maxOutputTokens;
+    const cap = context?.maxTokens ?? resolveRoleConfig(role).maxOutputTokens;
     const details = [
+        context?.finishReason ? `finishReason=${context.finishReason}` : null,
         context?.fileName ? `file=${context.fileName}` : null,
         context?.segmentId ? `segment=${context.segmentId}` : null,
         context?.runId ? `runId=${context.runId}` : null,

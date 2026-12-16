@@ -238,16 +238,25 @@ function resolveTokenBudget({
     let reasoningHeadroom = 0;
     if (normalizedModel.startsWith('z-ai/')) {
         reasoningHeadroom = 1536;
+    } else if (normalizedModel.startsWith('meta/')) {
+        if (taskType === 'SynthesizeCase' || taskType === 'InvestigateCase') {
+            reasoningHeadroom = 3072;
+        } else if (taskType === 'VerifyReport' || taskType === 'VerifyFindings' || taskType === 'VerifyExtraction') {
+            reasoningHeadroom = 2048;
+        } else {
+            reasoningHeadroom = 1536;
+        }
     } else if (normalizedModel.includes('gemini-2.5')) {
         reasoningHeadroom = taskType === 'SynthesizeCase' ? 4096 : 1536;
     }
 
     const maxTokens = Math.min(24576, answerTokens + reasoningHeadroom);
+    const hasReasoningBudget = normalizedModel.startsWith('z-ai/') || normalizedModel.startsWith('meta/');
     return {
         answerTokens,
         reasoningHeadroom,
         maxTokens,
-        reasoning: normalizedModel.startsWith('z-ai/')
+        reasoning: hasReasoningBudget
             ? { max_tokens: reasoningHeadroom, exclude: true }
             : undefined,
     };
@@ -388,6 +397,7 @@ module.exports = {
     splitTableDenseOnNewlines,
     buildAdaptiveSegments,
     resolveTokenBudget,
+    hasUnclosedJsonStructure,
     analyzeCompletionTelemetry,
     bisectSegmentOnNewline,
 };

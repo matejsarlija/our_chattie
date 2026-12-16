@@ -344,6 +344,8 @@ function createOpenRouterClient({
                     max_tokens: payload.max_tokens ?? null,
                     stream: Boolean(payload.stream),
                     provider: payload.provider ?? null,
+                    reasoning: payload.reasoning ?? null,
+                    response_format: payload.response_format ?? null,
                 },
                 requestedModel: model,
                 actualModel: null,
@@ -402,6 +404,7 @@ function createOpenRouterClient({
                     const baseUsage = normalizeUsage(streamed.usage);
                     const detailedUsage = extractDetailedUsage(streamed.usage);
                     normalized = {
+                        traceId: tracePayload.id,
                         content: streamed.content,
                         ...(streamed.toolCalls ? { tool_calls: streamed.toolCalls } : {}),
                         annotations: streamed.annotations,
@@ -430,7 +433,11 @@ function createOpenRouterClient({
                         : undefined;
                     const baseUsage = normalizeUsage(body?.usage);
                     const detailedUsage = extractDetailedUsage(body?.usage);
+                    const choiceReasoning = typeof choice?.message?.reasoning === 'string' && choice.message.reasoning
+                        ? choice.message.reasoning
+                        : null;
                     normalized = {
+                        traceId: tracePayload.id,
                         content: choice?.message?.content ?? '',
                         ...(rawToolCalls ? { tool_calls: rawToolCalls } : {}),
                         ...(annotations ? { annotations } : {}),
@@ -443,6 +450,7 @@ function createOpenRouterClient({
                             ttft_ms: Date.now() - startedAt,
                             ...(annotations ? { annotations } : {}),
                             usageDetails: detailedUsage,
+                            ...(choiceReasoning ? { reasoning: choiceReasoning } : {}),
                         },
                     };
                 }

@@ -93,8 +93,13 @@ function parseAmount(value) {
     } else if (s.includes(',')) {
         normalized = s.replace(/\./g, '').replace(',', '.');
     } else if (s.includes('.')) {
-        const dotCount = (s.match(/\./g) || []).length;
-        normalized = dotCount > 1 ? s.replace(/\./g, '') : s;
+        const cleanedNoSpace = s.replace(/[\s\u00A0]+/g, '');
+        if (/^-?\d{1,3}(?:\.\d{3})+$/.test(cleanedNoSpace)) {
+            normalized = cleanedNoSpace.replace(/\./g, '');
+        } else {
+            const dotCount = (s.match(/\./g) || []).length;
+            normalized = dotCount > 1 ? s.replace(/\./g, '') : s;
+        }
     } else {
         normalized = s;
     }

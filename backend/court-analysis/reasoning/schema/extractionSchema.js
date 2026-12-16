@@ -32,7 +32,7 @@ const REPAIRABLE_FIELDS = [
 ];
 
 const AMOUNT_DIRECTIONS = ['potraživanje', 'obveza', 'awarded', 'rejected', 'netted'];
-const CURRENCIES = ['EUR', 'HRK'];
+const CURRENCIES = ['EUR', 'HRK', 'CHF', 'USD', 'DEM', 'BAM', 'GBP', 'RSD', 'ATS', 'SIT'];
 const ASSET_TYPES = ['nekretnina', 'pokretnina', 'tražbina', 'drugo'];
 const EVENT_TYPES = ['prijava', 'ustup', 'namirenje', 'drugo'];
 const PROCEDURAL_EVENT_TYPES = [
@@ -97,7 +97,7 @@ function asFiniteNumberOrNull(value) {
             cleaned = cleaned.replace(/,/g, '.');
         }
     } else if (lastDot !== -1) {
-        if (/^-?\d{1,3}(?:\.\d{3}){2,}$/.test(cleaned)) {
+        if (/^-?\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
             cleaned = cleaned.replace(/\./g, '');
         }
     }
@@ -563,9 +563,12 @@ function expandTableRows(tableRows, { caseFilingReference = null } = {}) {
         const estEur = asFiniteNumberOrNull(raw.establishedEur ?? raw.amountEur);
         const estHrk = asFiniteNumberOrNull(raw.establishedHrk ?? raw.amountHrk);
         const contestedEur = asFiniteNumberOrNull(raw.contestedEur);
-        const explicitCurrency = asEnumOrNull(raw.currency, CURRENCIES);
+        const rawCurrencyStr = asStringOrNull(raw.currency);
+        const explicitCurrency = asEnumOrNull(rawCurrencyStr ? rawCurrencyStr.toUpperCase() : null, CURRENCIES);
         const primaryAmount = estEur ?? asFiniteNumberOrNull(raw.amount) ?? estHrk;
-        const primaryCurrency = explicitCurrency || (estEur !== null ? 'EUR' : (estHrk !== null ? 'HRK' : 'EUR'));
+        const primaryCurrency = explicitCurrency
+            || (rawCurrencyStr ? rawCurrencyStr.toUpperCase() : null)
+            || (estEur !== null ? 'EUR' : (estHrk !== null ? 'HRK' : 'EUR'));
 
         if (primaryAmount !== null) {
             let amountRole = raw.rowKind === 'total' || raw.rowKind === 'subtotal' || raw.amountRole === 'total' ? 'total' : 'line_item';
