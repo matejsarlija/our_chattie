@@ -465,3 +465,88 @@ describe('partyRegistry', () => {
         expect(adrisDigest.totalEur).toBe(100000);
     });
 });
+
+describe('Wave 3 (Item 20): domain gating, junk-name anchors, Pass-3 merge guards', () => {
+    const {
+        buildCanonicalParties,
+        normalizePartyName,
+        isNonCreditorPartyLabel,
+    } = require('../../court-analysis/reasoning/ledger/partyRegistry');
+
+    test('rejects GL/accounting noise, real-estate descriptions, collective classes, and debtor receivables as creditor rows', () => {
+        const junk = [
+            'Bruto bilanca 2019',
+            'Sintetika',
+            'Analitika',
+            'Analitički konto 120',
+            'Konto 1200',
+            'Glavna knjiga',
+            'Nekretnina u Zagrebu',
+            'Katastarska čestica 123',
+            'zk.ul.br. 456',
+            'I. višeg isplatnog reda',
+            'II. viši isplatni red',
+            'Stečajni vjerovnici',
+            'Svi vjerovnici',
+            'Potraživanje prema Neva Kerum d.o.o.',
+            'Potraživanja dužnika od kupaca',
+        ];
+        const registry = buildCanonicalParties([{
+            id: 'd-junk',
+            docId: 'd-junk',
+            documentParties: [
+                ...junk.map((name) => ({ name, oib: null, role: 'vjerovnik' })),
+                { name: 'PBZ d.d.', oib: '02535697732', role: 'vjerovnik' },
+            ],
+        }]);
+        expect(registry.parties.map((p) => p.name)).toEqual(['PBZ d.d.']);
+        for (const label of junk) {
+            expect(registry.resolve(label)).toBeNull();
+        }
+    });
+
+    test('isNonCreditorPartyLabel gates quarantined GL and non-creditor domains', () => {
+        expect(isNonCreditorPartyLabel('Bruto bilanca 2019')).toBe(true);
+        expect(isNonCreditorPartyLabel('Sintetika 252')).toBe(true);
+        expect(isNonCreditorPartyLabel('Konto 1200')).toBe(true);
+        expect(isNonCreditorPartyLabel('Potraživanja od kupaca')).toBe(true);
+        expect(isNonCreditorPartyLabel('PBZ d.d.')).toBe(false);
+        expect(isNonCreditorPartyLabel('KERUM d.o.o. u stečaju')).toBe(false);
+    });
+
+    test('strips (protiv ...) fragments and parenthetical date pollution instead of creating duplicate parties', () => {
+        expect(normalizePartyName('HETA (protiv Kerum d.o.o.)')).toBe('heta');
+        expect(normalizePartyName('HETA (12.03.2019.)')).toBe('heta');
+        expect(normalizePartyName('HETA / 30.11.2017.')).toBe('heta');
+
+        const registry = buildCanonicalParties([
+            { id: 'd1', docId: 'd1', documentParties: [{ name: 'HETA ASSET RESOLUTION d.o.o.', oib: '66124057408', role: 'vjerovnik' }] },
+            { id: 'd2', docId: 'd2', documentParties: [{ name: 'HETA (12.03.2019.)', oib: null, role: 'vjerovnik' }] },
+            { id: 'd3', docId: 'd3', documentParties: [{ name: 'HETA (protiv Kerum d.o.o.)', oib: null, role: 'vjerovnik' }] },
+        ]);
+        expect(registry.parties).toHaveLength(1);
+        expect(registry.parties[0].canonicalPartyId).toBe('oib:66124057408');
+        expect(registry.resolve('HETA (12.03.2019.)')).toBe('oib:66124057408');
+        expect(registry.resolve('HETA (protiv Kerum d.o.o.)')).toBe('oib:66124057408');
+    });
+
+    test('Pass 3 never merges across ne- prefixes, Roman numerals, or Arabic digits', () => {
+        const registry = buildCanonicalParties([
+            { id: 'd1', docId: 'd1', documentParties: [{ name: 'Nematerijalna imovina', oib: null }] },
+            { id: 'd2', docId: 'd2', documentParties: [{ name: 'Materijalna imovina', oib: null }] },
+            { id: 'd3', docId: 'd3', documentParties: [{ name: 'Grupa I', oib: null }] },
+            { id: 'd4', docId: 'd4', documentParties: [{ name: 'Grupa II', oib: null }] },
+            { id: 'd5', docId: 'd5', documentParties: [{ name: 'Dionica 100', oib: null }] },
+            { id: 'd6', docId: 'd6', documentParties: [{ name: 'Dionica 200', oib: null }] },
+            { id: 'd7', docId: 'd7', documentParties: [{ name: 'Hrvatska poštanska banka d.d.', oib: null }] },
+            { id: 'd8', docId: 'd8', documentParties: [{ name: 'HPB d.d.', oib: null }] },
+        ]);
+        const ids = registry.parties.map((p) => p.canonicalPartyId);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(registry.resolve('Nematerijalna imovina')).not.toBe(registry.resolve('Materijalna imovina'));
+        expect(registry.resolve('Grupa I')).not.toBe(registry.resolve('Grupa II'));
+        expect(registry.resolve('Dionica 100')).not.toBe(registry.resolve('Dionica 200'));
+        // positive control: legitimate fuzzy merge still works
+        expect(registry.resolve('HPB d.d.')).toBe(registry.resolve('Hrvatska poštanska banka d.d.'));
+    });
+});

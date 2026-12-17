@@ -305,15 +305,75 @@ function reconcileTrazbinaLifecycle(trazbinaEntries, allEntries, context = {}, v
     );
     const citationKey = (a, b) => [String(a.id), String(b.id)].sort().join('::');
 
-    const trazbinaGroups = new Map();
-    for (const entry of trazbina) {
-        if (registryConsumed.has(entry.id)) continue;
-        const key = propertyGroupKey(entry);
-        if (!key) continue; // Ungroupable (too-generic description): standalone, never a conflict source.
-        const groupKey = key;
-        if (!trazbinaGroups.has(groupKey)) trazbinaGroups.set(groupKey, []);
-        trazbinaGroups.get(groupKey).push(entry);
+    // Identity-first grouping (Wave 3 fix): the prose-token `propertyGroupKey`
+    // is only a FIRST partition. Groups are then merged by identity edges —
+    // shared claimRegistryNumber, shared filingReference, resolved supersedes,
+    // citation pairs, and directed cedent→transferee cession chains — so an
+    // `ustup` chains to its origin `prijava`/`utvrđenje` even when the model's
+    // prose differs (prose pre-partitioning alone left cessionChains = 0 on run
+    // 50628f96). Registry/filing links merge groups but never become chain
+    // edges themselves, so competing cessions sharing an identifier still
+    // surface as conflicts via the unlinked path below.
+    const remaining = trazbina.filter((e) => !registryConsumed.has(e.id));
+    const parent = new Map(remaining.map((e) => [e.id, e.id]));
+    const findRoot = (id) => {
+        let root = id;
+        while (parent.get(root) !== root) root = parent.get(root);
+        // path compression
+        let cur = id;
+        while (parent.get(cur) !== cur) {
+            const next = parent.get(cur);
+            parent.set(cur, root);
+            cur = next;
+        }
+        return root;
+    };
+    const union = (a, b) => {
+        if (a == null || b == null || a === b) return;
+        parent.set(findRoot(a), findRoot(b));
+    };
+    const proseGroups = new Map();
+    for (const entry of remaining) {
+        const key = propertyGroupKey(entry) || `__solo__:${entry.id}`;
+        if (!proseGroups.has(key)) proseGroups.set(key, []);
+        proseGroups.get(key).push(entry);
+        union(entry.id, proseGroups.get(key)[0].id);
     }
+    const normParty = (value) => normalizeText(String(value || '')).trim();
+    for (let i = 0; i < remaining.length; i++) {
+        for (let j = i + 1; j < remaining.length; j++) {
+            const a = remaining[i];
+            const b = remaining[j];
+            const aReg = normalizeClaimRegistryNumber(a?.claimRegistryNumber);
+            const bReg = normalizeClaimRegistryNumber(b?.claimRegistryNumber);
+            if (aReg && bReg && aReg === bReg) { union(a.id, b.id); continue; }
+            const aFile = typeof a?.filingReference === 'string' ? a.filingReference.trim().toLowerCase() : '';
+            const bFile = typeof b?.filingReference === 'string' ? b.filingReference.trim().toLowerCase() : '';
+            if (aFile && bFile && aFile === bFile) { union(a.id, b.id); continue; }
+            // Directed cedent→transferee cession chain: a.transferee === b.transferor (or mirrored).
+            const at = normParty(a?.transferee);
+            const af = normParty(a?.transferor);
+            const bt = normParty(b?.transferee);
+            const bf = normParty(b?.transferor);
+            if ((at && at === bf) || (bt && bt === af)) { union(a.id, b.id); continue; }
+            if (a?.supersedes) {
+                const { target } = resolveSupersedesTargetWithBasis(a.supersedes, entriesById, scope, a);
+                if (target === b) { union(a.id, b.id); continue; }
+            }
+            if (b?.supersedes) {
+                const { target } = resolveSupersedesTargetWithBasis(b.supersedes, entriesById, scope, b);
+                if (target === a) { union(a.id, b.id); continue; }
+            }
+            if (citationPairs.has(citationKey(a, b))) { union(a.id, b.id); continue; }
+        }
+    }
+    const mergedGroups = new Map();
+    for (const entry of remaining) {
+        const root = findRoot(entry.id);
+        if (!mergedGroups.has(root)) mergedGroups.set(root, []);
+        mergedGroups.get(root).push(entry);
+    }
+    const trazbinaGroups = new Map([...mergedGroups.entries()].map(([root, entries]) => [root, entries]));
 
     for (const groupEntries of trazbinaGroups.values()) {
         if (groupEntries.length === 1) continue; // standalone, no comparison possible
@@ -337,6 +397,22 @@ function reconcileTrazbinaLifecycle(trazbinaEntries, allEntries, context = {}, v
                 linked.add(groupEntries[i].id);
                 linked.add(groupEntries[j].id);
                 chainEdges.push({ from: groupEntries[i], to: groupEntries[j], basis: 'citation' });
+            }
+        }
+        // Cedent→transferee cession chains join the timeline on equal footing:
+        // a.transferee === b.transferor means b received what a held.
+        for (let i = 0; i < groupEntries.length; i++) {
+            for (let j = 0; j < groupEntries.length; j++) {
+                if (i === j) continue;
+                const a = groupEntries[i];
+                const b = groupEntries[j];
+                const at = normParty(a?.transferee);
+                const bf = normParty(b?.transferor);
+                if (at && at === bf && !chainEdges.some((e) => e.from === a && e.to === b)) {
+                    linked.add(a.id);
+                    linked.add(b.id);
+                    chainEdges.push({ from: a, to: b, basis: 'cedent-transferee' });
+                }
             }
         }
 

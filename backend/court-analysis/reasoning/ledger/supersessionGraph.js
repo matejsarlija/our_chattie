@@ -15,6 +15,18 @@ const DISPOSITIVE_EDGE_TYPES = new Set(['supersedes', 'amends', 'overturns', 'up
 const EDGE_TYPE_PRIORITY = { overturns: 5, upholds: 4, amends: 3, supersedes: 2, appeals: 1 };
 const PARTY_SUBMISSION_RE = /\b(podnesak|žalba|zalba|očitovanje|ocitovanje|odgovor\s+na\s+(?:žalbu|zalbu)|prigovor)\b/i;
 const LAND_REGISTRY_EXTRACT_RE = /\bzk\.?\s*ul\.?\s*br\b|zemljišn\w*\s+knjižn\w*\s+uložak|izvadak\s+iz\s+zemljišne\s+knjige/i;
+// Wave 3 (Item 20): a document anchors a chronological supersession chain only
+// when it is dispositive — a routine notice/attachment sitting between two
+// schedules must not sever the chain between them.
+function isChainDispositive(doc) {
+    if (!doc) return false;
+    if (doc.allowsDispositiveEdges === false) return false;
+    if (doc.docLane === 'noise_attachment' || doc.docLane === 'admin_notice') return false;
+    if ((doc.amountRowCount || 0) + (doc.propertyRowCount || 0) > 0) return true;
+    if (doc.docLane === 'creditor_schedule' || doc.docLane === 'court_ruling') return true;
+    return extractDispositiveTopics(doc).size > 0;
+}
+
 const DEFAULT_TRACK_KEY = 'snapshot|unclassified|none|all';
 const DISPOSITIVE_TOPIC_PATTERNS = [
     ['prigovor', /\bprigovor\w*\b/],
@@ -205,13 +217,33 @@ function deriveTrackKey(analysis = {}, preNormalizedText = null) {
         }
     }
 
+    // Wave 3 (Item 20): fall back to a subnumbered filing reference parsed from
+    // the file name when the procedural events carry none. normalizedRef only
+    // accepts subnumbered refs, so the register prefix is preserved
+    // ("4 St-2/2013-747" ≠ "St-2/2013-747") and a bare root case number without
+    // -<subnumber> is never used as a scope.
     const filing = [...(analysis.proceduralEvents || []), ...(analysis.metadataProceduralEvents || [])]
-        .map((event) => normalizedRef(event?.filingReference)).find(Boolean);
+        .map((event) => normalizedRef(event?.filingReference)).find(Boolean)
+        || parseFilingRefFromFileName(analysis.fileName);
     const decision = distribution === 'snapshot' && !parcel && /rjesen|presud|odluk|zakljuc/.test(headerNormalized) && filing
         ? `odluka:${filing}`
         : null;
     const subject = parcel || decision || 'all';
-    return [distribution, rank, hearing, subject].join('|');
+    let trackKey = [distribution, rank, hearing, subject].join('|');
+    // Wave 3 (Item 20): snapshot tracks are additionally scoped by document lane
+    // and case root, so a short prose court_ruling can never supersede an
+    // authoritative creditor_schedule on the same distribution track, and
+    // same-case schedules from different registers never share a track.
+    const isSnapshotDistribution = distribution === 'zavrsna'
+        || distribution === 'naknadna'
+        || distribution === 'ispitane_trazbine'
+        || distribution.startsWith('djelomicna_');
+    if (isSnapshotDistribution) {
+        const lane = analysis.docLane || analysis.extraction?.docLane || null;
+        if (lane === 'creditor_schedule' || lane === 'court_ruling') trackKey += `|${lane}`;
+        if (filing) trackKey += `|case:${filing.replace(/-\d+$/, '')}`;
+    }
+    return trackKey;
 }
 
 function rowIdentity(row = {}) {
@@ -543,20 +575,30 @@ function buildSupersessionGraph(analyses = []) {
     );
     for (const [trackKey, trackDocs] of docsBySnapshotTrack) {
         if (trackDocs.length < 2) continue;
-        for (let i = 1; i < trackDocs.length; i += 1) {
-            const prev = trackDocs[i - 1];
-            const curr = trackDocs[i];
-            const currHeader = [curr.fileName, curr.entryTitle].filter(Boolean).join(' ');
-            const isCurrCorrection = CORRECTION_HEADER_RE.test(currHeader) || EXPLICIT_AMENDMENT_SUMMARY_RE.test(curr.analysis?.summary || '');
-            if (isCurrCorrection || hasNonSupersedesEdgeBetween(curr, prev)) continue;
-            const prevMs = parseIsoDateMs(chronoDateOf(prev));
-            const currMs = parseIsoDateMs(chronoDateOf(curr));
-            const strictlyNewer = (prevMs !== null && currMs !== null && currMs > prevMs)
-                || (prevMs === currMs && Number.isInteger(curr.sourceEntryIndex) && Number.isInteger(prev.sourceEntryIndex) && curr.sourceEntryIndex < prev.sourceEntryIndex);
-            const hasOverlapSignal = Array.isArray(curr.pageOverlaps) && curr.pageOverlaps.some((ov) => ov?.otherDocId === prev.docId);
-            if (strictlyNewer || hasOverlapSignal) {
-                addEdge(curr, prev, 'supersedes', { chronological: true, trackKey, overlapSignal: hasOverlapSignal });
+        // Wave 3 (Item 20): walk the chain over dispositive documents only —
+        // an intervening routine notice/attachment is skipped, never severing
+        // the supersedes link between the earlier and later dispositive docs.
+        let prev = null;
+        for (const curr of trackDocs) {
+            if (!isChainDispositive(curr)) continue;
+            if (prev) {
+                const currHeader = [curr.fileName, curr.entryTitle].filter(Boolean).join(' ');
+                const isCurrCorrection = CORRECTION_HEADER_RE.test(currHeader) || EXPLICIT_AMENDMENT_SUMMARY_RE.test(curr.analysis?.summary || '');
+                if (!isCurrCorrection && !hasNonSupersedesEdgeBetween(curr, prev)) {
+                    const prevMs = parseIsoDateMs(chronoDateOf(prev));
+                    const currMs = parseIsoDateMs(chronoDateOf(curr));
+                    // Tie-breaker consistent with compareDocsChronologically:
+                    // on equal dates the LARGER sourceEntryIndex is the newer
+                    // register entry and supersedes the smaller one.
+                    const strictlyNewer = (prevMs !== null && currMs !== null && currMs > prevMs)
+                        || (prevMs === currMs && Number.isInteger(curr.sourceEntryIndex) && Number.isInteger(prev.sourceEntryIndex) && curr.sourceEntryIndex > prev.sourceEntryIndex);
+                    const hasOverlapSignal = Array.isArray(curr.pageOverlaps) && curr.pageOverlaps.some((ov) => ov?.otherDocId === prev.docId);
+                    if (strictlyNewer || hasOverlapSignal) {
+                        addEdge(curr, prev, 'supersedes', { chronological: true, trackKey, overlapSignal: hasOverlapSignal });
+                    }
+                }
             }
+            prev = curr;
         }
     }
 
@@ -624,11 +666,19 @@ function buildSupersessionGraph(analyses = []) {
         const target = docById.get(docId);
         if (!target) continue;
         const state = currentByTrack.get(target.trackKey);
-        if (state) {
+        if (!state) continue;
+        // Wave 3 (Item 20): current_state must reflect the ACTIVE HEAD per real
+        // track key. Only overwrite the state snapshot when the amended document
+        // IS the head; on a real track otherwise overlay (idempotent by row
+        // identity), and never clobber the catch-all DEFAULT_TRACK_KEY state
+        // with a snapshot that belongs to a non-head document.
+        if (state.docId === docId) {
             state.snapshot = snapshot;
-            if (!state.activeDocIds.includes(docId)) {
-                state.activeDocIds.push(docId);
-            }
+        } else if (target.trackKey !== DEFAULT_TRACK_KEY) {
+            state.snapshot = overlaySnapshot(state.snapshot, snapshot);
+        }
+        if (!state.activeDocIds.includes(docId)) {
+            state.activeDocIds.push(docId);
         }
     }
     const currentState = [...currentByTrack.values()];

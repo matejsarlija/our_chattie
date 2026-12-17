@@ -398,3 +398,114 @@ describe('Wave C: doc_lane propagation and procedural_outcome party linkage (#16
         expect(amt.valueEur).toBe(1087.18);
     });
 });
+
+describe('Wave 3 (Item 16): chart-of-accounts annotation on every fact row', () => {
+    test('amount rows carry accountPath/ledgerDomain/isCreditorDomain/isQuarantined without mutating native postings', () => {
+        const rows = buildFactLedger([{
+            id: 'coa-1',
+            docId: 'coa-1',
+            fileName: 'popis.pdf',
+            docLane: 'creditor_schedule',
+            amounts: [
+                {
+                    description: 'Prijavljena tražbina vjerovnika',
+                    amount: 84500,
+                    currency: 'EUR',
+                    amountRole: 'line_item',
+                    tableKind: 'creditor_schedule',
+                    isplatniRed: 'I. viši isplatni red',
+                    recipientName: 'B2 KAPITAL d.o.o.',
+                    recipientOib: '57509775367',
+                    quote: 'Redni broj 106 | 84.500,00 EUR',
+                },
+                {
+                    description: 'Bruto bilanca konto 1200',
+                    amount: 75345,
+                    currency: 'HRK',
+                    tableKind: 'balance_sheet_gl',
+                    quote: '1200 Potraživanja od kupaca 75.345,00 kn',
+                },
+                {
+                    description: 'Osporeda tražbina',
+                    amount: 500,
+                    currency: 'EUR',
+                    tableKind: 'creditor_schedule',
+                    quote: 'Tražbina je osporena',
+                    recipientName: 'INA d.d.',
+                    recipientOib: '66124057408',
+                },
+            ],
+        }]);
+
+        expect(rows).toHaveLength(3);
+        const [claim, gl, contested] = rows;
+        expect(claim).toMatchObject({
+            accountPath: 'Claims:Bankruptcy:Rank1:oib-57509775367',
+            ledgerDomain: 'claims_bankruptcy',
+            isCreditorDomain: true,
+            isQuarantined: false,
+        });
+        // raw native posting is never mutated — only annotated
+        expect(claim.value).toBe(84500);
+        expect(claim.currency).toBe('EUR');
+
+        expect(gl).toMatchObject({
+            ledgerDomain: 'historical_gl',
+            isQuarantined: true,
+            isCreditorDomain: false,
+        });
+        expect(gl.accountPath).toBe('Historical:GL:BalanceSheet:1200');
+        expect(gl.value).toBe(75345);
+        expect(gl.currency).toBe('HRK');
+
+        expect(contested).toMatchObject({
+            ledgerDomain: 'claims_contested',
+            accountPath: 'Claims:Contested:oib-66124057408',
+            isCreditorDomain: true,
+            isQuarantined: false,
+        });
+    });
+
+    test('property/party/procedural rows are annotated too and dedupe preserves the annotation', () => {
+        const analyses = [{
+            id: 'coa-2',
+            docId: 'coa-2',
+            fileName: 'rješenje.pdf',
+            docLane: 'court_ruling',
+            contentHash: 'coa-2-hash',
+            propertyFlow: [{
+                description: 'Razlučno pravo na nekretnini',
+                identifier: 'zk.ul. 55',
+                value: 1000,
+                currency: 'EUR',
+                quote: 'razlučno pravo zk.ul. 55',
+                transferee: 'Zagrebačka banka d.d.',
+                transfereeOib: '92963223473',
+            }],
+            documentParties: [{ name: 'KERUM d.o.o. u stečaju', oib: '66124057408', role: 'dužnik' }],
+            proceduralEvents: [{ eventType: 'decision', outcome: 'granted', description: 'Usvaja se prigovor.' }],
+        }];
+        const rows = buildFactLedger(analyses);
+        const prop = rows.find((r) => r.kind === 'property');
+        expect(prop.ledgerDomain).toBe('claims_secured_mortgage');
+        expect(prop.accountPath).toBe('Claims:Secured:MortgageCap:55:oib-92963223473');
+        expect(prop.isCreditorDomain).toBe(true);
+
+        const party = rows.find((r) => r.kind === 'party');
+        expect(party.accountPath).toBeTruthy();
+        expect(party.ledgerDomain).toBeTruthy();
+
+        const proc = rows.find((r) => r.kind === 'procedural_outcome');
+        expect(proc.ledgerDomain).toBe('unclassified');
+        expect(proc.isCreditorDomain).toBe(false);
+        expect(proc.isQuarantined).toBe(false);
+
+        const deduped = dedupeLedgerRows(rows);
+        for (const row of deduped) {
+            expect(typeof row.accountPath).toBe('string');
+            expect(typeof row.ledgerDomain).toBe('string');
+            expect(typeof row.isCreditorDomain).toBe('boolean');
+            expect(typeof row.isQuarantined).toBe('boolean');
+        }
+    });
+});

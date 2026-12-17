@@ -126,8 +126,16 @@ describe('reconcileFlows for amount entries', () => {
     });
 
     test('empty flows yield empty output without throwing', () => {
-        expect(reconcileFlows(null)).toEqual({ conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [] });
-        expect(reconcileFlows({ entries: [] })).toEqual({ conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [] });
+        expect(reconcileFlows(null)).toEqual({
+            conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [],
+            balanceAssertions: [], padBaselines: [], claimLots: [], unlinkedCessions: [],
+            claimLotSummary: { booking: 'STRICT', lotCount: 0, unlinkedCessionCount: 0, unmatchedDistributionCount: 0, rankTotals: {}, cessionConservation: [] },
+        });
+        expect(reconcileFlows({ entries: [] })).toEqual({
+            conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [],
+            balanceAssertions: [], padBaselines: [], claimLots: [], unlinkedCessions: [],
+            claimLotSummary: { booking: 'STRICT', lotCount: 0, unlinkedCessionCount: 0, unmatchedDistributionCount: 0, rankTotals: {}, cessionConservation: [] },
+        });
     });
 
     test('K-03: equal values in HRK and EUR do not conflict (consolidated scale)', () => {
@@ -474,8 +482,16 @@ describe('reconcileFlows (unified engine)', () => {
     });
 
     test('empty flows yield empty output without throwing', () => {
-        expect(reconcileFlows(null, {})).toEqual({ conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [] });
-        expect(reconcileFlows({ entries: [] }, {})).toEqual({ conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [] });
+        expect(reconcileFlows(null, {})).toEqual({
+            conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [],
+            balanceAssertions: [], padBaselines: [], claimLots: [], unlinkedCessions: [],
+            claimLotSummary: { booking: 'STRICT', lotCount: 0, unlinkedCessionCount: 0, unmatchedDistributionCount: 0, rankTotals: {}, cessionConservation: [] },
+        });
+        expect(reconcileFlows({ entries: [] }, {})).toEqual({
+            conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [],
+            balanceAssertions: [], padBaselines: [], claimLots: [], unlinkedCessions: [],
+            claimLotSummary: { booking: 'STRICT', lotCount: 0, unlinkedCessionCount: 0, unmatchedDistributionCount: 0, rankTotals: {}, cessionConservation: [] },
+        });
     });
 
     test('168-creditor Diobeni popis produces zero cross-creditor conflict collisions and zero OIB/redni broj currency leaks', () => {

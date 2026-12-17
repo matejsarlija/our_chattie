@@ -1,11 +1,14 @@
 'use strict';
 
 const { validateOib } = require('../../utils/oibValidator');
+const { classifyLedgerAccount, isQuarantinedDomain } = require('./chartOfAccounts');
 
 const CORPORATE_SUFFIX_RE = /\b(?:d\.?\s*o\.?\s*o\.?|j\.?\s*d\.?\s*o\.?\s*o\.?|d\.?\s*d\.?|k\.?\s*d\.?|j\.?\s*t\.?\s*d\.?|u\s+(?:ste[cč]aj[ua]?|sta[cč]aju|strefaju|stecaj|likvidacij[ai]))\b/gi;
 const CORPORATE_SPELLED_RE = /\b(?:jednostavno\s+drustvo\s+s\s+ogranicenom\s+odgovornoscu|drustvo\s+s\s+ogranicenom\s+odgovornoscu|dionicko\s+drustvo|komanditno\s+drustvo|javno\s+trgovacko\s+drustvo)\b.*$/i;
 const PARENTHETICAL_ROLE_RE = /\(\s*(?:(?:prethodni|bivsi|raniji|novi|razlucni|stecajni)\s+)?(?:ovrhovoditelj|ovrsenik|vjerovnik|duznik|upravitelj|tuzitelj|tuzenik|predlagatelj|protustranka|cesionar|cedent|kupac|pravni\s+sljednik)(?:[^)]*)\)|\s*\(\s*u\s+(?:stecaju|likvidaciji)\s*\)/gi;
 const TRAILING_DATE_SUFFIX_RE = /(?:[\/\-–]\s*)?\b\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*$/;
+const PARENTHETICAL_DATE_RE = /\(\s*\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*\)/g;
+const PARENTHETICAL_PROTIV_RE = /\(\s*protiv\s+[^)]*\)/gi;
 const LAWSUIT_TAIL_RE = /\s+(?:protiv|vs\.?)\s+.*$/i;
 const LEADING_ROLE_WRAPPER_RE = /^(?:(?:prethodni|biv[sš]i|raniji|novi|razlu[cč]ni|ste[cč]ajni)\s+)?(?:tu[zž]itelj|tu[zž]enik|vjerovnik|du[zž]nik|upravitelj|punomo[cć]nik|ovrhovoditelj|ovr[sš]enik|predlagatelj|protustranka|cesionar|ustupitelj|cedent|kupac|prodavatelj|vlasnik|zakupodavac|zakupnik|osporavatelj)\s*(?:\(([^)]+)\)|[:\-–]\s*(.+))$/i;
 const LEADING_ROLE_PREFIX_RE = /^(?:(?:prethodni|biv[sš]i|raniji|novi|razlu[cč]ni|ste[cč]ajni)\s+)?(?:tu[zž]itelj|tu[zž]enik|vjerovnik|du[zž]nik|ste[cč]ajni\s+upravitelj|punomo[cć]nik|ovrhovoditelj|ovr[sš]enik|predlagatelj|protustranka|prodavatelj|vlasnik|zakupodavac|zakupnik|osporavatelj)\s+(?!\()/i;
@@ -19,8 +22,8 @@ const LEADING_ALLCAPS_WORD_RE = /^[A-ZČĆĐŠŽ]{4,}\b/;
 const TRAILING_CITY_COMMA_RE = /,\s*(?:Split|Zagreb|Rijeka|Osijek|Zadar|Šibenik|Sibenik|Dubrovnik|Pula|Varaždin|Varazdin|Karlovac)\s*$/i;
 const LEADING_NUMBERING_RE = /^\d+\.?\s+/;
 
-const ACCOUNTING_TOTAL_LABEL_RE = /(?:^|\b)(?:ukupno|sveukupno|rekapitulacija|grupa\s+\d+|prihodi\s+od|rashodi|gubici|odgo[dđ]eni\s+prihodi|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|kratkoro[cčć]n\w*\s+(?:obvez[ae]|rezerv(?:iranj|ranj|acij)\w*)|dugoro[cčć]n\w*\s+(?:obvez[ae]|rezerv(?:iranj|ranj|acij)\w*)|(?:amum|akum)\.?\s*amort\w*|materijaln\w*\s+tro[sš]kov\w*)\b|^(?:svega|zbroj|sintetika\b|analitika\b|tabela\s+[ivxlcdm\d]+|tablica\s+[ivxlcdm\d]+|ukupn[aoe]\s+(?:aktiva|pasiva|imovina|obveze|prihodi|rashodi|vrijednost|tra[zž]bina)|preneseni\s+gubitak|gubitak\s+teku[cć]e\s+godine|dobit\s+teku[cć]e\s+godine|klasa\s+\d+|kapital\s+i\s+rezerve|izvanbilan[cč]ni\s+zapisi|aktiva|pasiva|(?:zatezne\s+)?kamat[ae]|glavnica|tro[sš]kovi\s+ste[cč]ajnog\s+postupka|(?:prvi|drugi|tre[cć]i|i+\.?)\s+vi[sš]i\s+isplatni\s+red|ostali\s+vjerovnici|radnici|dobavlja[cč]i|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
-const NON_PARTY_ACCOUNT_LABEL_RE = /^(?:potra[zž]ivanj[ae]\s+(?:od|za|prema|po)\b|obvez[ae]\s+(?:prema|za|po)\b|dani\s+zajmovi\b|primljeni\s+zajmovi\b|dug\.?\s*kredit|kratk\.?\s*kredit|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|dugoro[cčć]n|kratkoro[cčć]n|grad\.?\s*obj|gra[dđ]\.?\s*obj|(?:amum|akum)\.?\s*amort\w*|poslovn[ia]\s+(?:prostor|zgrada)\b|zemlji[sš]t[ea]\b|zalihe\b|blagajna\b|konto\s*\d+|tro[sš]kovi\s+(?:postupka|ukupno|ste[cč]ajnog\s+postupka)\b|materijaln\w*\s+tro[sš]kov\w*|nerealno\s+procijenjena|rezerv(?:iranj|ranj|acij)|grupa\s+\d+|prihodi\s+od\b|rashodi\b|gubici\b|odgo[dđ]eni\s+prihodi\b)|^(?:kupac|cesionar(?:\s*\([^)]*\))?|cedent(?:\s*\([^)]*\))?|cesionari\b.*|vjerovnik|du[zž]nik|ste[cč]ajni\s+(?:du[zž]nik|upravitelj|vjerovnik)(?:\s*\([^)]*\))?|razlu[cč]ni\s+vjerovnik|ovrhovoditelj|ovr[sš]enik|predlagatelj|protustranka|tu[zž]itelj|tu[zž]enik|sud|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|(?:zatezne\s+)?kamat[ae]|glavnica|ostali\s+vjerovnici|radnici|dobavlja[cč]i|(?:primatelj|ustupitelj|prenositelj|stjecatelj)(?:\s+tra[zž]bin[ae])?|novi\s+vjerovnik|raniji\s+vjerovnik|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
+const ACCOUNTING_TOTAL_LABEL_RE = /(?:^|\b)(?:ukupno|sveukupno|rekapitulacija|grupa\s+\d+|prihodi\s+od|rashodi|gubici|odgo[dđ]eni\s+prihodi|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|kratkoro[cčć]n\w*\s+(?:obvez[ae]|rezerv(?:iranj|ranj|acij)\w*)|dugoro[cčć]n\w*\s+(?:obvez[ae]|rezerv(?:iranj|ranj|acij)\w*)|(?:amum|akum)\.?\s*amort\w*|materijaln\w*\s+tro[sš]kov\w*)\b|^(?:svega|zbroj|sintetika\b|analitika\b|bruto\s+bilanca\b|neto\s+bilanca\b|glavna\s+knjiga\b|tabela\s+[ivxlcdm\d]+|tablica\s+[ivxlcdm\d]+|ukupn[aoe]\s+(?:aktiva|pasiva|imovina|obveze|prihodi|rashodi|vrijednost|tra[zž]bina)|preneseni\s+gubitak|gubitak\s+teku[cć]e\s+godine|dobit\s+teku[cć]e\s+godine|klasa\s+\d+|kapital\s+i\s+rezerve|izvanbilan[cč]ni\s+zapisi|aktiva|pasiva|(?:zatezne\s+)?kamat[ae]|glavnica|tro[sš]kovi\s+ste[cč]ajnog\s+postupka|(?:prvi|drugi|tre[cć]i|iv|v|i{1,3})\.?\s+vi[sš]\w*\s+isplatn\w*\s+red\w*|ste[cč]ajni\s+vjerovnici\b|svi\s+(?:ostali\s+)?vjerovnici\b|vjerovnici\s+(?:i+\.?|ii+\.?|iii+\.?|prvog|drugog|vi[sš]eg|ni[zž]eg)\s*|ostali\s+vjerovnici|radnici|dobavlja[cč]i|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
+const NON_PARTY_ACCOUNT_LABEL_RE = /^(?:potra[zž]ivanj[ae]\s+(?:od|za|prema|po|du[zž]nika)\b|potra[zž]ivan\w*\s+(?:od|prema)\b|obvez[ae]\s+(?:prema|za|po)\b|dani\s+zajmovi\b|primljeni\s+zajmovi\b|dug\.?\s*kredit|kratk\.?\s*kredit|dug\.?\s*obv\.?|dev\.?\s*dug\.?\s*kr\.?|dugor\.?\s*kr\.?|dugoro[cčć]n|kratkoro[cčć]n|grad\.?\s*obj|gra[dđ]\.?\s*obj|(?:amum|akum)\.?\s*amort\w*|poslovn[ia]\s+(?:prostor|zgrada)\b|zemlji[sš]t[ea]\b|nekretnin\w*\b|katastarsk\w*\s+[cč]estica\b|zk\.?\s*ul\.?\s*br\.?\b|zalihe\b|blagajna\b|konto\s*\d+|analiti[cč]ki\s+(?:konto|ra[cč]un)\b|sinteti[cč]ki\s+(?:konto|ra[cč]un)\b|sintetika\b|analitika\b|bruto\s+bilanca\b|neto\s+bilanca\b|glavna\s+knjiga\b|tro[sš]kovi\s+(?:postupka|ukupno|ste[cč]ajnog\s+postupka)\b|materijaln\w*\s+tro[sš]kov\w*|nerealno\s+procijenjena|rezerv(?:iranj|ranj|acij)|grupa\s+\d+|prihodi\s+od\b|rashodi\b|gubici\b|odgo[dđ]eni\s+prihodi\b)|^(?:kupac|cesionar(?:\s*\([^)]*\))?|cedent(?:\s*\([^)]*\))?|cesionari\b.*|vjerovnik|du[zž]nik|ste[cč]ajni\s+(?:du[zž]nik|upravitelj|vjerovnik)(?:\s*\([^)]*\))?|razlu[cč]ni\s+vjerovnik|ovrhovoditelj|ovr[sš]enik|predlagatelj|protustranka|tu[zž]itelj|tu[zž]enik|sud|ste[cč]ajna\s+masa(?:\s+u\s+ste[cč]aju)?|(?:zatezne\s+)?kamat[ae]|glavnica|ostali\s+vjerovnici|radnici|dobavlja[cč]i|(?:primatelj|ustupitelj|prenositelj|stjecatelj)(?:\s+tra[zž]bin[ae])?|novi\s+vjerovnik|raniji\s+vjerovnik|zavr[sš]n[ae]\s+diob[ae]|unov[cč]enj[ae]\s+imovin[ae])\s*$/iu;
 const SLASH_DATE_TAG_RE = /^[^/]{1,30}\s*\/\s*\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*$/;
 const DISPLAY_CAPTION_TAIL_RE = /\s+(?:protiv\s+.*|vs\.?\s+.*|kao\s+\w+\s+za\s+.*)$/i;
 
@@ -97,6 +100,22 @@ function isNonPartyAccountLabel(value) {
         || isRoleOnlyLabel(cleaned);
 }
 
+// Wave 3 (Item 20) — domain gating: GL accounts (Historical:GL), real-estate
+// descriptions (Estate:Assets) and debtor receivables (Estate:Receivables)
+// must never create bankruptcy creditor rows in canonical_parties.
+const NON_CREDITOR_PARTY_DOMAINS = new Set(['historical_gl', 'estate_assets', 'estate_receivables']);
+
+function isNonCreditorPartyLabel(name, context = {}) {
+    if (!name || typeof name !== 'string') return false;
+    const { ledgerDomain } = classifyLedgerAccount({
+        kind: 'party',
+        description: name,
+        tableKind: context.tableKind || null,
+        docLane: context.docLane || null,
+    });
+    return isQuarantinedDomain(ledgerDomain) || NON_CREDITOR_PARTY_DOMAINS.has(ledgerDomain);
+}
+
 function isMultiPartyCaption(rawName) {
     if (typeof rawName !== 'string') return false;
     const trimmed = rawName.trim();
@@ -146,6 +165,7 @@ function preprocessPartyName(name) {
     }
     value = value
         .replace(LAWSUIT_TAIL_RE, ' ')
+        .replace(PARENTHETICAL_PROTIV_RE, ' ')
         .replace(INLINE_OIB_RE, ' ')
         .replace(TRAILING_CITY_COMMA_RE, ' ')
         .replace(TRAILING_I_DR_RE, ' ');
@@ -160,6 +180,8 @@ function normalizePartyName(name) {
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
         .replace(PARENTHETICAL_ROLE_RE, ' ')
+        .replace(PARENTHETICAL_PROTIV_RE, ' ')
+        .replace(PARENTHETICAL_DATE_RE, ' ')
         .replace(TRAILING_DATE_SUFFIX_RE, ' ')
         .replace(CORPORATE_SUFFIX_RE, ' ')
         .replace(/[^a-z0-9\s]/g, ' ')
@@ -514,12 +536,12 @@ function buildCanonicalParties(analyses = [], entries = []) {
         return !namesShareIdentity(normName, topName);
     };
 
-    const recordSighting = ({ name, oib, role, docId = null, grounded }) => {
+    const recordSighting = ({ name, oib, role, docId = null, grounded, context = {} }) => {
         const cleanName = cleanString(name);
-        if (cleanName && isAccountingTotalLabel(cleanName)) return null;
+        if (cleanName && (isAccountingTotalLabel(cleanName) || isNonCreditorPartyLabel(cleanName, context))) return null;
         const validOib = extractValidOib(oib);
         const isRoleOnly = Boolean(cleanName && isRoleOnlyLabel(cleanName));
-        if (!validOib && cleanName && (isNonPartyAccountLabel(cleanName) || (SLASH_DATE_TAG_RE.test(cleanName) && !resolveNameOib(normalizePartyName(cleanName))))) return null;
+        if (!validOib && cleanName && (isNonPartyAccountLabel(cleanName) || isNonCreditorPartyLabel(cleanName, context) || (SLASH_DATE_TAG_RE.test(cleanName) && !resolveNameOib(normalizePartyName(cleanName))))) return null;
         const normName = isRoleOnly ? '' : normalizePartyName(cleanName || '');
         if (!validOib && !normName) return null;
 
@@ -620,25 +642,31 @@ function buildCanonicalParties(analyses = [], entries = []) {
     }
     for (const analysis of Array.isArray(analyses) ? analyses : []) {
         const docId = analysis?.docId || analysis?.id || null;
+        const docContext = {
+            docLane: analysis?.docLane || analysis?.extraction?.docLane || null,
+            tableKind: analysis?.tableKind || analysis?.extraction?.tableKind || null,
+        };
         for (const p of Array.isArray(analysis?.parties) ? analysis.parties : []) {
             if (p && typeof p === 'object') {
-                recordSighting({ name: p.name, oib: p.oib, role: p.role, docId, grounded: p.grounded });
+                recordSighting({ name: p.name, oib: p.oib, role: p.role, docId, grounded: p.grounded, context: { ...docContext, tableKind: p.tableKind || docContext.tableKind } });
             }
         }
         for (const p of Array.isArray(analysis?.documentParties) ? analysis.documentParties : []) {
             if (p && typeof p === 'object') {
-                recordSighting({ name: p.name, oib: p.oib, role: p.role, docId, grounded: p.grounded });
+                recordSighting({ name: p.name, oib: p.oib, role: p.role, docId, grounded: p.grounded, context: { ...docContext, tableKind: p.tableKind || docContext.tableKind } });
             }
         }
         for (const amt of Array.isArray(analysis?.amounts) ? analysis.amounts : []) {
             if (!amt || typeof amt !== 'object') continue;
-            recordSighting({ name: amt.payerName, oib: amt.payerOib, role: 'platitelj', docId, grounded: amt.grounded });
-            recordSighting({ name: amt.recipientName, oib: amt.recipientOib, role: 'primatelj', docId, grounded: amt.grounded });
+            const amtContext = { ...docContext, tableKind: amt.tableKind || docContext.tableKind };
+            recordSighting({ name: amt.payerName, oib: amt.payerOib, role: 'platitelj', docId, grounded: amt.grounded, context: amtContext });
+            recordSighting({ name: amt.recipientName, oib: amt.recipientOib, role: 'primatelj', docId, grounded: amt.grounded, context: amtContext });
         }
         for (const prop of Array.isArray(analysis?.propertyFlow) ? analysis.propertyFlow : []) {
             if (!prop || typeof prop !== 'object') continue;
-            recordSighting({ name: prop.transferor, oib: prop.transferorOib, role: 'prenositelj', docId, grounded: prop.grounded });
-            recordSighting({ name: prop.transferee, oib: prop.transfereeOib, role: 'stjecatelj', docId, grounded: prop.grounded });
+            const propContext = { ...docContext, tableKind: prop.tableKind || docContext.tableKind };
+            recordSighting({ name: prop.transferor, oib: prop.transferorOib, role: 'prenositelj', docId, grounded: prop.grounded, context: propContext });
+            recordSighting({ name: prop.transferee, oib: prop.transfereeOib, role: 'stjecatelj', docId, grounded: prop.grounded, context: propContext });
         }
     }
 
@@ -655,10 +683,36 @@ function buildCanonicalParties(analyses = [], entries = []) {
             || b.entry.aliases.size - a.entry.aliases.size
             || a.entry.canonicalPartyId.localeCompare(b.entry.canonicalPartyId));
 
+    // Wave 3 (Item 20) — Pass 3 must NEVER merge across differing Roman
+    // numerals ("I. višeg" vs "II. višeg"), differing Arabic digits
+    // ("Grupa 1" vs "Grupa 2"), or ne- prefixes ("Nematerijalna" vs
+    // "Materijalna"). Such pairs are different legal entities, not typos.
+    const ROMAN_NUMERAL_TOKEN_RE = /^(?:i{1,3}|iv|v|vi{0,3}|ix|x)$/;
+    const hasConflictingDistinguisher = (a, b) => {
+        const romansOf = (entry) => new Set(entry.tokenArray.filter((tok) => ROMAN_NUMERAL_TOKEN_RE.test(tok)));
+        const digitsOf = (entry) => new Set(entry.tokenArray.filter((tok) => /^\d+$/.test(tok)));
+        const romansA = romansOf(a);
+        const romansB = romansOf(b);
+        if (romansA.size > 0 || romansB.size > 0) {
+            if (romansA.size !== romansB.size || ![...romansA].every((tok) => romansB.has(tok))) return true;
+        }
+        const digitsA = digitsOf(a);
+        const digitsB = digitsOf(b);
+        if (digitsA.size > 0 || digitsB.size > 0) {
+            if (digitsA.size !== digitsB.size || ![...digitsA].every((tok) => digitsB.has(tok))) return true;
+        }
+        const hasNePrefixConflict = (from, to) => from.tokenArray.some(
+            (tok) => tok.length > 3 && tok.startsWith('ne') && to.tokens.has(tok.slice(2)),
+        );
+        if (hasNePrefixConflict(a, b) || hasNePrefixConflict(b, a)) return true;
+        return false;
+    };
+
     const canMergeOibless = (target, candidate) => {
         const t = target.meta;
         const c = candidate.meta;
         if (!t.normName || !c.normName) return false;
+        if (hasConflictingDistinguisher(t, c)) return false;
         if (
             (t.stem && t.stem === c.normName)
             || (c.stem && c.stem === t.normName)
@@ -706,11 +760,11 @@ function buildCanonicalParties(analyses = [], entries = []) {
 
     const resolve = (name, oib = null) => {
         const cleanName = cleanString(name);
-        if (cleanName && isAccountingTotalLabel(cleanName)) return null;
+        if (cleanName && (isAccountingTotalLabel(cleanName) || isNonCreditorPartyLabel(cleanName))) return null;
         const validOib = extractValidOib(oib);
         const isRoleOnly = Boolean(cleanName && isRoleOnlyLabel(cleanName));
         if (validOib) {
-            if (isRoleOnly) return null;
+            if (isRoleOnly || isNonCreditorPartyLabel(cleanName)) return null;
             const normForOib = cleanName ? normalizePartyName(cleanName) : '';
             if (normForOib && isConflictingOibName(normForOib, validOib)) {
                 const nameBoundOib = resolveNameOib(normForOib);
@@ -753,6 +807,7 @@ module.exports = {
     isAccountingTotalLabel,
     isRoleOnlyLabel,
     isNonPartyAccountLabel,
+    isNonCreditorPartyLabel,
     pickBestDisplayName,
     canonicalizePartyRole,
     extractValidOib,

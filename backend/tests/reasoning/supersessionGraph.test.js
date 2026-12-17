@@ -213,3 +213,106 @@ describe('Wave C: speech-act gating, pair exclusivity, entryDate chronology', ()
         expect(newDoc.decisionDate).toBe('2022-01-27');
     });
 });
+
+describe('Wave 3 (Item 20): tie-breaker, chain skipping, lane/case scoping, current_state', () => {
+    const scheduleDoc = (docId, { entryDate, sourceEntryIndex, filingSuffix, lane = 'creditor_schedule', fileName = '1. djelomična dioba.pdf', amounts = [{ description: 'Stavka', amount: 1, currency: 'EUR' }] } = {}) => ({
+        id: docId,
+        docId,
+        fileName,
+        docLane: lane,
+        entryDate,
+        sourceEntryIndex,
+        proceduralEvents: [{ filingReference: `St-2/2013-${filingSuffix}` }],
+        amounts,
+    });
+
+    test('on tied dates the LARGER sourceEntryIndex supersedes the smaller one (consistent with compareDocsChronologically)', () => {
+        const graph = buildSupersessionGraph([
+            scheduleDoc('early', { entryDate: '2024-05-01', sourceEntryIndex: 10, filingSuffix: 100 }),
+            scheduleDoc('late', { entryDate: '2024-05-01', sourceEntryIndex: 20, filingSuffix: 200 }),
+        ]);
+        expect(graph.edges).toEqual([
+            expect.objectContaining({ type: 'supersedes', fromDocId: 'late', toDocId: 'early', details: expect.objectContaining({ chronological: true }) }),
+        ]);
+        expect(graph.activeFrontierDocIds).toEqual(['late']);
+    });
+
+    test('an intervening admin notice does not sever the supersession chain between two schedules', () => {
+        const graph = buildSupersessionGraph([
+            scheduleDoc('sched-v1', { entryDate: '2024-01-01', sourceEntryIndex: 1, filingSuffix: 101 }),
+            {
+                id: 'notice', docId: 'notice', fileName: 'Obavijest.pdf', docLane: 'admin_notice',
+                entryDate: '2024-06-01', sourceEntryIndex: 2,
+                proceduralEvents: [{ filingReference: 'St-2/2013-102' }],
+                amounts: [],
+            },
+            scheduleDoc('sched-v2', { entryDate: '2024-09-01', sourceEntryIndex: 3, filingSuffix: 103 }),
+        ]);
+        const chainEdge = graph.edges.find((e) => e.fromDocId === 'sched-v2' && e.toDocId === 'sched-v1');
+        expect(chainEdge).toBeTruthy();
+        expect(chainEdge.type).toBe('supersedes');
+        expect(graph.edges.some((e) => e.fromDocId === 'notice')).toBe(false);
+        expect(graph.activeFrontierDocIds).toEqual(expect.arrayContaining(['sched-v2', 'notice']));
+        expect(graph.activeFrontierDocIds).not.toContain('sched-v1');
+    });
+
+    test('a short prose court_ruling never supersedes an authoritative creditor_schedule on the same distribution', () => {
+        const graph = buildSupersessionGraph([
+            scheduleDoc('kerum-129', { entryDate: '2024-01-01', sourceEntryIndex: 1, filingSuffix: 201 }),
+            scheduleDoc('prose-ruling', { entryDate: '2024-08-01', sourceEntryIndex: 2, filingSuffix: 202, lane: 'court_ruling', amounts: [] }),
+        ]);
+        expect(graph.edges.filter((e) => e.type === 'supersedes')).toEqual([]);
+        expect(graph.activeFrontierDocIds).toEqual(expect.arrayContaining(['kerum-129', 'prose-ruling']));
+        const keys = new Set(graph.documents.map((d) => d.trackKey));
+        expect([...keys].some((k) => k.includes('creditor_schedule'))).toBe(true);
+        expect([...keys].some((k) => k.includes('court_ruling'))).toBe(true);
+    });
+
+    test('snapshot tracks are case-scoped with the register prefix preserved and filename fallback', () => {
+        expect(deriveTrackKey({
+            fileName: 'Rješenje St-2_2013-747.pdf',
+        })).toBe('snapshot|unclassified|none|odluka:St-2/2013-747');
+        // leading register prefix preserved: 4 St-2/2013 ≠ St-2/2013
+        expect(deriveTrackKey({ fileName: 'Rješenje 4 St-2_2013-747.pdf' }))
+            .toBe('snapshot|unclassified|none|odluka:4 St-2/2013-747');
+        // bare root case number is never used as a scope
+        expect(deriveTrackKey({
+            fileName: '1. djelomična dioba.pdf',
+            docLane: 'creditor_schedule',
+            caseNumber: 'St-2/2013',
+        })).toBe('djelomicna_1|unclassified|none|all|creditor_schedule');
+        expect(deriveTrackKey({
+            fileName: '1. djelomična dioba.pdf',
+            docLane: 'creditor_schedule',
+            proceduralEvents: [{ filingReference: '4 St-2/2013-100' }],
+        })).toBe('djelomicna_1|unclassified|none|all|creditor_schedule|case:4 St-2/2013');
+        expect(deriveTrackKey({
+            fileName: '1. djelomična dioba.pdf',
+            docLane: 'creditor_schedule',
+            proceduralEvents: [{ filingReference: 'St-2/2013-100' }],
+        })).toBe('djelomicna_1|unclassified|none|all|creditor_schedule|case:St-2/2013');
+    });
+
+    test('current_state snapshot stays with the active head and is not clobbered on the default track', () => {
+        const graph = buildSupersessionGraph([
+            { id: 'a', docId: 'a', fileName: 'Popis.pdf', proceduralEvents: [{ filingReference: 'St-2/2013-10' }], amounts: [{ description: 'Stavka', amount: 1, currency: 'EUR' }] },
+            { id: 'b', docId: 'b', fileName: 'Popis 2.pdf', proceduralEvents: [{ filingReference: 'St-2/2013-11' }], amounts: [{ description: 'Stavka', amount: 2, currency: 'EUR' }] },
+            { id: 'c', docId: 'c', fileName: 'Popis 3.pdf', proceduralEvents: [{ filingReference: 'St-2/2013-12' }], amounts: [{ description: 'Stavka', amount: 3, currency: 'EUR' }] },
+            {
+                id: 'd', docId: 'd', fileName: 'Ispravak popisa.pdf',
+                proceduralEvents: [{ eventType: 'correction', filingReference: 'St-2/2013-13', targetFilingReference: 'St-2/2013-12' }],
+                amounts: [{ description: 'Stavka', amount: 33, currency: 'EUR' }],
+            },
+            { id: 'e', docId: 'e', fileName: 'Popis 4.pdf', proceduralEvents: [{ filingReference: 'St-2/2013-14' }], amounts: [{ description: 'Stavka', amount: 4, currency: 'EUR' }] },
+        ]);
+        expect(graph.edges).toEqual([expect.objectContaining({ type: 'amends', fromDocId: 'd', toDocId: 'c' })]);
+        const state = graph.currentState.find((s) => s.trackKey === 'snapshot|unclassified|none|all');
+        expect(state).toBeDefined();
+        expect(state.docId).toBe('e');
+        expect(state.activeDocIds).toEqual(expect.arrayContaining(['a', 'b', 'c', 'e']));
+        expect(state.activeDocIds).not.toContain('d');
+        // the amended doc's overlaid snapshot (amount 33) must NOT clobber the
+        // catch-all track state whose active head is 'e'
+        expect(state.snapshot.amounts[0].amount).not.toBe(33);
+    });
+});

@@ -8,8 +8,16 @@ function makeAnalysis(id, fileName, propertyFlow, amounts = []) {
 
 describe('canonical flow reconciliation and property lifecycle', () => {
     test('empty flow input returns empty output without errors', () => {
-        expect(reconcileFlows({ entries: [] })).toEqual({ conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [] });
-        expect(reconcileFlows(null)).toEqual({ conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [] });
+        expect(reconcileFlows({ entries: [] })).toEqual({
+            conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [],
+            balanceAssertions: [], padBaselines: [], claimLots: [], unlinkedCessions: [],
+            claimLotSummary: { booking: 'STRICT', lotCount: 0, unlinkedCessionCount: 0, unmatchedDistributionCount: 0, rankTotals: {}, cessionConservation: [] },
+        });
+        expect(reconcileFlows(null)).toEqual({
+            conflicts: [], openQuestions: [], validationWarnings: [], valueChanges: [],
+            balanceAssertions: [], padBaselines: [], claimLots: [], unlinkedCessions: [],
+            claimLotSummary: { booking: 'STRICT', lotCount: 0, unlinkedCessionCount: 0, unmatchedDistributionCount: 0, rankTotals: {}, cessionConservation: [] },
+        });
         expect(collectFlows([])).toEqual({ count: 0, entries: [], currencyTotals: {}, hasFlows: false });
     });
 

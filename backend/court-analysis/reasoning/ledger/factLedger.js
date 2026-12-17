@@ -12,6 +12,7 @@ const { convertToEur } = require('./currencyConversion');
 const { buildCanonicalParties, ACCOUNTING_TOTAL_LABEL_RE, extractValidOib } = require('./partyRegistry');
 const { normalizePaymentRank } = require('./paymentRank');
 const { checkAmountAgainstQuote } = require('./grounding');
+const { classifyLedgerAccount } = require('./chartOfAccounts');
 
 const EXPLICIT_EUR_MARKER_RE = /(?:\beur(?:a|o|i|ima)?\b|€)/iu;
 const VALUTNA_KLAUZULA_RE = /\bvalutn\w*\s+klauzul\w*/iu;
@@ -171,6 +172,15 @@ function buildFactLedger(analyses, { partyRegistry = null } = {}) {
             docSeenCounts.set(baseKey, ordinal + 1);
             row.id = computeRowId(row, ordinal);
             row.docLane = row.docLane ?? doc.docLane;
+            // Wave 3 (Item 16) — Beancount-inspired chart-of-accounts annotation.
+            // Pure derivation from existing row fields: raw native-currency
+            // postings are never mutated, and no schema bump is needed (the
+            // fields persist naturally inside raw_json when serialized).
+            const accountInfo = classifyLedgerAccount(row, { docLane: row.docLane || doc.docLane });
+            row.accountPath = accountInfo.accountPath;
+            row.ledgerDomain = accountInfo.ledgerDomain;
+            row.isCreditorDomain = accountInfo.isCreditorDomain;
+            row.isQuarantined = accountInfo.isQuarantined;
             // #13 — overlay provenance: rows produced by an `amends` patch keep the
             // patch document as their sourceDocId/patchedFromDocId instead of
             // silently mixing base docId with patch sourceChunkIds.

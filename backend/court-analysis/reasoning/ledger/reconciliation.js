@@ -22,6 +22,12 @@
 
 const { normalizeText } = require('../retrieval/indexer');
 const { reconcileTrazbinaLifecycle, formatValue } = require('./propertyFlow');
+const { buildClaimLotLedger } = require('./claimLots');
+const {
+    buildBalanceAssertions,
+    evaluateBalanceAssertions,
+    computePadBaselines,
+} = require('./balanceAssertions');
 const { ACCOUNTING_TOTAL_LABEL_RE, NON_PARTY_ACCOUNT_LABEL_RE } = require('./partyRegistry');
 
 const DIVERGENCE_RATIO_THRESHOLD = 1.05;
@@ -480,13 +486,30 @@ function reconcileFlows(flows, context = {}) {
 
     // --- 3. Tražbina lifecycle (run over allEntries before supersession pruning
     // so earlier prijava -> later ustup cession chains remain intact). ------
+    const trazbinaEntries = allEntries.filter((e) => e?.assetType === 'tražbina');
     const lifecycle = reconcileTrazbinaLifecycle(
-        allEntries.filter((e) => e?.assetType === 'tražbina'),
+        trazbinaEntries,
         allEntries,
         context
     );
     conflicts.push(...lifecycle.conflicts);
     openQuestions.push(...lifecycle.openQuestions);
+
+    // --- 3b. Wave 3 accounting bridge (Items 17/18/19/21) -------------------
+    // propertyFlow (tražbina) ↔ amounts[] (novac) are bridged into ONE
+    // double-entry lot ledger: registered claims become lots, `ustup` is a
+    // zero-sum -X/+X transfer, `namirenje`/`prebijanje` reduces the lot.
+    // Table UKUPNO/total rows become `balance` assertions evaluated against
+    // realized non-total postings, and authoritative snapshot transitions get
+    // explicit `pad` baselines. All of it is deterministic $0 and never throws.
+    const lotLedger = buildClaimLotLedger(allEntries, trazbinaEntries, {
+        booking: context?.booking === 'lenient' ? 'lenient' : 'STRICT',
+    });
+    const balanceAssertions = evaluateBalanceAssertions(
+        buildBalanceAssertions(allEntries),
+        allEntries,
+    );
+    const padBaselines = computePadBaselines(balanceAssertions);
 
     // --- 4. K-04 tie-break residue: source-stated dual figures that do NOT
     // match the fixed rate. The EUR figure already won outright for all math
@@ -502,7 +525,24 @@ function reconcileFlows(flows, context = {}) {
         });
     }
 
-    return { conflicts, openQuestions: dedupeQuestions(openQuestions), validationWarnings: dedupeQuestions(validationWarnings), valueChanges: lifecycle.valueChanges };
+    return {
+        conflicts,
+        openQuestions: dedupeQuestions(openQuestions),
+        validationWarnings: dedupeQuestions(validationWarnings),
+        valueChanges: lifecycle.valueChanges,
+        balanceAssertions,
+        padBaselines,
+        claimLots: lotLedger.lots,
+        unlinkedCessions: lotLedger.unlinkedCessions,
+        claimLotSummary: {
+            booking: lotLedger.booking,
+            lotCount: lotLedger.lots.length,
+            unlinkedCessionCount: lotLedger.unlinkedCessions.length,
+            unmatchedDistributionCount: lotLedger.unmatchedDistributions.length,
+            rankTotals: lotLedger.rankTotals,
+            cessionConservation: lotLedger.cessionConservation,
+        },
+    };
 }
 
 module.exports = { reconcileFlows, isSameDocument, descriptionKey, formatSourceValue, dedupeQuestions };

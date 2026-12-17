@@ -5,8 +5,7 @@ const { reconcileFlows } = require('./reconciliation');
 const { countGroundedClaims } = require('./grounding');
 const { classifyFileFailureDetailed } = require('../../../http/friendlyAnalysisError');
 const { buildFactLedger, dedupeLedgerRows } = require('./factLedger');
-const { normalizePaymentRank } = require('./paymentRank');
-const { buildCreditorDigest } = require('./creditorDigest');
+const { buildCreditorDigest, computeActiveClaimTotalsByParty } = require('./creditorDigest');
 const {
     buildCanonicalParties,
     tokenSortSimilarity,
@@ -416,7 +415,6 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         { activeFrontierDocIds: supersessionGraph.activeFrontierDocIds },
     );
 
-    const activeFrontierSet = new Set(supersessionGraph.activeFrontierDocIds || []);
     const docLaneByDocId = new Map(analyses.map((a) => [a.docId || a.id, a.docLane || null]));
     const trackKeyByDocId = new Map((supersessionGraph.documents || []).map((d) => [d.docId, d.trackKey || null]));
     const duznikParty = partyRegistry.parties.find((p) => Array.isArray(p.roles) && p.roles.includes('duznik') && p.oib);
@@ -424,21 +422,6 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         ? String(pkg.query.value).trim()
         : (duznikParty?.oib || pkg.identity?.participantOibs?.[0] || null);
     const factCountByParty = new Map();
-    const perDocClaimSumsByParty = new Map();
-    const EXCLUDED_CLAIM_ROLES = new Set(['total', 'subtotal', 'cost', 'fee', 'paid']);
-    const isRowInActiveFrontier = (row) => {
-        if (activeFrontierSet.size === 0) return true;
-        const docId = row.docId || row.doc?.docId || row.doc?.analysisId || null;
-        if (docId && activeFrontierSet.has(docId)) return true;
-        if (Array.isArray(row.filings)) {
-            return row.filings.some((f) => {
-                const fId = f?.docId || f?.sourceId || f?.analysisId || null;
-                return fId && activeFrontierSet.has(fId);
-            });
-        }
-        return !docId;
-    };
-
     for (const row of factLedger) {
         if (!row) continue;
         const referencedParties = new Set([
@@ -451,77 +434,24 @@ function attachAnalysesToEvidencePackage(pkg, processedCases, clusterId = null, 
         for (const pId of referencedParties) {
             factCountByParty.set(pId, (factCountByParty.get(pId) || 0) + 1);
         }
-
-        if (row.kind !== 'amount') continue;
-        const docId = row.docId || row.doc?.docId || row.doc?.analysisId || null;
-        if (!isRowInActiveFrontier(row)) continue;
-        if (row.amountRole && EXCLUDED_CLAIM_ROLES.has(row.amountRole)) continue;
-        if (!row.amountRole || (row.amountRole !== 'line_item' && row.amountRole !== 'principal')) continue;
-        if (row.direction === 'rejected') continue;
-        if (!Number.isFinite(row.valueEur) || row.valueEur <= 0) continue;
-
-        const hasRecipient = Boolean(row.parties?.recipientName || row.parties?.recipientOib);
-        const resolvedRecipientId = hasRecipient
-            ? partyRegistry.resolve(row.parties?.recipientName, row.parties?.recipientOib)
-            : null;
-        if (hasRecipient && resolvedRecipientId === null) continue;
-        const creditorPartyId = resolvedRecipientId
-            || row.parties?.recipientCanonicalPartyId
-            || (row.canonicalPartyId && row.parties?.payerCanonicalPartyId !== row.canonicalPartyId ? row.canonicalPartyId : null);
-        if (!creditorPartyId) continue;
-
-        if (!perDocClaimSumsByParty.has(creditorPartyId)) {
-            perDocClaimSumsByParty.set(creditorPartyId, new Map());
-        }
-        const byRank = perDocClaimSumsByParty.get(creditorPartyId);
-        const rankInfo = normalizePaymentRank(row.isplatniRed);
-        const rankKey = rankInfo.label || (rankInfo.collective ? 'Niži isplatni redovi' : 'Neklasificirano');
-        if (!byRank.has(rankKey)) {
-            byRank.set(rankKey, new Map());
-        }
-        const byDoc = byRank.get(rankKey);
-        const docKey = docId || '__nodoc__';
-        if (!byDoc.has(docKey)) {
-            byDoc.set(docKey, {
-                sum: 0,
-                seenCents: new Set(),
-                isSchedule: docId ? docLaneByDocId.get(docId) === 'creditor_schedule' : false,
-            });
-        }
-        const bucket = byDoc.get(docKey);
-        const regKey = row.claimRegistryNumber ? String(row.claimRegistryNumber).trim() : '';
-        const centsKey = `${Math.round(row.valueEur * 100)}|${regKey}`;
-        if (!docId || !bucket.seenCents.has(centsKey)) {
-            bucket.seenCents.add(centsKey);
-            bucket.sum += row.valueEur;
-        }
     }
 
-    const maxFromRankDocs = (byDocMap) => {
-        if (!byDocMap || byDocMap.size === 0) return 0;
-        const entries = [...byDocMap.values()];
-        const scheduleEntries = entries.filter((item) => item.isSchedule);
-        const pool = scheduleEntries.length > 0 ? scheduleEntries : entries;
-        return Math.max(...pool.map((item) => item.sum));
-    };
+    // Single source of truth: creditorDigest.js owns claim realization (domain
+    // isolation, recital separation, authoritative-source priority). The old
+    // inline perDocClaimSumsByParty aggregation lived here as a duplicate.
+    const activeClaimTotals = computeActiveClaimTotalsByParty({
+        rows: factLedger,
+        resolveRecipient: (name, oib) => partyRegistry.resolve(name, oib),
+        activeFrontierDocIds: supersessionGraph.activeFrontierDocIds,
+        docLaneByDocId,
+        queryDebtorOib,
+    });
 
     for (const party of partyRegistry.parties) {
         const pId = party.canonicalPartyId;
         party.factCount = factCountByParty.get(pId) || 0;
         const isQueryDebtor = Boolean(queryDebtorOib && (party.oib === queryDebtorOib || pId === `oib:${queryDebtorOib}`));
-        if (isQueryDebtor) {
-            party.activeClaimTotalEur = 0;
-            continue;
-        }
-        const byRank = perDocClaimSumsByParty.get(pId);
-        if (!byRank || byRank.size === 0) {
-            party.activeClaimTotalEur = 0;
-            continue;
-        }
-        const classifiedKeys = [...byRank.keys()].filter((k) => k !== 'Neklasificirano');
-        const keysToSum = classifiedKeys.length > 0 ? classifiedKeys : [...byRank.keys()];
-        const totalSum = keysToSum.reduce((acc, rKey) => acc + maxFromRankDocs(byRank.get(rKey)), 0);
-        party.activeClaimTotalEur = Number(totalSum.toFixed(2));
+        party.activeClaimTotalEur = isQueryDebtor ? 0 : (activeClaimTotals.get(pId) || 0);
     }
 
     // Amount-assisted consolidation: merge 1-fact OIB-less OCR duplicates into OIB-anchored parties
